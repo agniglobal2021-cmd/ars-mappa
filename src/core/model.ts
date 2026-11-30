@@ -1,0 +1,248 @@
+// Дерево карты. Узел — пункт списка Markdown: текст, отметка задачи, маркер, строки-продолжения.
+// Всё, что знает карта, записывается обратно в список (см. parse.ts → serializeDoc).
+
+export interface ExtraLine {
+	/** текст строки без отступа содержимого пункта; пустая строка — пустая */
+	text: string;
+	/** сколько пустых строк стояло перед ней */
+	blankBefore: number;
+}
+
+let nextId = 1;
+
+export class MapNode {
+	id: number;
+	/** текст пункта (первая строка) — сырой Markdown */
+	text: string;
+	/** символ в [ ] у задачи, null — не задача */
+	task: string | null = null;
+	/** маркер пункта: «-», «*», «+», «1.», «1)» */
+	marker = "-";
+	/** строки-продолжения до вложенных пунктов */
+	extra: ExtraLine[] = [];
+	/** строки-продолжения после вложенных пунктов */
+	tail: ExtraLine[] = [];
+	/** пустые строки перед пунктом (свободный список) */
+	blankBefore = 0;
+	children: MapNode[] = [];
+	parent: MapNode | null = null;
+	/** свёрнута ли ветка — только на экране, в файл не пишется */
+	collapsed = false;
+
+	constructor(text = "", id?: number) {
+		this.text = text;
+		this.id = id ?? nextId++;
+	}
+
+	get isRoot(): boolean {
+		return this.parent === null;
+	}
+
+	get depth(): number {
+		let d = 0;
+		let n: MapNode | null = this.parent;
+		while (n) {
+			d++;
+			n = n.parent;
+		}
+		return d;
+	}
+
+	get index(): number {
+		return this.parent ? this.parent.children.indexOf(this) : 0;
+	}
+
+	/** узел первого уровня, к которому относится ветка; у корня — null */
+	get branch(): MapNode | null {
+		let n: MapNode = this;
+		if (!n.parent) return null;
+		while (n.parent && n.parent.parent) n = n.parent;
+		return n;
+	}
+
+	isAncestorOf(other: MapNode): boolean {
+		let n: MapNode | null = other.parent;
+		while (n) {
+			if (n === this) return true;
+			n = n.parent;
+		}
+		return false;
+	}
+
+	/** число всех потомков */
+	countDescendants(): number {
+		let c = 0;
+		for (const ch of this.children) c += 1 + ch.countDescendants();
+		return c;
+	}
+}
+
+export interface MapStyle {
+	/** вложенность табами (как по умолчанию в Obsidian) или пробелами */
+	useTab: boolean;
+	/** шаг вложенности пробелами, если не табы */
+	spaceUnit: number;
+	/** отступ пунктов верхнего уровня (обычно пустой) */
+	baseIndent: string;
+}
+
+export class MapDoc {
+	root: MapNode;
+	/** корень не записан в файле: у списка несколько пунктов верхнего уровня */
+	virtual: boolean;
+	/** название для придуманного корня: заголовок над картой или имя заметки */
+	title: string;
+	style: MapStyle;
+
+	constructor(root: MapNode, virtual: boolean, title: string, style: MapStyle) {
+		this.root = root;
+		this.virtual = virtual;
+		this.title = title;
+		this.style = style;
+	}
+
+	*walk(node: MapNode = this.root): Generator<MapNode> {
+		yield node;
+		for (const c of node.children) yield* this.walk(c);
+	}
+
+	find(id: number): MapNode | null {
+		for (const n of this.walk()) if (n.id === id) return n;
+		return null;
+	}
+
+	/** путь индексов от корня — переживает пересборку дерева */
+	pathOf(node: MapNode): number[] {
+		const p: number[] = [];
+		let n: MapNode | null = node;
+		while (n && n.parent) {
+			p.unshift(n.index);
+			n = n.parent;
+		}
+		return p;
+	}
+
+	byPath(path: number[]): MapNode | null {
+		let n: MapNode = this.root;
+		for (const i of path) {
+			const c = n.children[i];
+			if (!c) return null;
+			n = c;
+		}
+		return n;
+	}
+
+	/** текст, который виден в центре карты */
+	rootLabel(): string {
+		return this.virtual ? this.title : this.root.text;
+	}
+
+	// ── правка ──
+
+	private makeLike(siblings: MapNode[], parent: MapNode, ref: MapNode | null): MapNode {
+		const n = new MapNode("");
+		const model = ref ?? siblings[siblings.length - 1] ?? null;
+		if (model) {
+			n.marker = model.marker;
+			n.task = model.task !== null ? " " : null;
+		} else {
+			n.marker = parent.isRoot || /^\d/.test(parent.marker) ? "-" : parent.marker;
+		}
+		return n;
+	}
+
+	addChild(parent: MapNode, index = parent.children.length): MapNode {
+		const n = this.makeLike(parent.children, parent, null);
+		n.parent = parent;
+		parent.children.splice(index, 0, n);
+		parent.collapsed = false;
+		return n;
+	}
+
+	/** новый пункт сразу после узла (у корня — первый уровень) */
+	addSiblingAfter(node: MapNode): MapNode {
+		if (!node.parent) return this.addChild(node);
+		const parent = node.parent;
+		const n = this.makeLike(parent.children, parent, node);
+		n.parent = parent;
+		parent.children.splice(node.index + 1, 0, n);
+		return n;
+	}
+
+	addSiblingBefore(node: MapNode): MapNode {
+		if (!node.parent) return this.addChild(node, 0);
+		const parent = node.parent;
+		const n = this.makeLike(parent.children, parent, node);
+		n.parent = parent;
+		parent.children.splice(node.index, 0, n);
+		return n;
+	}
+
+	remove(node: MapNode): boolean {
+		if (!node.parent) return false;
+		const parent = node.parent;
+		const i = node.index;
+		parent.children.splice(i, 1);
+		node.parent = null;
+		// первая строка после удалённой не должна наследовать его пустые строки как «разрыв» списка
+		if (i === 0 && parent.children[0]) parent.children[0].blankBefore = 0;
+		return true;
+	}
+
+	canMove(node: MapNode, newParent: MapNode): boolean {
+		if (!node.parent) return false;
+		if (node === newParent) return false;
+		if (node.isAncestorOf(newParent)) return false;
+		return true;
+	}
+
+	/** переносит ветку со всем, что на ней */
+	move(node: MapNode, newParent: MapNode, index: number): boolean {
+		if (!this.canMove(node, newParent)) return false;
+		const oldParent = node.parent!;
+		const oldIndex = node.index;
+		oldParent.children.splice(oldIndex, 1);
+		if (oldParent === newParent && index > oldIndex) index--;
+		index = Math.max(0, Math.min(index, newParent.children.length));
+		newParent.children.splice(index, 0, node);
+		node.parent = newParent;
+		newParent.collapsed = false;
+		// маркер под стать новым соседям
+		const sib = newParent.children.find((c) => c !== node);
+		if (sib && /^\d/.test(sib.marker) !== /^\d/.test(node.marker)) node.marker = sib.marker;
+		node.blankBefore = 0;
+		return true;
+	}
+
+	/** сделать вложенным в предыдущий пункт */
+	indent(node: MapNode): boolean {
+		if (!node.parent) return false;
+		const i = node.index;
+		if (i === 0) return false;
+		const prev = node.parent.children[i - 1];
+		return this.move(node, prev, prev.children.length);
+	}
+
+	/** поднять на уровень выше: встаёт сразу после бывшего родителя */
+	outdent(node: MapNode): boolean {
+		const parent = node.parent;
+		if (!parent || !parent.parent) return false;
+		return this.move(node, parent.parent, parent.index + 1);
+	}
+
+	clone(): MapDoc {
+		const copy = (n: MapNode, parent: MapNode | null): MapNode => {
+			const c = new MapNode(n.text, n.id);
+			c.task = n.task;
+			c.marker = n.marker;
+			c.extra = n.extra.map((e) => ({ ...e }));
+			c.tail = n.tail.map((e) => ({ ...e }));
+			c.blankBefore = n.blankBefore;
+			c.collapsed = n.collapsed;
+			c.parent = parent;
+			c.children = n.children.map((ch) => copy(ch, c));
+			return c;
+		};
+		return new MapDoc(copy(this.root, null), this.virtual, this.title, { ...this.style });
+	}
+}

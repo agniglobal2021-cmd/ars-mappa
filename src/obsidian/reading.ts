@@ -1,0 +1,55 @@
+// Режим чтения: список под `%% карта %%` показывается вклейкой карты.
+
+import { MarkdownPostProcessorContext, MarkdownRenderChild, TFile } from "obsidian";
+import { MapFigure } from "../core/figure";
+import { MapBlock, findMapBlocks, headingAbove, parseList, splitLines } from "../core/parse";
+import type MappaPlugin from "../main";
+
+class FigureChild extends MarkdownRenderChild {
+	constructor(
+		el: HTMLElement,
+		private readonly fig: MapFigure,
+	) {
+		super(el);
+	}
+	onunload() {
+		this.fig.destroy();
+	}
+}
+
+let cache: { text: string; lines: string[]; blocks: MapBlock[] } | null = null;
+
+function scan(text: string) {
+	if (cache && cache.text === text) return cache;
+	const lines = splitLines(text);
+	cache = { text, lines, blocks: text.includes("%%") ? findMapBlocks(lines) : [] };
+	return cache;
+}
+
+export function registerReading(plugin: MappaPlugin) {
+	plugin.registerMarkdownPostProcessor((el: HTMLElement, ctx: MarkdownPostProcessorContext) => {
+		const list = el.querySelector(":scope > ul, :scope > ol");
+		if (!list || !el.textContent?.trim()) return;
+		const info = ctx.getSectionInfo(el);
+		if (!info) return;
+		const { lines, blocks } = scan(info.text);
+		const block = blocks.find((b) => b.startLine >= info.lineStart && b.startLine <= info.lineEnd);
+		if (!block) return;
+		const file = plugin.app.vault.getAbstractFileByPath(ctx.sourcePath);
+		const basename = file instanceof TFile ? file.basename : "";
+		const doc = parseList(lines.slice(block.startLine, block.endLine + 1), {
+			title: headingAbove(lines, block.markerLine) || basename || "Карта",
+			defaultUseTab: plugin.useTabs(),
+		});
+		const host = createDiv({ cls: "mappa-widget" });
+		list.replaceWith(host);
+		const fig = new MapFigure(host, doc, {
+			onOpen: () => {
+				if (file instanceof TFile) plugin.openEditorForFile(file, block.index, info.text);
+			},
+			onOpenLink: (href, internal) => plugin.openLink(href, internal, ctx.sourcePath),
+			linkExists: (t) => plugin.linkExists(t, ctx.sourcePath),
+		});
+		ctx.addChild(new FigureChild(host, fig));
+	});
+}

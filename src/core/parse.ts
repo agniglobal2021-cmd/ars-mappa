@@ -1,0 +1,386 @@
+// Карта в заметке — обычный вложенный список сразу под строкой `%% карта %%`.
+// Здесь: поиск таких блоков в тексте, разбор списка в дерево и запись дерева обратно в строки.
+
+import { ExtraLine, MapDoc, MapNode, MapStyle } from "./model";
+
+export const MARKER_TEXT = "%% карта %%";
+export const MARKER_RE = /^[ \t]{0,3}%%[ \t]*карта[ \t]*%%[ \t]*$/iu;
+const ITEM_RE = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*))?$/;
+const TASK_RE = /^\[([^\]])\](?:[ \t]+(.*))?$/;
+const FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+/** строка, которая начинает новый блок и не может быть ленивым продолжением пункта */
+const BLOCK_START_RE = /^[ \t]{0,3}(?:#{1,6}(?:[ \t]|$)|>|`{3,}|~{3,}|%%|\||<|(?:[-*_][ \t]*){3,}$|\[\^[^\]]+\]:)/;
+
+export interface MapBlock {
+	/** номер карты в заметке, с нуля */
+	index: number;
+	/** строка `%% карта %%` (с нуля) */
+	markerLine: number;
+	/** первая строка списка */
+	startLine: number;
+	/** последняя непустая строка списка (включительно) */
+	endLine: number;
+}
+
+export function splitLines(text: string): string[] {
+	return text.split(/\r?\n/);
+}
+
+export function isBlank(line: string): boolean {
+	return /^[ \t]*$/.test(line);
+}
+
+/** ширина отступа в колонках; таб — до следующей кратной 4 */
+export function columnWidth(s: string, startCol = 0): number {
+	let col = startCol;
+	for (const ch of s) {
+		if (ch === "\t") col += 4 - (col % 4);
+		else col += 1;
+	}
+	return col;
+}
+
+/** индекс символа в строке, на котором достигается колонка col (для срезания отступа) */
+function indexAtColumn(line: string, col: number): number {
+	let c = 0;
+	let i = 0;
+	while (i < line.length && c < col) {
+		const ch = line[i];
+		if (ch === " ") c += 1;
+		else if (ch === "\t") c += 4 - (c % 4);
+		else break;
+		i++;
+	}
+	return i;
+}
+
+interface ItemMatch {
+	indentStr: string;
+	indent: number;
+	marker: string;
+	contentOffset: number;
+	rest: string;
+}
+
+function matchItem(line: string): ItemMatch | null {
+	const m = ITEM_RE.exec(line);
+	if (!m) return null;
+	const indentStr = m[1];
+	const marker = m[2];
+	const indent = columnWidth(indentStr);
+	const afterMarker = indent + marker.length;
+	let contentOffset: number;
+	if (m[3] === undefined) {
+		contentOffset = afterMarker + 1;
+	} else {
+		const spaces = columnWidth(m[3], afterMarker) - afterMarker;
+		contentOffset = spaces >= 5 ? afterMarker + 1 : afterMarker + spaces;
+	}
+	return { indentStr, indent, marker, contentOffset, rest: m[4] ?? "" };
+}
+
+export function isMarkerLine(line: string): boolean {
+	return MARKER_RE.test(line);
+}
+
+/** все карты в тексте заметки (строки уже разбиты) */
+export function findMapBlocks(lines: string[]): MapBlock[] {
+	const blocks: MapBlock[] = [];
+	let i = 0;
+	const n = lines.length;
+	// свойства в начале заметки
+	if (n > 0 && /^---[ \t]*$/.test(lines[0])) {
+		for (let j = 1; j < n; j++) {
+			if (/^(---|\.\.\.)[ \t]*$/.test(lines[j])) {
+				i = j + 1;
+				break;
+			}
+		}
+	}
+	let fence: string | null = null;
+	for (; i < n; i++) {
+		const line = lines[i];
+		const f = FENCE_RE.exec(line);
+		if (fence) {
+			if (f && f[1][0] === fence[0] && f[1].length >= fence.length && /^[ \t]*[`~]+[ \t]*$/.test(line)) fence = null;
+			continue;
+		}
+		if (f) {
+			fence = f[1];
+			continue;
+		}
+		if (!isMarkerLine(line)) continue;
+		let s = i + 1;
+		while (s < n && isBlank(lines[s])) s++;
+		if (s >= n) continue;
+		const first = matchItem(lines[s]);
+		if (!first || first.indent > 3) continue;
+		const end = listEnd(lines, s, first.indent);
+		blocks.push({ index: blocks.length, markerLine: i, startLine: s, endLine: end });
+		i = end;
+	}
+	return blocks;
+}
+
+/** где кончается список, начатый на строке start */
+function listEnd(lines: string[], start: number, baseIndent: number): number {
+	let last = start;
+	let prevBlank = false;
+	for (let j = start + 1; j < lines.length; j++) {
+		const line = lines[j];
+		if (isBlank(line)) {
+			prevBlank = true;
+			continue;
+		}
+		const item = matchItem(line);
+		const indent = columnWidth(/^[ \t]*/.exec(line)![0]);
+		if (item && item.indent >= baseIndent) {
+			last = j;
+		} else if (indent > baseIndent && indent >= baseIndent + 2) {
+			// отступ — продолжение пункта
+			last = j;
+		} else if (!prevBlank && !item && !BLOCK_START_RE.test(line)) {
+			// ленивое продолжение абзаца пункта (как в Markdown)
+			last = j;
+		} else {
+			break;
+		}
+		prevBlank = false;
+	}
+	return last;
+}
+
+/** ближайший заголовок над строкой — название для придуманного корня */
+export function headingAbove(lines: string[], line: number): string {
+	for (let i = line - 1; i >= 0; i--) {
+		const m = /^[ \t]{0,3}(#{1,6})[ \t]+(.*?)[ \t#]*$/.exec(lines[i]);
+		if (m) return m[2].trim();
+	}
+	return "";
+}
+
+export interface ParseOptions {
+	/** вложенность по умолчанию, если в списке её ещё нет */
+	defaultUseTab?: boolean;
+	/** название корня, если пунктов верхнего уровня несколько и заголовка над картой нет */
+	fallbackTitle?: string;
+}
+
+/** разбор строк списка (startLine..endLine) в дерево */
+export function parseList(listLines: string[], opts: ParseOptions & { title?: string } = {}): MapDoc {
+	const tops: MapNode[] = [];
+	const stack: { node: MapNode; contentOffset: number }[] = [];
+	let pendingBlank = 0;
+	let usesTab = false;
+	let spaceUnit = 0;
+	let baseIndent = "";
+	let lastNode: MapNode | null = null;
+	const indentOf = new Map<MapNode, number>();
+
+	for (const line of listLines) {
+		if (isBlank(line)) {
+			pendingBlank++;
+			continue;
+		}
+		const m = matchItem(line);
+		if (m) {
+			const node = new MapNode("");
+			node.marker = m.marker;
+			const t = TASK_RE.exec(m.rest);
+			if (t) {
+				node.task = t[1];
+				node.text = (t[2] ?? "").replace(/[ \t]+$/, "");
+			} else {
+				node.text = m.rest.replace(/[ \t]+$/, "");
+			}
+			node.blankBefore = tops.length === 0 && stack.length === 0 ? 0 : pendingBlank;
+			pendingBlank = 0;
+			while (stack.length && m.indent < stack[stack.length - 1].contentOffset) stack.pop();
+			if (m.indentStr.includes("\t")) usesTab = true;
+			if (stack.length) {
+				const parent = stack[stack.length - 1].node;
+				if (!usesTab && spaceUnit === 0 && parent.children.length === 0) {
+					const parentIndent = indentOf.get(parent);
+					if (parentIndent !== undefined) spaceUnit = Math.max(1, m.indent - parentIndent);
+				}
+				node.parent = parent;
+				parent.children.push(node);
+			} else {
+				if (tops.length === 0) baseIndent = m.indentStr;
+				tops.push(node);
+			}
+			indentOf.set(node, m.indent);
+			stack.push({ node, contentOffset: m.contentOffset });
+			lastNode = node;
+			continue;
+		}
+		if (!lastNode) continue;
+		// продолжение: самый глубокий открытый пункт, чьё содержимое начинается не правее строки
+		const indent = columnWidth(/^[ \t]*/.exec(line)![0]);
+		let owner: { node: MapNode; contentOffset: number } | null = null;
+		for (let k = stack.length - 1; k >= 0; k--) {
+			if (stack[k].contentOffset <= indent) {
+				owner = stack[k];
+				break;
+			}
+		}
+		let target: MapNode;
+		let text: string;
+		if (owner) {
+			target = owner.node;
+			text = line.slice(indexAtColumn(line, owner.contentOffset));
+			// всё глубже владельца закрыто
+			while (stack.length && stack[stack.length - 1] !== owner) stack.pop();
+		} else {
+			target = lastNode;
+			text = line.replace(/^[ \t]+/, "");
+		}
+		const extra: ExtraLine = { text: text.replace(/[ \t]+$/, ""), blankBefore: pendingBlank };
+		pendingBlank = 0;
+		if (target.children.length) target.tail.push(extra);
+		else target.extra.push(extra);
+		lastNode = target;
+	}
+
+	const style: MapStyle = {
+		useTab: usesTab || (spaceUnit === 0 && (opts.defaultUseTab ?? true)),
+		spaceUnit: spaceUnit || 4,
+		baseIndent,
+	};
+	if (tops.length === 1) {
+		const root = tops[0];
+		root.parent = null;
+		return new MapDoc(root, false, "", style);
+	}
+	const root = new MapNode(opts.title || opts.fallbackTitle || "Карта");
+	for (const t of tops) {
+		t.parent = root;
+		root.children.push(t);
+	}
+	return new MapDoc(root, true, root.text, style);
+}
+
+/** карта номер index из текста заметки */
+export function parseMapAt(text: string, index: number, opts: ParseOptions = {}): { doc: MapDoc; block: MapBlock; lines: string[] } | null {
+	const lines = splitLines(text);
+	const block = findMapBlocks(lines)[index];
+	if (!block) return null;
+	const doc = parseList(lines.slice(block.startLine, block.endLine + 1), {
+		...opts,
+		title: headingAbove(lines, block.markerLine) || opts.fallbackTitle,
+	});
+	return { doc, block, lines };
+}
+
+// ── запись обратно ──
+
+function childIndent(indentStr: string, marker: string, style: MapStyle): string {
+	if (style.useTab) return indentStr + "\t";
+	const w = columnWidth(indentStr);
+	const need = marker.length + 1;
+	return " ".repeat(w + Math.max(style.spaceUnit, need));
+}
+
+function emitExtras(out: string[], extras: ExtraLine[], indent: string) {
+	for (const e of extras) {
+		for (let k = 0; k < e.blankBefore; k++) out.push("");
+		out.push(e.text === "" ? "" : indent + e.text);
+	}
+}
+
+function emitGroup(out: string[], items: MapNode[], indentStr: string, style: MapStyle) {
+	if (!items.length) return;
+	const numbered = /^\d/.exec(items[0].marker);
+	let start = 1;
+	let delim = ".";
+	if (numbered) {
+		start = parseInt(items[0].marker, 10);
+		if (!isFinite(start)) start = 1;
+		delim = items[0].marker.endsWith(")") ? ")" : ".";
+	}
+	const bullet = items.find((i) => !/^\d/.test(i.marker))?.marker ?? "-";
+	items.forEach((item, i) => {
+		for (let k = 0; k < item.blankBefore; k++) out.push("");
+		const marker = numbered ? `${start + i}${delim}` : /^\d/.test(item.marker) ? bullet : item.marker;
+		const task = item.task !== null ? `[${item.task}] ` : "";
+		const line = `${indentStr}${marker} ${task}${item.text}`;
+		out.push(item.text === "" && !task ? line : line.replace(/[ \t]+$/, ""));
+		const inner = childIndent(indentStr, marker, style);
+		emitExtras(out, item.extra, inner);
+		emitGroup(out, item.children, inner, style);
+		emitExtras(out, item.tail, inner);
+	});
+}
+
+/** строки списка карты */
+export function serializeDoc(doc: MapDoc): string[] {
+	const out: string[] = [];
+	if (doc.virtual && doc.root.children.length === 0) return [`${doc.style.baseIndent}- ${doc.title}`];
+	const tops = doc.virtual ? doc.root.children : [doc.root];
+	emitGroup(out, tops, doc.style.baseIndent, doc.style);
+	return out;
+}
+
+/** заменить список карты номер index на новые строки; null — карты нет */
+export function replaceMapBlock(text: string, index: number, newList: string[]): string | null {
+	const eol = text.includes("\r\n") ? "\r\n" : "\n";
+	const lines = splitLines(text);
+	const block = findMapBlocks(lines)[index];
+	if (!block) return null;
+	const next = [...lines.slice(0, block.startLine), ...newList, ...lines.slice(block.endLine + 1)];
+	return next.join(eol);
+}
+
+export interface Insertion {
+	from: { line: number; ch: number };
+	to: { line: number; ch: number };
+	text: string;
+	/** строка, на которой окажется `%% карта %%` */
+	markerLine: number;
+}
+
+/** куда и что вставить, чтобы под курсором появилась новая карта, отделённая пустыми строками */
+export function mapInsertion(lines: string[], cursorLine: number, rootText: string): Insertion {
+	const cur = lines[cursorLine] ?? "";
+	const count = lines.length;
+	const body = `${MARKER_TEXT}\n- ${rootText}`;
+	if (isBlank(cur)) {
+		const prev = cursorLine > 0 ? lines[cursorLine - 1] : "";
+		const next = cursorLine + 1 < count ? lines[cursorLine + 1] : "";
+		const before = cursorLine > 0 && !isBlank(prev) ? "\n" : "";
+		// после списка всегда остаётся строка: туда встанет курсор, а карта не раскроется текстом
+		const after = cursorLine + 1 >= count || !isBlank(next) ? "\n" : "";
+		return {
+			from: { line: cursorLine, ch: 0 },
+			to: { line: cursorLine, ch: cur.length },
+			text: `${before}${body}${after}`,
+			markerLine: cursorLine + (before ? 1 : 0),
+		};
+	}
+	const next = cursorLine + 1 < count ? lines[cursorLine + 1] : "";
+	const after = cursorLine + 1 >= count || !isBlank(next) ? "\n" : "";
+	const end = { line: cursorLine, ch: cur.length };
+	return { from: end, to: end, text: `\n\n${body}${after}`, markerLine: cursorLine + 2 };
+}
+
+const ITEM_START = /^[ \t]{0,3}([-*+]|\d{1,9}[.)])([ \t]|$)/;
+const LIST_PART = /^[ \t]*([-*+]|\d{1,9}[.)])([ \t]|$)|^[ \t]{2,}\S/;
+
+/** верхняя строка списка под курсором; null — курсор не в списке или список уже карта */
+export function listTopAt(lines: string[], at: number): number | null {
+	if (!LIST_PART.test(lines[at] ?? "")) return null;
+	let top = at;
+	for (let j = at - 1; j >= 0; j--) {
+		const l = lines[j];
+		if (isBlank(l)) {
+			if (j > 0 && LIST_PART.test(lines[j - 1])) continue;
+			break;
+		}
+		if (LIST_PART.test(l)) top = j;
+		else break;
+	}
+	while (top <= at && !ITEM_START.test(lines[top])) top++;
+	if (top > at) return null;
+	if (findMapBlocks(lines).some((b) => b.markerLine <= at && at <= b.endLine)) return null;
+	return top;
+}

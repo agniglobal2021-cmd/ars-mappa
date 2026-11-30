@@ -1,0 +1,41 @@
+// Сборка плагина: src/main.ts → main.js. `node esbuild.config.mjs production` — один раз, без карт кода.
+import esbuild from "esbuild";
+import { builtinModules } from "node:module";
+
+const production = process.argv[2] === "production";
+
+const context = await esbuild.context({
+	entryPoints: ["src/main.ts"],
+	bundle: true,
+	external: [
+		"obsidian",
+		"electron",
+		"@codemirror/autocomplete",
+		"@codemirror/collab",
+		"@codemirror/commands",
+		"@codemirror/language",
+		"@codemirror/lint",
+		"@codemirror/search",
+		"@codemirror/state",
+		"@codemirror/view",
+		"@lezer/common",
+		"@lezer/highlight",
+		"@lezer/lr",
+		...builtinModules,
+	],
+	format: "cjs",
+	target: "es2021",
+	logLevel: "info",
+	sourcemap: production ? false : "inline",
+	treeShaking: true,
+	minify: false,
+	outfile: "main.js",
+	banner: { js: "/* Mappa — карты мыслей для Obsidian. NOEASY, лицензия MIT. Собрано из src/, правьте исходники. */" },
+});
+
+if (production) {
+	await context.rebuild();
+	await context.dispose();
+} else {
+	await context.watch();
+}
