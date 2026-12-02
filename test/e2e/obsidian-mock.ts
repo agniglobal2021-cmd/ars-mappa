@@ -6,3 +6,13 @@ export const editorInfoField = StateField.define<{ file: { path: string; basenam
 	create: () => ({ file: { path: "Заметка.md", basename: "Заметка" } }),
 	update: (v) => v,
 });
+export class Events {
+	on() {
+		return {};
+	}
+	trigger() {}
+}
+export class TFile {}
+export function getLinkpath(s: string): string {
+	return s.split("|")[0].split("#")[0];
+}

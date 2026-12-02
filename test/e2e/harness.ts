@@ -1,11 +1,15 @@
 // Стенд для проверки в Chromium: правка во весь экран, вклейка в заметке и режим редактирования (CodeMirror 6).
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { BoardItem, MapsBoard } from "../../src/core/board";
 import { MapEditor } from "../../src/core/editor";
 import { MapFigure } from "../../src/core/figure";
+import { plainText, wikilinksOf } from "../../src/core/inline";
 import { MapDoc } from "../../src/core/model";
 import { parseList, serializeDoc } from "../../src/core/parse";
+import { MapSession, SessionStore } from "../../src/core/session";
 import { mapField } from "../../src/obsidian/livePreview";
+import { indexText } from "../../src/core/catalog";
 import { editorInfoField, editorLivePreviewField } from "./obsidian-mock";
 
 declare global {
@@ -18,6 +22,12 @@ declare global {
 		live: EditorView | null;
 		editorApi: MapEditor | null;
 		serialize(): string[];
+		/** заметки-карты стенда: имя → строки списка */
+		notes: Record<string, string[]>;
+		session: MapSession<string> | null;
+		mountSession(start: string, opts?: { selectPath?: number[] }): void;
+		mountBoard(): void;
+		board: MapsBoard | null;
 	}
 }
 
@@ -55,7 +65,135 @@ window.mountEditor = (list, opts = {}) => {
 	ed.start();
 };
 
-window.serialize = () => serializeDoc(window.editorApi!.committedDoc());
+window.serialize = () => serializeDoc((window.session?.editor ?? window.editorApi)!.committedDoc());
+
+// ── несколько деревьев с дверями: заметки в памяти ──
+
+window.notes = {};
+window.session = null;
+window.board = null;
+
+const linkName = (t: string) => t.split("|")[0].split("#")[0].trim();
+const docOf = (name: string) => parseList(window.notes[name], { title: name });
+
+const memStore: SessionStore<string> = {
+	async load(ref) {
+		await new Promise((r) => setTimeout(r, 20));
+		return window.notes[ref] ? docOf(ref) : null;
+	},
+	async save(ref, doc) {
+		window.notes[ref] = serializeDoc(doc);
+		window.events.push(`save:${ref}`);
+	},
+	same: (a, b) => a === b,
+	door(target, from) {
+		const n = linkName(target);
+		return window.notes[n] && n !== from ? n : null;
+	},
+	doorInfo(target, from) {
+		const n = this.door(target, from);
+		if (!n) return null;
+		const d = docOf(n);
+		return { count: [...d.walk()].length, title: plainText(d.rootLabel()) };
+	},
+	entrances(ref) {
+		const out: { ref: string; label: string; path: number[] }[] = [];
+		for (const name of Object.keys(window.notes)) {
+			if (name === ref) continue;
+			const d = docOf(name);
+			for (const n of d.walk()) {
+				if (n.isRoot) continue;
+				if (wikilinksOf(n.text).some((l) => linkName(l.target) === ref)) {
+					out.push({ ref: name, label: plainText(d.rootLabel()), path: d.pathOf(n) });
+					break;
+				}
+			}
+		}
+		return out;
+	},
+	linkExists: (t) => t !== "Нет такой",
+	async grow(_from, node, doc) {
+		const sub = doc.extract(node);
+		const name = plainText(node.text);
+		await new Promise((r) => setTimeout(r, 20));
+		window.notes[name] = serializeDoc(sub);
+		window.events.push(`grow:${name}`);
+		return { link: `[[${name}]]`, token: name };
+	},
+	unGrow(token) {
+		delete window.notes[token];
+		window.events.push(`ungrow:${token}`);
+	},
+};
+
+function shell(): HTMLElement {
+	const root = document.getElementById("app")!;
+	root.innerHTML = "";
+	const sh = document.createElement("div");
+	sh.className = "modal mappa-modal";
+	sh.style.cssText = "position:fixed;inset:0;";
+	const content = document.createElement("div");
+	content.className = "modal-content";
+	sh.appendChild(content);
+	root.appendChild(sh);
+	return content;
+}
+
+window.mountSession = (start, opts = {}) => {
+	const content = shell();
+	window.editorApi = null;
+	const s = new MapSession<string>(content, memStore, {
+		onDone: () => window.events.push("done"),
+		onShowText: (ref) => window.events.push(`text:${ref}`),
+		onOpenLink: (href, internal, from) => window.events.push(`link:${internal ? "in" : "out"}:${href}@${from}`),
+		onError: (m) => window.events.push(`error:${m}`),
+	});
+	window.session = s;
+	s.start(start, docOf(start), { selectPath: opts.selectPath ?? null });
+};
+
+window.mountBoard = () => {
+	const root = document.getElementById("app")!;
+	root.innerHTML = "";
+	const leaf = document.createElement("div");
+	leaf.className = "workspace-leaf-content";
+	leaf.style.cssText = "position:fixed;inset:0;";
+	const content = document.createElement("div");
+	content.className = "view-content mappa-maps-view";
+	content.style.cssText = "position:absolute;inset:0;";
+	leaf.appendChild(content);
+	root.appendChild(leaf);
+	const day = 86400000;
+	const now = Date.now();
+	const items: BoardItem[] = [];
+	const names = Object.keys(window.notes);
+	names.forEach((name, k) => {
+		const text = `%% карта %%\n${window.notes[name].join("\n")}\n`;
+		const [m] = indexText(`${name}.md`, name, text, true);
+		const entrances = memStore.entrances(name).map((e) => e.label);
+		items.push({
+			key: `${name}.md#0`,
+			title: m.title,
+			note: name,
+			standalone: !name.startsWith("Заметка"),
+			entrances,
+			doors: m.links.filter((l) => memStore.door(l.target, name)).length,
+			count: m.count,
+			mtime: now - k * day * 1.3,
+			src: m.src,
+			heading: m.heading,
+			texts: m.texts,
+		});
+	});
+	window.board = new MapsBoard(content, {
+		onOpen: (item, path) => window.events.push(`open:${item.note}:${path ? path.join(".") : "-"}`),
+		onNew: () => window.events.push("new"),
+		onMenu: (item) => window.events.push(`menu:${item.note}`),
+		doorOf: (item, t) => memStore.doorInfo(t, item.note),
+		linkExists: () => true,
+	});
+	window.board.setItems(items, true);
+};
 
 window.mountFigure = (list) => {
 	const root = document.getElementById("app")!;
@@ -81,6 +219,7 @@ const fakePlugin = {
 	linkExists: (t: string) => linkExists(t),
 	openLink: (href: string, internal: boolean) => window.events.push(`link:${internal ? "in" : "out"}:${href}`),
 	openEditorInView: (_v: EditorView, index: number) => window.events.push(`open:${index}`),
+	doorInfo: () => null,
 };
 
 window.mountLive = (text) => {

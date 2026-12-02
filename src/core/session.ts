@@ -1,0 +1,314 @@
+// Правка во весь экран с переходами между деревьями. Дверь — мысль, за которой отдельное древо
+// (заметка со своей картой): коснулся — оказался в нём, а путь над картой ведёт назад.
+// Каждое изменение через ~⅓ секунды ложится в заметку своего древа.
+// Модуль не знает про Obsidian: заметки читает и пишет SessionStore, R — его ссылка на карту.
+
+import { EditorOptions, MapEditor, TrailItem } from "./editor";
+import { plainText } from "./inline";
+import { MapDoc, MapNode } from "./model";
+import { DoorInfo } from "./render";
+
+/** древо, из которого дверь ведёт сюда */
+export interface Entrance<R> {
+	ref: R;
+	/** центр того древа */
+	label: string;
+	/** где в нём дверь */
+	path: number[];
+}
+
+export interface SessionStore<R> {
+	load(ref: R): Promise<MapDoc | null>;
+	save(ref: R, doc: MapDoc): Promise<void>;
+	same(a: R, b: R): boolean;
+	/** куда ведёт дверь; null — ссылка не на древо */
+	door(target: string, from: R): R | null;
+	doorInfo(target: string, from: R): DoorInfo | null;
+	entrances(ref: R): Entrance<R>[];
+	linkExists?(target: string, from: R): boolean;
+	grow?(from: R, node: MapNode, doc: MapDoc): Promise<{ link: string; token: string } | null>;
+	unGrow?(token: string): void;
+}
+
+export interface SessionHost<R> {
+	onDone(): void;
+	onShowText?(ref: R): void;
+	onOpenLink(href: string, internal: boolean, from: R): void;
+	/** на экране новый редактор (другое древо) */
+	onEditor?(editor: MapEditor): void;
+	onError?(message: string): void;
+}
+
+/** древо, которое уже было на пути сюда */
+export interface ParentFrame<R> {
+	ref: R;
+	doc: MapDoc;
+	/** дверь, через которую ушли дальше */
+	selectPath: number[];
+}
+
+interface Frame<R> {
+	ref: R;
+	/** центр древа — звено пути */
+	label: string;
+	/** где стоял выбор: при возвращении он там же (у пройденного древа — дверь) */
+	selectPath: number[] | null;
+	/** мысли между центром и дверью, через которую ушли дальше */
+	via: { label: string; path: number[] }[];
+	/** сколько раз древо меняли */
+	changes: number;
+	doc: MapDoc | null;
+}
+
+const SAVE_DELAY = 350;
+
+function labelOf(doc: MapDoc): string {
+	return plainText(doc.rootLabel()) || "Карта";
+}
+
+/** мысли от центра до двери (не включая центр и саму дверь) */
+function viaOf(doc: MapDoc, doorPath: number[]): { label: string; path: number[] }[] {
+	const out: { label: string; path: number[] }[] = [];
+	for (let k = 1; k < doorPath.length; k++) {
+		const path = doorPath.slice(0, k);
+		const n = doc.byPath(path);
+		if (!n) break;
+		out.push({ label: plainText(n.text) || "…", path });
+	}
+	return out;
+}
+
+export class MapSession<R> {
+	private frames: Frame<R>[] = [];
+	private first: Frame<R> | null = null;
+	private trail: { frame: number; path: number[] | null }[] = [];
+	private entrances: Entrance<R>[] = [];
+	editor: MapEditor | null = null;
+	private timer: number | null = null;
+	private dirty = false;
+	private saving: Promise<void> = Promise.resolve();
+	private busy = false;
+	private closed = false;
+
+	constructor(
+		private readonly parent: HTMLElement,
+		private readonly store: SessionStore<R>,
+		private readonly host: SessionHost<R>,
+	) {}
+
+	/** первое древо — сразу, в том же касании: так iOS покажет клавиатуру.
+	 *  parents — деревья, через которые сюда пришли (дверь во вклейке) */
+	start(ref: R, doc: MapDoc, opts: EditorOptions = {}, parents: ParentFrame<R>[] = []) {
+		const frames = parents.map((p) => {
+			const f = this.frame(p.ref, p.doc);
+			f.selectPath = p.selectPath;
+			f.via = viaOf(p.doc, p.selectPath);
+			return f;
+		});
+		const frame = this.frame(ref, doc);
+		this.first = frame;
+		this.frames = [...frames, frame];
+		this.mount(frame, doc, opts);
+	}
+
+	get current(): Frame<R> | null {
+		return this.frames[this.frames.length - 1] ?? null;
+	}
+
+	/** ссылки на деревья пути, от первого к текущему */
+	get path(): R[] {
+		return this.frames.map((f) => f.ref);
+	}
+
+	/** первое открытое древо: правили ли его и каким оно стало (новой карте — имя заметки) */
+	firstResult(): { changed: boolean; doc: MapDoc | null; ref: R | null } {
+		const f = this.first;
+		if (!f) return { changed: false, doc: null, ref: null };
+		const live = f === this.current && this.editor ? this.editor.changes : 0;
+		const doc = f === this.current && this.editor ? this.editor.committedDoc() : f.doc;
+		return { changed: f.changes + live > 0, doc, ref: f.ref };
+	}
+
+	/** закрыть: дописать правку и записать; ждать записи можно по возвращённому обещанию */
+	close(): Promise<void> {
+		if (this.closed) return this.saving;
+		this.closed = true;
+		const cur = this.current;
+		const ed = this.editor;
+		if (cur && ed) this.capture(cur, ed);
+		ed?.destroy();
+		this.editor = null;
+		return this.saving;
+	}
+
+	/** заметки изменились: входы — пересчитать; doors — двери могли появиться или исчезнуть */
+	refresh(doors = true) {
+		if (this.closed || this.busy) return;
+		if (doors) this.editor?.refreshDoors();
+		this.renderEntrances();
+	}
+
+	// ── переходы ──
+
+	private frame(ref: R, doc: MapDoc | null): Frame<R> {
+		return { ref, label: doc ? labelOf(doc) : "Карта", selectPath: null, via: [], changes: 0, doc };
+	}
+
+	private mount(frame: Frame<R>, doc: MapDoc, opts: EditorOptions) {
+		frame.doc = doc;
+		frame.label = labelOf(doc);
+		const ref = frame.ref;
+		const store = this.store;
+		const ed = new MapEditor(
+			this.parent,
+			doc,
+			{
+				onChange: () => this.scheduleSave(),
+				onDone: () => this.host.onDone(),
+				onShowText: this.host.onShowText ? () => this.host.onShowText!(ref) : undefined,
+				onOpenLink: (href, internal) => this.host.onOpenLink(href, internal, ref),
+				linkExists: store.linkExists ? (t) => store.linkExists!(t, ref) : undefined,
+				doorOf: (t) => store.doorInfo(t, ref),
+				onOpenDoor: (t, node) => void this.openDoor(t, node),
+				onGrow: store.grow ? (node, d) => store.grow!(ref, node, d) : undefined,
+				onUndoGrow: store.unGrow ? (token) => store.unGrow!(token) : undefined,
+				onTrail: (i) => void this.goTrail(i),
+			},
+			opts,
+		);
+		this.editor = ed;
+		ed.start();
+		this.renderTrail();
+		this.renderEntrances();
+		this.host.onEditor?.(ed);
+	}
+
+	/** уходим из древа: дописать правку, запомнить выбор, записать сразу */
+	private capture(frame: Frame<R>, ed: MapEditor) {
+		ed.flush();
+		frame.changes += ed.changes;
+		ed.changes = 0;
+		frame.doc = ed.committedDoc();
+		frame.selectPath = ed.selectedPath();
+		if (this.timer !== null) {
+			window.clearTimeout(this.timer);
+			this.timer = null;
+		}
+		if (this.dirty) {
+			this.dirty = false;
+			this.write(frame.ref, frame.doc);
+		}
+	}
+
+	private async navigate(next: Frame<R>[], selectPath: number[] | null) {
+		if (this.busy || this.closed) return;
+		const cur = this.current;
+		const ed = this.editor;
+		if (!cur || !ed) return;
+		this.busy = true;
+		try {
+			this.capture(cur, ed);
+			const target = next[next.length - 1];
+			await this.saving;
+			const doc = await this.store.load(target.ref);
+			if (this.closed) return;
+			if (!doc) {
+				this.host.onError?.("карта в заметке не нашлась");
+				return;
+			}
+			// пока читали заметку, могли ещё что-то поправить
+			this.capture(cur, ed);
+			this.frames = next;
+			ed.destroy();
+			this.editor = null;
+			this.mount(target, doc, { selectPath });
+		} catch (err) {
+			console.error("Mappa: переход между деревьями", err);
+			this.host.onError?.("не удалось открыть древо");
+		} finally {
+			this.busy = false;
+		}
+	}
+
+	/** войти в древо за дверью */
+	private async openDoor(target: string, node: MapNode) {
+		const cur = this.current;
+		const ed = this.editor;
+		if (!cur || !ed || this.busy) return;
+		const ref = this.store.door(target, cur.ref);
+		if (!ref) {
+			this.host.onOpenLink(target, true, cur.ref);
+			return;
+		}
+		const doorPath = ed.map.pathOf(node);
+		// это древо уже на пути — вернуться к нему, а не ходить по кругу
+		const j = this.frames.findIndex((f) => this.store.same(f.ref, ref));
+		if (j >= 0) return this.navigate(this.frames.slice(0, j + 1), this.frames[j].selectPath);
+		cur.via = viaOf(ed.map, doorPath);
+		await this.navigate([...this.frames, this.frame(ref, null)], null);
+	}
+
+	/** звено пути: древо или мысль в нём */
+	private goTrail(i: number) {
+		const t = this.trail[i];
+		if (!t) return;
+		const frames = this.frames.slice(0, t.frame + 1);
+		return this.navigate(frames, t.path ?? frames[t.frame].selectPath);
+	}
+
+	/** древо, из которого ведёт дверь сюда: путь начинается заново с него, выбрана дверь */
+	private goEntrance(i: number) {
+		const e = this.entrances[i];
+		if (!e) return;
+		return this.navigate([this.frame(e.ref, null)], e.path);
+	}
+
+	private renderTrail() {
+		const items: TrailItem[] = [];
+		this.trail = [];
+		this.frames.slice(0, -1).forEach((f, i) => {
+			items.push({ label: f.label, tree: true });
+			this.trail.push({ frame: i, path: null });
+			for (const v of f.via) {
+				items.push({ label: v.label });
+				this.trail.push({ frame: i, path: v.path });
+			}
+		});
+		this.editor?.setTrail(items);
+	}
+
+	private renderEntrances() {
+		const cur = this.current;
+		if (!cur || !this.editor) return;
+		const prev = this.frames[this.frames.length - 2];
+		this.entrances = this.store.entrances(cur.ref).filter((e) => !(prev && this.store.same(e.ref, prev.ref)));
+		this.editor.setEntrances(
+			prev ? "Ещё входит в" : "Входит в",
+			this.entrances.map((e) => e.label),
+			(i) => void this.goEntrance(i),
+		);
+	}
+
+	// ── запись ──
+
+	private scheduleSave() {
+		this.dirty = true;
+		if (this.timer !== null) window.clearTimeout(this.timer);
+		this.timer = window.setTimeout(() => {
+			this.timer = null;
+			const cur = this.current;
+			if (!this.dirty || !cur || !this.editor) return;
+			this.dirty = false;
+			this.write(cur.ref, this.editor.committedDoc());
+		}, SAVE_DELAY);
+	}
+
+	private write(ref: R, doc: MapDoc) {
+		this.saving = this.saving
+			.then(() => this.store.save(ref, doc))
+			.catch((err) => {
+				console.error("Mappa: запись карты", err);
+				this.host.onError?.("не удалось записать карту");
+			});
+	}
+}

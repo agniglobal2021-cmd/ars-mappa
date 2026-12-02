@@ -3,7 +3,7 @@
 
 import { plainText } from "./inline";
 import { MapDoc } from "./model";
-import { MapCanvas } from "./render";
+import { DoorInfo, MapCanvas } from "./render";
 
 export interface FigureHost {
 	/** открыть правку во весь экран */
@@ -12,6 +12,10 @@ export interface FigureHost {
 	onShowText?(): void;
 	onOpenLink(href: string, internal: boolean): void;
 	linkExists?(target: string): boolean;
+	/** ведёт ли ссылка в отдельное древо */
+	doorOf?(target: string): DoorInfo | null;
+	/** войти в древо за дверью; path — где дверь на этой карте */
+	onOpenDoor?(target: string, path: number[]): void;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -58,7 +62,11 @@ export class MapFigure {
 		this.box = d.createElement("div");
 		this.box.className = "mappa-static";
 		frame.appendChild(this.box);
-		this.canvas = new MapCanvas(this.box, { interactive: false, linkExists: host.linkExists });
+		this.canvas = new MapCanvas(this.box, {
+			interactive: false,
+			linkExists: host.linkExists,
+			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
+		});
 
 		// касание ловим сами и гасим touchend: иначе iPad ставит курсор в заметку рядом с вклейкой,
 		// выскакивает клавиатура, а вместо правки открывается текст списка
@@ -131,11 +139,16 @@ export class MapFigure {
 
 		tapGuard(frame, (t) => {
 			if (t.closest?.(".mappa-action")) return;
+			// дверь — значок колоды или сама ссылка-дверь — ведёт сразу в то древо
+			const card = t.closest?.(".mappa-node.is-door") as HTMLElement | null;
 			const a = t.closest?.("a") as HTMLAnchorElement | null;
+			const href = a ? (a.classList.contains("internal-link") ? a.dataset.href ?? a.getAttribute("href") ?? "" : a.getAttribute("href") ?? "") : "";
+			if (card && host.onOpenDoor && (t.closest?.(".mappa-door") || (a && href === card.dataset.door))) {
+				const node = this.doc.find(Number(card.dataset.id));
+				if (node && card.dataset.door) return host.onOpenDoor(card.dataset.door, this.doc.pathOf(node));
+			}
 			if (a) {
-				const internal = a.classList.contains("internal-link");
-				const href = internal ? a.dataset.href ?? a.getAttribute("href") ?? "" : a.getAttribute("href") ?? "";
-				if (href) host.onOpenLink(href, internal);
+				if (href) host.onOpenLink(href, a.classList.contains("internal-link"));
 				return;
 			}
 			host.onOpen();
@@ -157,6 +170,19 @@ export class MapFigure {
 		}
 		this.observer = new ResizeObserver(() => this.fit());
 		this.observer.observe(this.box);
+	}
+
+	/** есть ли на карте ссылки — только такие могут стать дверями */
+	get hasLinks(): boolean {
+		for (const n of this.doc.walk()) if (n.text.includes("[[")) return true;
+		return false;
+	}
+
+	/** перерисовать (двери появились или исчезли) */
+	refresh() {
+		if (this.destroyed || !this.rendered) return;
+		this.canvas.rebuild();
+		this.refit(false);
 	}
 
 	setDoc(doc: MapDoc) {

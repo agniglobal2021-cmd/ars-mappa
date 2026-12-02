@@ -15,26 +15,37 @@ import {
 	Setting,
 	TFile,
 	TFolder,
+	ViewState,
 	WorkspaceLeaf,
 	addIcon,
 	editorInfoField,
 	getLinkpath,
 	normalizePath,
 } from "obsidian";
-import { sanitizeFileName } from "./core/inline";
-import { MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, splitLines } from "./core/parse";
+import { BoardItem } from "./core/board";
+import { MapFigure } from "./core/figure";
+import { plainText, sanitizeFileName } from "./core/inline";
+import { MapDoc, MapNode } from "./core/model";
+import { MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, serializeDoc, splitLines } from "./core/parse";
+import { DoorInfo } from "./core/render";
+import { Entrance, MapSession, ParentFrame } from "./core/session";
+import { MAPS_VIEW, MapsView, baseBlock } from "./obsidian/dashboard";
 import { revealInView, mapField } from "./obsidian/livePreview";
+import { MapIndex } from "./obsidian/mapIndex";
 import { MapModal, freePath } from "./obsidian/modal";
 import { registerReading } from "./obsidian/reading";
 import { MapTarget } from "./obsidian/target";
 
 interface MappaSettings {
-	/** папка для новых карт с левой панели */
+	/** папка для новых карт с левой панели и выращенных деревьев */
 	folder: string;
+	/** заметка, которая открывается дашбордом «Карты» */
+	dashboard: string;
 }
 
 const DEFAULT_SETTINGS: MappaSettings = {
 	folder: "03 Resources/Карты",
+	dashboard: "01 Permanent Notes/010 Карты",
 };
 
 const NEW_MAP_TITLE = "Новая карта";
@@ -45,16 +56,41 @@ const ICON = `<g fill="none" stroke="currentColor" stroke-width="8" stroke-linec
 <path d="M36 50H52M52 18V82M52 18H94M52 50H94M52 82H94"/>
 </g>`;
 
+// значок дашборда: четыре миниатюры карт
+const ICON_MAPS = `<g fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="square" stroke-linejoin="miter">
+<rect x="6" y="10" width="38" height="34"/>
+<rect x="56" y="10" width="38" height="34"/>
+<rect x="6" y="56" width="38" height="34"/>
+<rect x="56" y="56" width="38" height="34"/>
+</g>`;
+
 export default class MappaPlugin extends Plugin {
 	settings: MappaSettings = { ...DEFAULT_SETTINGS };
+	readonly index = new MapIndex(this);
+	/** открытые правки во весь экран — им говорят, что двери и входы поменялись */
+	readonly sessions = new Set<MapSession<MapTarget>>();
+	/** вклейки на экране — перерисовать, когда двери поменялись */
+	readonly figures = new Set<MapFigure>();
+	/** выращенные деревья: путь заметки → что в неё записано (для отмены) */
+	private readonly grown = new Map<string, string>();
+	/** вкладки, где заметку-дашборд попросили открыть заметкой */
+	private readonly noteMode = new WeakMap<WorkspaceLeaf, string>();
+	private doorSig = "";
+	private unloading = false;
 
 	async onload() {
 		await this.loadSettings();
 		addIcon("mappa", ICON);
+		addIcon("mappa-maps", ICON_MAPS);
+
+		this.registerView(MAPS_VIEW, (leaf) => new MapsView(leaf, this));
+		this.patchLeaves();
 
 		this.addRibbonIcon("mappa", "Новая карта", () => this.newMap());
+		this.addRibbonIcon("mappa-maps", "Карты", () => void this.openDashboard());
 
 		this.addCommand({ id: "new-map", name: "Новая карта", icon: "mappa", callback: () => this.newMap() });
+		this.addCommand({ id: "open-maps", name: "Открыть карты", icon: "mappa-maps", callback: () => void this.openDashboard() });
 		this.addCommand({
 			id: "insert-map",
 			name: "Вставить карту в заметку",
@@ -98,9 +134,21 @@ export default class MappaPlugin extends Plugin {
 			}),
 		);
 		this.registerEvent(
-			this.app.workspace.on("file-menu", (menu, _file, source, leaf) => {
+			this.app.workspace.on("file-menu", (menu, file, source, leaf) => {
 				const view = leaf?.view;
-				if (source !== "more-options" || !(view instanceof MarkdownView) || view.getMode() !== "source") return;
+				if (source !== "more-options" || !(view instanceof MarkdownView)) return;
+				if (leaf && file instanceof TFile && this.isDashboardPath(file.path)) {
+					menu.addItem((i) =>
+						i
+							.setTitle("Открыть картами")
+							.setIcon("mappa-maps")
+							.onClick(() => {
+								this.noteMode.delete(leaf);
+								void leaf.setViewState({ type: MAPS_VIEW, state: { file: file.path } });
+							}),
+					);
+				}
+				if (view.getMode() !== "source") return;
 				menu.addItem((i) =>
 					i
 						.setTitle("Вставить карту")
@@ -111,6 +159,52 @@ export default class MappaPlugin extends Plugin {
 		);
 
 		this.addSettingTab(new MappaSettingTab(this.app, this));
+
+		this.registerEvent(this.index.on("changed", () => this.onIndexChanged()));
+		this.app.workspace.onLayoutReady(() => {
+			// заметка-дашборд, открытая до запуска плагина, — сразу дашбордом
+			this.app.workspace.iterateAllLeaves((leaf) => {
+				const st = leaf.getViewState();
+				const file = st.state?.file;
+				if (st.type === "markdown" && typeof file === "string" && this.isDashboardPath(file)) {
+					void leaf.setViewState({ ...st, type: MAPS_VIEW });
+				}
+			});
+			// читать хранилище чуть позже: Obsidian на iPad сначала открывает заметки
+			window.setTimeout(() => this.index.start(), 1200);
+		});
+	}
+
+	onunload() {
+		this.unloading = true;
+		// дашборды снова становятся заметками — без плагина там база Obsidian
+		for (const leaf of this.app.workspace.getLeavesOfType(MAPS_VIEW)) {
+			const st = leaf.getViewState();
+			void leaf.setViewState({ ...st, type: "markdown" });
+		}
+	}
+
+	/** заметка-дашборд открывается дашбордом: Obsidian просит вкладку показать её как markdown — показываем картами */
+	private patchLeaves() {
+		const proto = WorkspaceLeaf.prototype as unknown as { setViewState: (s: ViewState, e?: unknown) => Promise<void> };
+		const orig = proto.setViewState;
+		let active = true;
+		const plugin = this;
+		const wrapper = function (this: WorkspaceLeaf, state: ViewState, eState?: unknown): Promise<void> {
+			const file = state?.state?.file;
+			if (active && !plugin.unloading && state?.type === "markdown" && typeof file === "string") {
+				const forced = plugin.noteMode.get(this);
+				if (forced !== undefined && forced !== file) plugin.noteMode.delete(this);
+				if (plugin.isDashboardPath(file) && plugin.noteMode.get(this) !== file) state = { ...state, type: MAPS_VIEW };
+			}
+			return orig.call(this, state, eState);
+		};
+		proto.setViewState = wrapper;
+		this.register(() => {
+			// кто-то обернул после нас — не снимать чужую обёртку, а просто выключить свою
+			if (proto.setViewState === wrapper) proto.setViewState = orig;
+			else active = false;
+		});
 	}
 
 	async loadSettings() {
@@ -134,19 +228,184 @@ export default class MappaPlugin extends Plugin {
 	}
 
 	openLink(href: string, internal: boolean, sourcePath: string) {
-		if (internal) void this.app.workspace.openLinkText(href, sourcePath, false);
-		else window.open(href, "_blank");
+		if (!internal) {
+			window.open(href, "_blank");
+			return;
+		}
+		// ссылка на отдельное древо открывается сразу картой
+		const file = this.index.resolveMapFile(href, sourcePath);
+		if (file) void this.openMap(file, 0);
+		else void this.app.workspace.openLinkText(href, sourcePath, false);
+	}
+
+	// ── двери между деревьями ──
+
+	/** карта из текста заметки */
+	parseMap(file: TFile, index: number, text: string): MapDoc | null {
+		return parseMapAt(text, index, { fallbackTitle: file.basename, defaultUseTab: this.useTabs() })?.doc ?? null;
+	}
+
+	/** ведёт ли ссылка в отдельное древо и сколько в нём мыслей */
+	doorInfo(target: string, sourcePath: string): DoorInfo | null {
+		const file = this.index.resolveMapFile(target, sourcePath);
+		const m = file ? this.index.mapsOf(file.path)[0] : null;
+		return m ? { count: m.count, title: m.title } : null;
+	}
+
+	/** из каких деревьев ведут двери в эту заметку */
+	entrancesOf(file: TFile): Entrance<MapTarget>[] {
+		const out: Entrance<MapTarget>[] = [];
+		for (const e of this.index.entrances(file.path)) {
+			const src = this.app.vault.getAbstractFileByPath(e.map.path);
+			if (src instanceof TFile) out.push({ ref: new MapTarget(this.app, src, e.map.index), label: e.map.title, path: e.at });
+		}
+		return out;
+	}
+
+	/** «Вырастить в отдельное древо»: ветка уходит в свою заметку; карточке — ссылка на неё */
+	async grow(source: TFile | null, node: MapNode, doc: MapDoc): Promise<{ link: string; token: string } | null> {
+		// ветку забираем сразу, пока её не тронули
+		const sub = doc.extract(node);
+		const label = plainText(node.text).replace(/[|[\]]/g, " ").replace(/\s+/g, " ").trim();
+		const content = `${MARKER_TEXT}\n${serializeDoc(sub).join("\n")}\n`;
+		const folder = this.folderPath();
+		try {
+			await this.ensureFolder(folder);
+			const file = await this.app.vault.create(freePath(this, folder, label || "Карта"), content);
+			this.grown.set(file.path, content);
+			await this.index.update(file);
+			const linktext = this.app.metadataCache.fileToLinktext(file, source?.path ?? "", true);
+			const link = linktext === label ? `[[${linktext}]]` : `[[${linktext}|${label}]]`;
+			return { link, token: file.path };
+		} catch (err) {
+			console.error("Mappa: вырастить древо", err);
+			new Notice(`Mappa: не удалось создать заметку для древа в «${folder || "/"}». Проверь папку в настройках.`);
+			return null;
+		}
+	}
+
+	/** отменили «Вырастить»: заметку убрать, если её ещё не правили */
+	async unGrow(path: string) {
+		const content = this.grown.get(path);
+		const file = this.app.vault.getAbstractFileByPath(path);
+		if (content === undefined || !(file instanceof TFile)) return;
+		if ((await this.app.vault.read(file)) !== content) return;
+		this.grown.delete(path);
+		await this.app.fileManager.trashFile(file);
+	}
+
+	/** открыть карту заметки во весь экран (из дашборда, по ссылке) */
+	async openMap(file: TFile, index: number, o: { selectPath?: number[] | null; parents?: ParentFrame<MapTarget>[] } = {}) {
+		const target = new MapTarget(this.app, file, index);
+		const text = await target.read();
+		const doc = text !== null ? this.parseMap(file, index, text) : null;
+		if (!doc) {
+			new Notice("Mappa: карта в заметке не нашлась");
+			return;
+		}
+		new MapModal(this, doc, target, { selectPath: o.selectPath ?? null, parents: o.parents }).open();
+	}
+
+	/** дверь во вклейке: сразу в древо за ней, а путь сверху ведёт назад в эту карту */
+	async openDoorFrom(source: TFile, mapIndex: number, sourceDoc: MapDoc, doorPath: number[], target: string) {
+		const file = this.index.resolveMapFile(target, source.path);
+		if (!file) {
+			void this.app.workspace.openLinkText(target, source.path, false);
+			return;
+		}
+		await this.openMap(file, 0, { parents: [{ ref: new MapTarget(this.app, source, mapIndex), doc: sourceDoc, selectPath: doorPath }] });
+	}
+
+	/** указатель поменялся: двери и входы в открытых картах, вклейки, дашборд */
+	private onIndexChanged() {
+		const sig = this.index.doorSignature();
+		const doors = sig !== this.doorSig;
+		this.doorSig = sig;
+		for (const s of this.sessions) s.refresh(doors);
+		if (doors) for (const f of this.figures) if (f.hasLinks) f.refresh();
+		for (const leaf of this.app.workspace.getLeavesOfType(MAPS_VIEW)) {
+			if (leaf.view instanceof MapsView) leaf.view.refresh(doors);
+		}
+	}
+
+	// ── дашборд «Карты» ──
+
+	dashboardPath(): string {
+		const raw = (this.settings.dashboard || DEFAULT_SETTINGS.dashboard).trim().replace(/\.md$/i, "");
+		return normalizePath(raw).replace(/^\/+/, "") + ".md";
+	}
+
+	isDashboardPath(path: string): boolean {
+		return path === this.dashboardPath();
+	}
+
+	/** карты для дашборда — из указателя */
+	boardItems(): BoardItem[] {
+		const out: BoardItem[] = [];
+		for (const m of this.index.all()) {
+			const f = this.app.vault.getAbstractFileByPath(m.path);
+			if (!(f instanceof TFile) || this.isDashboardPath(m.path)) continue;
+			const entrances = m.index === 0 ? [...new Set(this.index.entrances(m.path).map((e) => e.map.title))] : [];
+			out.push({
+				key: `${m.path}#${m.index}`,
+				title: m.title,
+				note: f.basename,
+				standalone: m.standalone,
+				entrances,
+				doors: this.index.doorCount(m),
+				count: m.count,
+				mtime: f.stat.mtime,
+				src: m.src,
+				heading: m.heading,
+				texts: m.texts,
+			});
+		}
+		return out;
+	}
+
+	/** открыть дашборд; нет заметки — создать (с базой Obsidian для жизни без плагина) */
+	async openDashboard() {
+		const path = this.dashboardPath();
+		const open = this.app.workspace.getLeavesOfType(MAPS_VIEW).find((l) => (l.view as MapsView).file?.path === path);
+		if (open) {
+			this.app.workspace.setActiveLeaf(open, { focus: true });
+			return;
+		}
+		let file = this.app.vault.getAbstractFileByPath(path);
+		try {
+			if (!(file instanceof TFile)) {
+				const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+				await this.ensureFolder(dir);
+				file = await this.app.vault.create(path, baseBlock(this.folderPath()));
+			}
+		} catch (err) {
+			console.error("Mappa: дашборд", err);
+			new Notice(`Mappa: не удалось создать заметку «${path}». Проверь её в настройках.`);
+			return;
+		}
+		if (!(file instanceof TFile)) return;
+		const leaf = this.app.workspace.getLeaf(false);
+		this.noteMode.delete(leaf);
+		await leaf.openFile(file);
+		this.app.workspace.setActiveLeaf(leaf, { focus: true });
+	}
+
+	/** «Открыть как заметку»: дашборд в этой вкладке — обычной заметкой */
+	openDashboardAsNote(leaf: WorkspaceLeaf) {
+		const path = this.dashboardPath();
+		this.noteMode.set(leaf, path);
+		void leaf.setViewState({ type: "markdown", state: { file: path, mode: "source" } });
 	}
 
 	// ── новая карта с левой панели ──
 
-	private folderPath(): string {
+	folderPath(): string {
 		const raw = (this.settings.folder || "").trim();
 		if (!raw || raw === "/") return "";
 		return normalizePath(raw).replace(/^\/+|\/+$/g, "");
 	}
 
-	private async ensureFolder(folder: string) {
+	async ensureFolder(folder: string) {
 		if (!folder) return;
 		let path = "";
 		for (const part of folder.split("/")) {
@@ -158,8 +417,10 @@ export default class MappaPlugin extends Plugin {
 		}
 	}
 
-	/** создать заметку-карту и сразу открыть правку: окно открывается в том же касании, чтобы iOS показал клавиатуру */
-	newMap() {
+	/** создать заметку-карту и сразу открыть правку: окно открывается в том же касании, чтобы iOS показал клавиатуру.
+	 *  openNote — открыть и саму заметку во вкладке (с дашборда — нет: после «Готово» видно дашборд) */
+	newMap(o: { openNote?: boolean } = {}) {
+		const openNote = o.openNote ?? true;
 		const folder = this.folderPath();
 		const doc = parseList([`- ${NEW_MAP_TITLE}`], { defaultUseTab: this.useTabs() });
 		const target = new MapTarget(this.app, null, 0);
@@ -170,10 +431,12 @@ export default class MappaPlugin extends Plugin {
 				const path = freePath(this, folder, NEW_MAP_TITLE);
 				const file = await this.app.vault.create(path, `${MARKER_TEXT}\n- ${NEW_MAP_TITLE}\n`);
 				target.file = file;
-				const active = this.app.workspace.getMostRecentLeaf();
-				const leaf = active && active.view.getViewType() === "empty" ? active : this.app.workspace.getLeaf("tab");
-				await leaf.openFile(file);
-				openedLeaf = leaf;
+				if (openNote) {
+					const active = this.app.workspace.getMostRecentLeaf();
+					const leaf = active && active.view.getViewType() === "empty" ? active : this.app.workspace.getLeaf("tab");
+					await leaf.openFile(file);
+					openedLeaf = leaf;
+				}
 				return file;
 			} catch (err) {
 				console.error("Mappa: новая карта", err);
@@ -318,7 +581,7 @@ class MappaSettingTab extends PluginSettingTab {
 		containerEl.empty();
 		new Setting(containerEl)
 			.setName("Папка для новых карт")
-			.setDesc("Сюда кнопка «Новая карта» на левой панели кладёт заметки. Нет папки — создам её сама. Пусто — корень хранилища.")
+			.setDesc("Сюда кладутся новые карты с левой панели и деревья, выращенные из веток. Нет папки — создам её сама. Пусто — корень хранилища.")
 			.addText((t) => {
 				t.setPlaceholder(DEFAULT_SETTINGS.folder)
 					.setValue(this.plugin.settings.folder)
@@ -332,12 +595,28 @@ class MappaSettingTab extends PluginSettingTab {
 				});
 			});
 
+		new Setting(containerEl)
+			.setName("Заметка с картами")
+			.setDesc("Эта заметка открывается дашбордом «Карты» (значок на левой панели). Нет заметки — создам. Без плагина в ней видна база Obsidian с заметками из папки карт.")
+			.addText((t) =>
+				t
+					.setPlaceholder(DEFAULT_SETTINGS.dashboard)
+					.setValue(this.plugin.settings.dashboard)
+					.onChange(async (v) => {
+						this.plugin.settings.dashboard = v.trim();
+						await this.plugin.saveSettings();
+					}),
+			);
+
 		const help = containerEl.createDiv({ cls: "setting-item-description mappa-help" });
 		help.createEl("p", {
 			text: "Карта — обычный вложенный список под строкой %% карта %%. Без плагина он так и остаётся списком, ссылки в нём — настоящие.",
 		});
 		help.createEl("p", {
-			text: "Касание карты в заметке — правка во весь экран. Там: касание мысли — выбрать, второе касание — править, Return — следующая мысль рядом, удержать и тянуть — перенести ветку со всем, что на ней.",
+			text: "Касание карты в заметке — правка во весь экран. Там: касание мысли — выбрать, второе касание — править, Return — следующая мысль рядом, тянуть пальцем — перенести ветку со всем, что на ней.",
+		});
+		help.createEl("p", {
+			text: "«В древо» выносит ветку в отдельную заметку-карту, а карточка становится дверью — ссылкой [[…]] на неё. Касание значка колоды на двери открывает то древо, путь над картой ведёт назад.",
 		});
 	}
 }

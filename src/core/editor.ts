@@ -8,7 +8,7 @@
 import { plainText } from "./inline";
 import { gapX } from "./layout";
 import { MapDoc, MapNode } from "./model";
-import { MapCanvas, Rect } from "./render";
+import { DoorInfo, MapCanvas, Rect, doorIcon } from "./render";
 
 export interface EditorHost {
 	/** карта изменилась — записать в заметку */
@@ -20,6 +20,23 @@ export interface EditorHost {
 	/** касание ссылки в выбранной карточке */
 	onOpenLink(href: string, internal: boolean): void;
 	linkExists?(target: string): boolean;
+	/** ведёт ли ссылка [[…]] в отдельное древо */
+	doorOf?(target: string): DoorInfo | null;
+	/** войти в древо за дверью */
+	onOpenDoor?(target: string, node: MapNode): void;
+	/** «Вырастить в отдельное древо»: заметка из ветки; link — чем станет текст карточки, token — для отмены */
+	onGrow?(node: MapNode, doc: MapDoc): Promise<{ link: string; token: string } | null>;
+	/** отменили «Вырастить» — убрать созданную заметку, если её не трогали */
+	onUndoGrow?(token: string): void;
+	/** касание звена пути над картой */
+	onTrail?(index: number): void;
+}
+
+/** звено пути над картой: прошлое древо или мысль в нём */
+export interface TrailItem {
+	label: string;
+	/** звено — древо (а не мысль внутри него) */
+	tree?: boolean;
 }
 
 export interface EditorOptions {
@@ -27,6 +44,14 @@ export interface EditorOptions {
 	editRoot?: boolean;
 	/** выделить текст центра при открытии, чтобы печать заменила его */
 	selectRootText?: boolean;
+	/** какую мысль выбрать при открытии (путь индексов от центра) */
+	selectPath?: number[] | null;
+}
+
+interface HistoryEntry {
+	doc: MapDoc;
+	/** этим шагом ветку вырастили в заметку — при отмене её убирают */
+	grown?: string;
 }
 
 type Gesture =
@@ -118,6 +143,8 @@ export class MapEditor {
 	private readonly canvas: MapCanvas;
 	private readonly input: HTMLTextAreaElement;
 	private readonly titleEl: HTMLElement;
+	private readonly trailEl: HTMLElement;
+	private readonly entrancesEl: HTMLElement;
 	private readonly hintEl: HTMLElement;
 	private readonly dropLine: HTMLElement;
 	private readonly handles: HTMLElement;
@@ -127,7 +154,8 @@ export class MapEditor {
 	private editing: MapNode | null = null;
 	private editIsNew = false;
 	private editSnapshot: MapDoc | null = null;
-	private history: MapDoc[] = [];
+	private history: HistoryEntry[] = [];
+	private growing = false;
 	private tx = 0;
 	private ty = 0;
 	private scale = 1;
@@ -155,8 +183,12 @@ export class MapEditor {
 
 		const top = el(d, "div", "mappa-bar mappa-top");
 		this.buttons.done = this.button(top, "Готово", "mappa-btn mod-cta", () => this.done());
+		// путь над картой: из какого древа и через какие мысли пришли сюда
+		const heading = el(d, "div", "mappa-heading");
+		this.trailEl = el(d, "div", "mappa-trail");
 		this.titleEl = el(d, "div", "mappa-title");
-		top.appendChild(this.titleEl);
+		heading.append(this.trailEl, this.titleEl);
+		top.appendChild(heading);
 		this.buttons.align = this.button(top, "", "mappa-btn mappa-icon-btn", () => this.alignAndFit(), "Выровнять и показать всю карту", "align");
 		this.buttons.undo = this.button(top, "", "mappa-btn mappa-icon-btn", () => this.undo(), "Отменить", "undo");
 		if (host.onShowText) this.buttons.text = this.button(top, "", "mappa-btn mappa-icon-btn", () => this.showText(), "Показать списком в заметке", "text");
@@ -165,7 +197,11 @@ export class MapEditor {
 		this.viewport = el(d, "div", "mappa-viewport");
 		this.viewport.tabIndex = -1;
 		this.el.appendChild(this.viewport);
-		this.canvas = new MapCanvas(this.viewport, { interactive: true, linkExists: host.linkExists });
+		this.canvas = new MapCanvas(this.viewport, {
+			interactive: true,
+			linkExists: host.linkExists,
+			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
+		});
 
 		this.input = el(d, "textarea", "mappa-input");
 		this.input.rows = 1;
@@ -186,10 +222,16 @@ export class MapEditor {
 		this.hintEl = el(d, "div", "mappa-hint");
 		this.viewport.appendChild(this.hintEl);
 
+		// в какие ещё деревья ведут двери сюда
+		this.entrancesEl = el(d, "div", "mappa-entrances");
+		this.entrancesEl.style.display = "none";
+		this.viewport.appendChild(this.entrancesEl);
+
 		const bottom = el(d, "div", "mappa-bar mappa-bottom");
 		this.buttons.child = this.button(bottom, "+ Ветка", "mappa-btn", () => this.addChild(), "Новая мысль от выбранной");
 		this.buttons.sibling = this.button(bottom, "+ Рядом", "mappa-btn", () => this.addSibling(), "Новая мысль рядом с выбранной");
 		this.buttons.edit = this.button(bottom, "Изменить", "mappa-btn", () => this.editSelected());
+		if (host.onGrow || host.onOpenDoor) this.buttons.tree = this.button(bottom, "В древо", "mappa-btn mappa-tree-btn", () => this.treeAction(), "Вырастить в отдельное древо");
 		this.buttons.remove = this.button(bottom, "Удалить", "mappa-btn mod-warning", () => this.removeSelected());
 		this.el.appendChild(bottom);
 
@@ -202,7 +244,9 @@ export class MapEditor {
 	start() {
 		this.canvas.setDoc(this.doc);
 		this.fit(true);
-		this.select(this.doc.root);
+		const want = this.opts.selectPath ? this.doc.byPath(this.opts.selectPath) : null;
+		this.select(want ?? this.doc.root);
+		if (want && !want.isRoot) this.centerOn(want);
 		this.updateChrome();
 		if (this.opts.editRoot && !this.doc.virtual) this.startEdit(this.doc.root, { selectAll: !!this.opts.selectRootText });
 		else this.viewport.focus({ preventScroll: true });
@@ -211,6 +255,11 @@ export class MapEditor {
 
 	get map(): MapDoc {
 		return this.doc;
+	}
+
+	/** путь выбранной мысли от центра; null — ничего не выбрано */
+	selectedPath(): number[] | null {
+		return this.selected ? this.doc.pathOf(this.selected) : null;
 	}
 
 	get isEditing(): boolean {
@@ -262,11 +311,22 @@ export class MapEditor {
 		this.buttons.undo.disabled = this.history.length === 0;
 		this.buttons.edit.disabled = !sel || (sel.isRoot && this.doc.virtual);
 		this.buttons.remove.disabled = !sel || sel.isRoot;
+		const door = sel ? this.doorTarget(sel) : null;
+		const tree = this.buttons.tree;
+		if (tree) {
+			const label = door ? "Войти" : "В древо";
+			if (tree.textContent !== label) tree.textContent = label;
+			const title = door ? "Войти в древо за этой дверью" : "Вырастить в отдельное древо";
+			tree.setAttribute("aria-label", title);
+			tree.title = title;
+			tree.disabled = !sel || sel.isRoot || (door ? !this.host.onOpenDoor : !this.host.onGrow || !plainText(sel.text)) || this.growing;
+		}
 		let hint = "";
 		if (this.gesture.kind === "drag") hint = "На карточку — станет её веткой · в колонку — встанет по порядку · в пустое место — останется там";
 		else if (this.editing) hint = "";
 		else if (!sel) hint = "Коснись карточки — выберешь, ещё раз — правка. Двойное касание пустого места — новая карточка";
 		else if (sel.isRoot) hint = "«+» по бокам — новая ветка. Карточки тяни пальцем";
+		else if (door) hint = "За этой карточкой — отдельное древо: коснись значка колоды или «Войти»";
 		else hint = "«+» — новая мысль от этой. Тяни карточку — поедет с веткой";
 		this.hintEl.textContent = hint;
 		this.placeHandles();
@@ -449,6 +509,106 @@ export class MapEditor {
 		if (this.selected) this.startEdit(this.selected);
 	}
 
+	// ── двери: мысль, за которой отдельное древо ──
+
+	/** куда ведёт дверь этой карточки ([[ссылка]]); null — не дверь */
+	doorTarget(node: MapNode): string | null {
+		return this.canvas.elementOf(node.id)?.dataset.door ?? null;
+	}
+
+	/** путь над картой: звенья — прошлые деревья и мысли, через которые пришли */
+	setTrail(items: TrailItem[]) {
+		const t = this.trailEl;
+		while (t.firstChild) t.removeChild(t.firstChild);
+		this.el.classList.toggle("has-trail", items.length > 0);
+		items.forEach((item, i) => {
+			const b = el(t.ownerDocument, "button", "mappa-crumb" + (item.tree ? " is-tree" : " is-via"), item.label || "…");
+			b.type = "button";
+			b.title = item.label;
+			bindTap(b, () => this.host.onTrail?.(i));
+			t.appendChild(b);
+			t.appendChild(el(t.ownerDocument, "span", "mappa-crumb-sep", "›"));
+		});
+		// последнее звено пути и название — у правого края, если путь длинный
+		t.scrollLeft = t.scrollWidth;
+	}
+
+	/** в какие ещё деревья ведут двери сюда */
+	setEntrances(label: string, items: string[], onTap: (i: number) => void) {
+		const box = this.entrancesEl;
+		while (box.firstChild) box.removeChild(box.firstChild);
+		box.style.display = items.length ? "" : "none";
+		if (!items.length) return;
+		box.appendChild(el(box.ownerDocument, "span", "mappa-entrances-label", label));
+		items.forEach((text, i) => {
+			const b = el(box.ownerDocument, "button", "mappa-entrance", text);
+			b.type = "button";
+			b.title = `Открыть древо «${text}»`;
+			b.prepend(doorIcon(box.ownerDocument, 12));
+			bindTap(b, () => onTap(i));
+			box.appendChild(b);
+		});
+	}
+
+	/** двери могли появиться или исчезнуть (заметки создали, переименовали) — перерисовать карточки */
+	refreshDoors() {
+		if (this.destroyed || this.editing || this.gesture.kind !== "none") return;
+		this.rebuildKeeping(this.selected ?? this.doc.root);
+		this.updateChrome();
+	}
+
+	private openDoor(node: MapNode) {
+		const target = this.doorTarget(node);
+		if (!target || !this.host.onOpenDoor) return;
+		this.flush();
+		this.host.onOpenDoor(target, node);
+	}
+
+	/** кнопка «В древо» / «Войти» */
+	private treeAction() {
+		const sel = this.selected;
+		if (!sel || sel.isRoot) return;
+		if (this.editing) this.commitEdit();
+		if (!sel.parent) return;
+		if (this.doorTarget(sel)) return this.openDoor(sel);
+		void this.grow(sel);
+	}
+
+	/** «Вырастить в отдельное древо»: ветка уходит в свою заметку, карточка становится дверью */
+	private async grow(node: MapNode) {
+		if (!this.host.onGrow || this.growing || !plainText(node.text)) return;
+		this.growing = true;
+		this.updateChrome();
+		const snapshot = this.doc.clone();
+		const doc = this.doc;
+		let res: { link: string; token: string } | null = null;
+		try {
+			res = await this.host.onGrow(node, doc);
+		} catch (err) {
+			console.error("Mappa: вырастить древо", err);
+		} finally {
+			this.growing = false;
+		}
+		if (!res) return this.updateChrome();
+		// пока заметка создавалась, карту закрыли или карточку убрали — заметка не нужна
+		if (this.destroyed || this.doc !== doc || !doc.find(node.id)) {
+			this.host.onUndoGrow?.(res.token);
+			if (!this.destroyed) this.updateChrome();
+			return;
+		}
+		if (this.editing) this.commitEdit();
+		node.text = res.link;
+		node.children = [];
+		node.extra = [];
+		node.tail = [];
+		node.collapsed = false;
+		this.pushHistory(snapshot, res.token);
+		this.rebuildKeeping(node);
+		this.select(node);
+		this.ensureVisible(node);
+		this.changed();
+	}
+
 	// ── стороны веток первого уровня ──
 
 	/** записать стороны всех веток первого уровня такими, какими они видны сейчас — чтобы ничего не перепрыгнуло */
@@ -597,8 +757,8 @@ export class MapEditor {
 		this.updateChrome();
 	}
 
-	private pushHistory(snapshot: MapDoc) {
-		this.history.push(snapshot);
+	private pushHistory(snapshot: MapDoc, grown?: string) {
+		this.history.push({ doc: snapshot, grown });
 		if (this.history.length > HISTORY_LIMIT) this.history.shift();
 	}
 
@@ -622,7 +782,8 @@ export class MapEditor {
 		}
 		const prev = this.history.pop();
 		if (!prev) return this.updateChrome();
-		this.restore(prev, true);
+		this.restore(prev.doc, true);
+		if (prev.grown) this.host.onUndoGrow?.(prev.grown);
 	}
 
 	private restore(snapshot: MapDoc, wasWritten: boolean) {
@@ -742,6 +903,16 @@ export class MapEditor {
 			this.ty = vh / 2 - rc.y * this.scale;
 		}
 		this.applyTransform();
+	}
+
+	/** карточка посередине экрана (открыли карту на этой мысли) */
+	private centerOn(node: MapNode) {
+		const c = this.canvas.centerOf(node.id);
+		if (!c) return;
+		this.tx = this.viewport.clientWidth / 2 - c.x * this.scale;
+		this.ty = this.viewport.clientHeight / 2 - c.y * this.scale;
+		this.applyTransform();
+		this.ensureVisible(node);
 	}
 
 	/** сдвинуть карту, чтобы карточка была видна (с учётом клавиатуры);
@@ -894,7 +1065,7 @@ export class MapEditor {
 				const slop = e.pointerType === "mouse" ? 4 : MOVE_SLOP;
 				if (Math.hypot(dx, dy) < slop) return;
 				// по карточке — тянем карточку, по пустому месту и по центру — двигаем карту
-				if (g.node && !g.node.isRoot && !g.target?.closest?.(".mappa-fold")) {
+				if (g.node && !g.node.isRoot && !g.target?.closest?.(".mappa-fold, .mappa-door")) {
 					this.startDrag(g.node, g.x0, g.y0, g.id);
 					this.moveDrag(e.clientX, e.clientY);
 					return;
@@ -947,6 +1118,14 @@ export class MapEditor {
 			this.toggleFold(node);
 			return;
 		}
+		// значок колоды — сразу в древо за дверью
+		if (node && target?.closest?.(".mappa-door") && this.doorTarget(node)) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			if (this.editing) this.stopEditing();
+			this.select(node);
+			this.openDoor(node);
+			return;
+		}
 		if (!node) {
 			const dbl = now - this.lastTap.t < 350 && Math.hypot(e.clientX - this.lastTap.x, e.clientY - this.lastTap.y) < 30;
 			this.lastTap = { t: now, x: e.clientX, y: e.clientY };
@@ -976,6 +1155,8 @@ export class MapEditor {
 			if (link) {
 				const internal = link.classList.contains("internal-link");
 				const href = internal ? link.dataset.href ?? link.getAttribute("href") ?? "" : link.getAttribute("href") ?? "";
+				// ссылка-дверь ведёт в древо, не закрывая карту
+				if (internal && href && href === this.doorTarget(node)) return this.openDoor(node);
 				if (href) this.host.onOpenLink(href, internal);
 				return;
 			}

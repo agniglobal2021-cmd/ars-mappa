@@ -9,10 +9,13 @@ class FigureChild extends MarkdownRenderChild {
 	constructor(
 		el: HTMLElement,
 		private readonly fig: MapFigure,
+		private readonly plugin: MappaPlugin,
 	) {
 		super(el);
+		plugin.figures.add(fig);
 	}
 	onunload() {
+		this.plugin.figures.delete(this.fig);
 		this.fig.destroy();
 	}
 }
@@ -49,7 +52,11 @@ export function registerReading(plugin: MappaPlugin) {
 			},
 			onOpenLink: (href, internal) => plugin.openLink(href, internal, ctx.sourcePath),
 			linkExists: (t) => plugin.linkExists(t, ctx.sourcePath),
+			doorOf: (t) => plugin.doorInfo(t, ctx.sourcePath),
+			onOpenDoor: (t, path) => {
+				if (file instanceof TFile) void plugin.openDoorFrom(file, block.index, doc, path, t);
+			},
 		});
-		ctx.addChild(new FigureChild(host, fig));
+		ctx.addChild(new FigureChild(host, fig, plugin));
 	});
 }

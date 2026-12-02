@@ -88,13 +88,21 @@ export function mapField(plugin: MappaPlugin): Extension {
 				onShowText: () => revealInView(view, index),
 				onOpenLink: (href, internal) => plugin.openLink(href, internal, sourcePath),
 				linkExists: (t) => plugin.linkExists(t, sourcePath),
+				doorOf: (t) => plugin.doorInfo(t, sourcePath),
+				onOpenDoor: (t, path) => {
+					if (file) void plugin.openDoorFrom(file, index, doc, path, t);
+				},
 			});
 			figures.set(wrap, fig);
+			plugin.figures?.add(fig);
 			return wrap;
 		}
 
 		destroy(dom: HTMLElement) {
-			figures.get(dom)?.destroy();
+			const fig = figures.get(dom);
+			if (!fig) return;
+			plugin.figures?.delete(fig);
+			fig.destroy();
 		}
 
 		ignoreEvent(): boolean {

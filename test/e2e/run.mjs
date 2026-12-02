@@ -571,6 +571,235 @@ console.log("7. режим редактирования: вклейка вмес
 	await ctx.close();
 }
 
+// ── 8. двери между деревьями ──
+const NOTES = {
+	"Путь воина": ["- Путь воина", "\t- Дух", "\t\t- молитва", "\t- Душа", "\t\t- воля", "\t- Тело", "\t\t- Боевые искусства", "\t\t\t- [[Фехтование]]", "\t\t\t- Бокс", "\t\t\t- Стрельба", "\t\t\t\t- лицензия", "\t\t\t\t- тир по субботам", "\t\t- сон и еда"],
+	"Фехтование": ["- Фехтование", "\t- Лихтенауэр", "\t\t- пять ударов", "\t- Мейер", "\t- Тренировки"],
+	"Герметизм": ["- Герметизм", "\t- Изумрудная скрижаль", "\t- Дисциплина тела", "\t\t- [[Фехтование]] как молитва"],
+};
+
+const tree = (page) =>
+	page.evaluate(() => ({
+		title: document.querySelector(".mappa-editor .mappa-title")?.textContent ?? null,
+		crumbs: [...document.querySelectorAll(".mappa-editor .mappa-crumb")].map((b) => b.textContent),
+		entrancesLabel: document.querySelector(".mappa-entrances")?.style.display === "none" ? null : document.querySelector(".mappa-entrances-label")?.textContent ?? null,
+		entrances: [...document.querySelectorAll(".mappa-entrance")].map((b) => b.textContent),
+		doors: [...document.querySelectorAll(".mappa-editor .mappa-node.is-door")].map((n) => `${n.querySelector(".mappa-text").textContent}:${n.querySelector(".mappa-door").textContent}`),
+		selected: document.querySelector(".mappa-editor .mappa-node.is-selected .mappa-text")?.textContent ?? null,
+		treeBtn: [...document.querySelectorAll(".mappa-btn")].find((b) => b.classList.contains("mappa-tree-btn"))?.textContent ?? null,
+		editors: document.querySelectorAll(".mappa-editor").length,
+	}));
+
+async function tapSel(page, sel) {
+	const c = await page.evaluate((q) => {
+		const e = typeof q === "string" ? document.querySelector(q) : null;
+		if (!e) return null;
+		const r = e.getBoundingClientRect();
+		return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	}, sel);
+	if (!c) throw new Error(`нет ${sel}`);
+	await page.touchscreen.tap(c.x, c.y);
+}
+
+async function tapText(page, sel, text) {
+	const c = await page.evaluate(([q, t]) => {
+		const e = [...document.querySelectorAll(q)].find((x) => x.textContent === t);
+		if (!e) return null;
+		const r = e.getBoundingClientRect();
+		return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	}, [sel, text]);
+	if (!c) throw new Error(`нет «${text}» (${sel})`);
+	await page.touchscreen.tap(c.x, c.y);
+}
+
+console.log("8. двери: войти в древо, путь назад, вырастить ветку (iPad, светлая)");
+{
+	const { page, ctx, errors } = await open("ipad", "light");
+	await page.evaluate((n) => (window.notes = JSON.parse(JSON.stringify(n))), NOTES);
+	await page.evaluate(() => window.mountSession("Путь воина"));
+	await page.waitForSelector(".mappa-editor .mappa-node.is-door");
+	await page.waitForTimeout(100);
+	let t = await tree(page);
+	eq(t.doors, ["Фехтование:5"], "ссылка на древо — дверь с числом мыслей за ней");
+	eq([t.title, t.crumbs, t.entrancesLabel], ["Путь воина", [], null], "в корневом древе нет пути и входов");
+	await page.screenshot({ path: path.join(out, "8-doors-ipad-light.png") });
+
+	// значок колоды — сразу внутрь
+	await tapSel(page, ".mappa-editor .mappa-node.is-door .mappa-door");
+	await page.waitForFunction(() => document.querySelector(".mappa-editor .mappa-title")?.textContent === "Фехтование");
+	await page.waitForTimeout(80);
+	t = await tree(page);
+	eq(t.crumbs, ["Путь воина", "Тело", "Боевые искусства"], "путь сверху: древо и мысли до двери");
+	eq([t.entrancesLabel, t.entrances], ["Ещё входит в", ["Герметизм"]], "видно, из какого ещё древа сюда ведёт дверь");
+	eq(t.editors, 1, "на экране одно древо");
+	await page.screenshot({ path: path.join(out, "8-inside-ipad-light.png") });
+
+	// мысль в этом древе пишется в его заметку
+	await tapNode(page, "Мейер");
+	const h = await handleBox(page, (await nodeBox(page, "Мейер")).x > (await nodeBox(page, "Фехтование")).x ? "right" : "left");
+	await page.touchscreen.tap(h.x, h.y);
+	await page.waitForTimeout(60);
+	await page.keyboard.type("Йоахим");
+	await tapText(page, ".mappa-crumb", "Тело");
+	await page.waitForFunction(() => document.querySelector(".mappa-editor .mappa-title")?.textContent === "Путь воина");
+	await page.waitForTimeout(80);
+	const notes = await page.evaluate(() => window.notes);
+	check(notes["Фехтование"].includes("\t\t- Йоахим"), "новая мысль записана в заметку «Фехтование»");
+	t = await tree(page);
+	eq([t.selected, t.crumbs], ["Тело", []], "звено «Тело» — назад, выбрана эта мысль");
+	eq(t.doors, ["Фехтование:6"], "у двери уже 6 мыслей");
+
+	// вырастить ветку в отдельное древо
+	await tapNode(page, "Стрельба");
+	eq((await tree(page)).treeBtn, "В древо", "у обычной карточки — «В древо»");
+	await tapButton(page, "В древо");
+	await page.waitForFunction(() => document.querySelectorAll(".mappa-editor .mappa-node.is-door").length === 2);
+	await page.waitForTimeout(80);
+	const grown = await page.evaluate(() => ({ note: window.notes["Стрельба"], list: window.serialize() }));
+	eq(grown.note, ["- Стрельба", "\t- лицензия", "\t- тир по субботам"], "ветка ушла в свою заметку со всем, что на ней");
+	check(grown.list.includes("\t\t\t- [[Стрельба]]") && !grown.list.some((l) => l.includes("лицензия")), "карточка стала ссылкой-дверью, ветки на ней нет");
+	t = await tree(page);
+	eq([t.selected, t.treeBtn], ["Стрельба", "Войти"], "у двери кнопка «Войти»");
+	await page.screenshot({ path: path.join(out, "8-grown-ipad-light.png") });
+
+	// отмена возвращает ветку и убирает заметку
+	await tapButton(page, "Отменить");
+	await page.waitForTimeout(450);
+	const undone = await page.evaluate(() => ({ note: window.notes["Стрельба"] ?? null, list: window.serialize(), events: window.events }));
+	check(undone.note === null && undone.events.includes("ungrow:Стрельба"), "отмена убирает созданную заметку");
+	check(undone.list.includes("\t\t\t\t- лицензия"), "…и возвращает ветку на место");
+
+	// войти через «Войти», выйти по входу из другого древа
+	await tapNode(page, "Фехтование");
+	await tapButton(page, "Войти");
+	await page.waitForFunction(() => document.querySelector(".mappa-editor .mappa-title")?.textContent === "Фехтование");
+	await tapText(page, ".mappa-entrance", "Герметизм");
+	await page.waitForFunction(() => document.querySelector(".mappa-editor .mappa-title")?.textContent === "Герметизм");
+	await page.waitForTimeout(80);
+	t = await tree(page);
+	eq([t.selected, t.crumbs], ["Фехтование как молитва", []], "вход ведёт в то древо, к его двери; путь начинается заново");
+	// ссылка-дверь в выбранной карточке — тоже внутрь, а не закрыть карту
+	const link = await page.evaluate(() => {
+		const a = document.querySelector(".mappa-editor .mappa-node.is-selected a.internal-link");
+		const r = a.getBoundingClientRect();
+		return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	});
+	await page.touchscreen.tap(link.x, link.y);
+	await page.waitForFunction(() => document.querySelector(".mappa-editor .mappa-title")?.textContent === "Фехтование");
+	await page.waitForTimeout(80);
+	t = await tree(page);
+	eq(t.crumbs, ["Герметизм", "Дисциплина тела"], "ссылка-дверь ведёт внутрь, путь — через «Дисциплина тела»");
+	check(!(await page.evaluate(() => window.events.some((e) => e.startsWith("link:")))), "карта не закрылась ради ссылки");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+console.log("8б. двери на iPhone (тёмная): путь сверху в узком окне");
+{
+	const { page, ctx, errors } = await open("iphone", "dark");
+	await page.evaluate((n) => (window.notes = JSON.parse(JSON.stringify(n))), NOTES);
+	await page.evaluate(() => window.mountSession("Путь воина", { selectPath: [2, 0, 0] }));
+	await page.waitForSelector(".mappa-editor .mappa-node.is-door.is-selected");
+	await page.waitForTimeout(100);
+	const vis = await page.evaluate(() => {
+		const n = document.querySelector(".mappa-editor .mappa-node.is-selected").getBoundingClientRect();
+		const vp = document.querySelector(".mappa-viewport").getBoundingClientRect();
+		return n.left >= vp.left && n.right <= vp.right && n.top >= vp.top && n.bottom <= vp.bottom;
+	});
+	check(vis, "открылось на выбранной двери — она на экране");
+	const bottom = await page.evaluate(() => {
+		const bar = document.querySelector(".mappa-bottom").getBoundingClientRect();
+		return [...document.querySelectorAll(".mappa-bottom .mappa-btn")].every((b) => {
+			const r = b.getBoundingClientRect();
+			return r.left >= bar.left && r.right <= bar.right && b.scrollWidth <= b.clientWidth + 1;
+		});
+	});
+	check(bottom, "пять кнопок внизу помещаются на iPhone");
+	await page.screenshot({ path: path.join(out, "8-door-iphone-dark.png") });
+	await tapButton(page, "Войти");
+	await page.waitForFunction(() => document.querySelector(".mappa-editor .mappa-title")?.textContent === "Фехтование");
+	await page.waitForTimeout(100);
+	const head = await page.evaluate(() => {
+		const title = document.querySelector(".mappa-editor .mappa-title").getBoundingClientRect();
+		const done = [...document.querySelectorAll(".mappa-top .mappa-btn")].map((b) => b.getBoundingClientRect());
+		const top = document.querySelector(".mappa-top").getBoundingClientRect();
+		return { titleW: title.width, overlap: done.some((r) => r.left < title.right && r.right > title.left), fits: done.every((r) => r.right <= top.right + 1) };
+	});
+	check(head.titleW > 40 && !head.overlap && head.fits, `путь и название помещаются в узкую шапку (${JSON.stringify(head)})`);
+	await page.screenshot({ path: path.join(out, "8-inside-iphone-dark.png") });
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 9. дашборд «Карты» ──
+const BOARD_NOTES = {
+	...NOTES,
+	"Заметка о сере": ["- Сера", "\t- горит", "\t- душа вещи"],
+};
+
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`9. дашборд «Карты» (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const { page, ctx, cdp, errors } = await open(device, theme);
+	await page.evaluate((n) => (window.notes = JSON.parse(JSON.stringify(n))), BOARD_NOTES);
+	await page.evaluate(() => window.mountBoard());
+	await page.waitForSelector(".mappa-tile .mappa-node");
+	await page.waitForTimeout(200);
+	const info = await page.evaluate(() => ({
+		tiles: [...document.querySelectorAll(".mappa-tile")].map((t) => t.querySelector(".mappa-tile-title").textContent),
+		chips: [...document.querySelectorAll(".mappa-chip")].map((c) => c.textContent),
+		from: [...document.querySelectorAll(".mappa-tile")].find((t) => t.querySelector(".mappa-tile-title").textContent === "Фехтование").querySelector(".mappa-tile-from").textContent,
+		count: document.querySelector(".mappa-board-count").textContent,
+		thumbsInside: [...document.querySelectorAll(".mappa-tile-thumb")].every((th) => {
+			const r = th.getBoundingClientRect();
+			return [...th.querySelectorAll(".mappa-node")].every((n) => {
+				const b = n.getBoundingClientRect();
+				return b.left >= r.left - 1 && b.right <= r.right + 1 && b.top >= r.top - 1 && b.bottom <= r.bottom + 1;
+			});
+		}),
+		doorsInThumbs: document.querySelectorAll(".mappa-tile .mappa-node.is-door").length,
+	}));
+	eq(info.tiles, ["Путь воина", "Фехтование", "Герметизм", "Сера"], "все карты, свежие сверху");
+	eq(info.chips, ["Все4", "Деревья2", "Ветви1", "В заметках1"], "деревья, ветви и карты в заметках");
+	check(info.from.includes("«Путь воина»") && info.from.includes("«Герметизм»"), `у ветви видно, из каких деревьев в неё ведут двери (${info.from})`);
+	eq(info.count, "4 карты", "сколько карт");
+	check(info.thumbsInside, "миниатюры целиком в своих рамках");
+	eq(info.doorsInThumbs, 2, "двери видны и на миниатюрах");
+	await page.screenshot({ path: path.join(out, `9-board-${device}-${theme}.png`) });
+
+	// поиск по мыслям: нашлась карта, касание открывает её на этой мысли
+	await page.fill(".mappa-board-search", "лихтен");
+	await page.waitForTimeout(80);
+	const found = await page.evaluate(() => [...document.querySelectorAll(".mappa-tile")].map((t) => [t.querySelector(".mappa-tile-title").textContent, t.querySelector(".mappa-tile-found").textContent]));
+	eq(found, [["Фехтование", "нашлось: Лихтенауэр"]], "поиск находит мысль внутри карты");
+	if (device === "ipad") await page.screenshot({ path: path.join(out, `9-board-search-${device}-${theme}.png`) });
+	await tapSel(page, ".mappa-tile");
+	await page.waitForTimeout(60);
+	eq(await page.evaluate(() => window.events), ["open:Фехтование:0"], "карта открывается на найденной мысли");
+
+	await page.fill(".mappa-board-search", "");
+	await tapText(page, ".mappa-chip", "Ветви1");
+	await page.waitForTimeout(60);
+	eq(await page.evaluate(() => [...document.querySelectorAll(".mappa-tile-title")].map((t) => t.textContent)), ["Фехтование"], "«Ветви» — деревья, в которые ведут двери");
+	await tapText(page, ".mappa-chip", "Все4");
+	await page.waitForTimeout(60);
+	// долгое касание — меню, а не открыть
+	const tile = await page.evaluate(() => {
+		const r = document.querySelector(".mappa-tile-thumb").getBoundingClientRect();
+		return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	});
+	await page.evaluate(() => (window.events = []));
+	await touch(cdp, "touchStart", [tile]);
+	await page.waitForTimeout(700);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(100);
+	eq(await page.evaluate(() => window.events), ["menu:Путь воина"], "долгое касание — меню, карта не открывается");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
 await browser.close();
 console.log(`\nпроверок пройдено: ${passed}, не прошло: ${failures.length}`);
 process.exit(failures.length ? 1 : 0);

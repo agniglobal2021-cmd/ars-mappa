@@ -277,6 +277,26 @@ export class MapDoc {
 		return this.move(node, parent.parent, parent.index + 1);
 	}
 
+	/** ветка отдельной картой: узел становится центром, всё, что на нём, — с ним.
+	 *  Своё место и сторону ветка теряет: в новой карте она в центре */
+	extract(node: MapNode): MapDoc {
+		const copy = this.clone();
+		const path = this.pathOf(node);
+		const sub = copy.byPath(path) ?? copy.root;
+		sub.parent = null;
+		sub.pos = null;
+		sub.side = null;
+		sub.blankBefore = 0;
+		sub.collapsed = false;
+		// ветки первого уровня новой карты раскладываются поровну сами
+		for (const c of sub.children) {
+			c.side = null;
+			c.blankBefore = 0;
+		}
+		for (const n of new MapDoc(sub, false, "", copy.style).walk()) n.collapsed = false;
+		return new MapDoc(sub, false, "", { ...this.style, baseIndent: "" });
+	}
+
 	clone(): MapDoc {
 		const copy = (n: MapNode, parent: MapNode | null): MapNode => {
 			const c = new MapNode(n.text, n.id);

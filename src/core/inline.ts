@@ -310,3 +310,18 @@ export function renderInline(el: HTMLElement, src: string, ctx: InlineContext = 
 	while (el.firstChild) el.removeChild(el.firstChild);
 	build(el, parseInline(src), ctx);
 }
+
+/** ссылки [[…]] в тексте мысли (без вставок ![[…]]) — по порядку */
+export function wikilinksOf(src: string): { target: string; alias: string | null }[] {
+	const out: { target: string; alias: string | null }[] = [];
+	if (!src.includes("[[")) return out;
+	const walk = (nodes: Inline[]) => {
+		for (const n of nodes) {
+			if (n.t === "wikilink") {
+				if (!n.embed && n.target.trim()) out.push({ target: n.target.trim(), alias: n.alias });
+			} else if (n.t === "strong" || n.t === "em" || n.t === "del" || n.t === "mark" || n.t === "link") walk(n.c);
+		}
+	};
+	walk(parseInline(src));
+	return out;
+}

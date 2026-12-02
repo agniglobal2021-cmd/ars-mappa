@@ -1,16 +1,54 @@
 // Отрисовка карты: карточки — блоки HTML поверх одного SVG с плавными ветками.
 // Холст ничего не знает об Obsidian: его используют и вклейка в заметке, и правка во весь экран.
 
-import { InlineContext, renderInline } from "./inline";
+import { InlineContext, renderInline, wikilinksOf } from "./inline";
 import { LNode, layoutMap } from "./layout";
 import { MapDoc, MapNode } from "./model";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const BRANCH_COLORS = 6;
 
+/** дверь: мысль ведёт в отдельное древо — заметку со своей картой */
+export interface DoorInfo {
+	/** сколько мыслей в том древе */
+	count: number;
+	/** центр того древа */
+	title: string;
+}
+
 export interface CanvasOptions extends InlineContext {
 	/** значки свёртки и выбор карточек (правка); во вклейке — false */
 	interactive: boolean;
+	/** ведёт ли ссылка [[…]] в отдельное древо */
+	doorOf?: (target: string) => DoorInfo | null;
+}
+
+const DOOR_ICON = ["M1.5 4.5h9v8h-9z", "M4.5 4.5v-3h9v8h-3"];
+
+/** значок двери: колода из двух листов — за карточкой лежит целое древо */
+export function doorIcon(d: Document, size = 11): SVGSVGElement {
+	const svg = d.createElementNS(SVG_NS, "svg") as SVGSVGElement;
+	svg.setAttribute("viewBox", "0 0 15 14");
+	svg.setAttribute("width", String(size));
+	svg.setAttribute("height", String(Math.round((size * 14) / 15)));
+	svg.setAttribute("aria-hidden", "true");
+	svg.classList.add("mappa-door-icon");
+	for (const dd of DOOR_ICON) {
+		const p = d.createElementNS(SVG_NS, "path");
+		p.setAttribute("d", dd);
+		svg.appendChild(p);
+	}
+	return svg;
+}
+
+/** первая ссылка мысли, которая ведёт в отдельное древо */
+export function doorOfText(text: string, doorOf: CanvasOptions["doorOf"]): { target: string; info: DoorInfo } | null {
+	if (!doorOf) return null;
+	for (const l of wikilinksOf(text)) {
+		const info = doorOf(l.target);
+		if (info) return { target: l.target, info };
+	}
+	return null;
 }
 
 interface Entry {
@@ -128,6 +166,20 @@ export class MapCanvas {
 			t.textContent = " ";
 		}
 		el.appendChild(t);
+		delete el.dataset.door;
+		const door = depth > 0 ? doorOfText(node.text, this.opts.doorOf) : null;
+		if (door) {
+			el.classList.add("is-door");
+			el.dataset.door = door.target;
+			const b = d.createElement("span");
+			b.className = "mappa-door";
+			b.appendChild(doorIcon(d));
+			b.appendChild(d.createTextNode(String(door.info.count)));
+			const label = `Войти в древо «${door.info.title}» · ${door.info.count}`;
+			b.setAttribute("aria-label", label);
+			b.title = label;
+			el.appendChild(b);
+		}
 		if (depth > 0 && node.children.length && (this.opts.interactive || node.collapsed)) {
 			const f = d.createElement("span");
 			f.className = "mappa-fold";
