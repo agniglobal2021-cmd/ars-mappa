@@ -1,5 +1,6 @@
-// Раскладка карты вправо: корень слева, ветки уходят вправо, каждая ветка — по вертикали.
-// Узел встаёт посередине между своими крайними детьми, как в макете «Карта мыслей внутри заметки».
+// Раскладка карты: центр посередине, ветки первого уровня справа и слева, дальше каждая ветка
+// уходит в свою сторону. Сдвинутая рукой карточка стоит там, куда её поставили (смещение от центра
+// родителя), её ветка едет вместе с ней, а соседи смыкаются без неё.
 
 export interface LNode {
 	id: number;
@@ -7,11 +8,19 @@ export interface LNode {
 	w: number;
 	h: number;
 	children: LNode[];
+	/** сдвиг центра карточки от центра родителя, если её поставили рукой */
+	pos: { x: number; y: number } | null;
+	/** сторона ветки первого уровня, если записана */
+	flag: 1 | -1 | null;
+	/** пока карточку тянут: насколько она (с веткой) сдвинута от своего места */
+	drag?: { x: number; y: number } | null;
+	// ── считается раскладкой ──
+	cx: number;
+	cy: number;
 	x: number;
 	y: number;
-	/** высота полосы, которую занимает ветка */
-	blockH: number;
-	childrenH: number;
+	/** 1 — справа от родителя, -1 — слева, 0 — центр */
+	side: 1 | -1 | 0;
 }
 
 export interface LayoutOptions {
@@ -20,63 +29,108 @@ export interface LayoutOptions {
 	padding: number;
 }
 
-/** расстояние по горизонтали от правого края узла до его детей */
+export interface LayoutResult {
+	width: number;
+	height: number;
+	/** где центр карты на холсте (для привязки вида) */
+	originX: number;
+	originY: number;
+}
+
+/** расстояние по горизонтали от края карточки до её детей */
 export function gapX(parentDepth: number, u: number): number {
-	return parentDepth <= 1 ? 5.2 * u : 3.4 * u;
+	if (parentDepth === 0) return 3.4 * u;
+	if (parentDepth === 1) return 2.6 * u;
+	return 2.1 * u;
 }
 
 /** расстояние по вертикали между соседними ветками */
 export function gapY(childDepth: number, u: number): number {
-	return childDepth <= 2 ? 1.0 * u : 0.6 * u;
+	return childDepth <= 1 ? 1.1 * u : 0.55 * u;
 }
 
-/** где к узлу подходит линия: у корня — середина, у остальных — подчёркивание */
-export function anchorOffset(n: { depth: number; h: number }): number {
-	return n.depth === 0 ? n.h / 2 : n.h;
+/** стороны веток первого уровня: записанные — как записаны, остальные — первая половина справа, вторая слева */
+export function rootSides(children: { pos: { x: number } | null; flag: 1 | -1 | null }[]): (1 | -1)[] {
+	const free = children.filter((c) => !c.pos && c.flag === null);
+	const right = Math.ceil(free.length / 2);
+	let k = 0;
+	return children.map((c) => {
+		if (c.pos) return c.pos.x < 0 ? -1 : 1;
+		if (c.flag !== null) return c.flag;
+		return k++ < right ? 1 : -1;
+	});
 }
 
-function measure(n: LNode, u: number) {
-	if (!n.children.length) {
-		n.childrenH = 0;
-		n.blockH = n.h;
-		return;
-	}
-	for (const c of n.children) measure(c, u);
-	const gap = gapY(n.depth + 1, u);
-	n.childrenH = n.children.reduce((s, c) => s + c.blockH, 0) + gap * (n.children.length - 1);
-	n.blockH = Math.max(n.h, n.childrenH);
-}
-
-function place(n: LNode, x: number, top: number, u: number) {
-	n.x = x;
-	if (!n.children.length) {
-		n.y = top + (n.blockH - n.h) / 2;
-		return;
-	}
-	const gap = gapY(n.depth + 1, u);
-	let cy = top + (n.blockH - n.childrenH) / 2;
-	const cx = x + n.w + gapX(n.depth, u);
-	for (const c of n.children) {
-		place(c, cx, cy, u);
-		cy += c.blockH + gap;
-	}
-	const first = n.children[0];
-	const last = n.children[n.children.length - 1];
-	const mid = (first.y + anchorOffset(first) + last.y + anchorOffset(last)) / 2;
-	const y = mid - anchorOffset(n);
-	n.y = Math.min(Math.max(y, top), top + n.blockH - n.h);
-}
-
-export interface LayoutResult {
-	width: number;
-	height: number;
-}
-
-/** раскладывает дерево на месте: заполняет x и y, возвращает размер холста */
-export function layoutTree(root: LNode, opts: LayoutOptions): LayoutResult {
+export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 	const u = opts.unit;
-	measure(root, u);
-	place(root, 0, 0, u);
+	const block = new Map<LNode, number>();
+	const blockH = (n: LNode): number => {
+		const cached = block.get(n);
+		if (cached !== undefined) return cached;
+		const auto = n.children.filter((c) => !c.pos);
+		let h = n.h;
+		if (auto.length) {
+			const sum = auto.reduce((s, c) => s + blockH(c), 0) + gapY(n.depth + 1, u) * (auto.length - 1);
+			h = Math.max(h, sum);
+		}
+		block.set(n, h);
+		return h;
+	};
+
+	const stack = (parent: LNode, kids: LNode[], side: 1 | -1) => {
+		if (!kids.length) return;
+		const gap = gapY(parent.depth + 1, u);
+		const total = kids.reduce((s, c) => s + blockH(c), 0) + gap * (kids.length - 1);
+		let y = parent.cy - total / 2;
+		for (const c of kids) {
+			const bh = blockH(c);
+			c.side = side;
+			c.cx = parent.cx + side * (parent.w / 2 + gapX(parent.depth, u) + c.w / 2);
+			c.cy = y + bh / 2;
+			placeChildren(c);
+			y += bh + gap;
+		}
+	};
+
+	const placeManual = (parent: LNode, c: LNode) => {
+		c.cx = parent.cx + c.pos!.x;
+		c.cy = parent.cy + c.pos!.y;
+		c.side = c.pos!.x < 0 ? -1 : 1;
+		placeChildren(c);
+	};
+
+	const placeChildren = (n: LNode) => {
+		const side: 1 | -1 = n.side === -1 ? -1 : 1;
+		stack(
+			n,
+			n.children.filter((c) => !c.pos),
+			side,
+		);
+		for (const c of n.children) if (c.pos) placeManual(n, c);
+	};
+
+	root.cx = 0;
+	root.cy = 0;
+	root.side = 0;
+	const sides = rootSides(root.children);
+	const right = root.children.filter((c, i) => !c.pos && sides[i] === 1);
+	const left = root.children.filter((c, i) => !c.pos && sides[i] === -1);
+	stack(root, right, 1);
+	stack(root, left, -1);
+	for (const c of root.children) if (c.pos) placeManual(root, c);
+
+	// карточку тянут — она едет с веткой, соседи пока на местах
+	const shift = (n: LNode, dx: number, dy: number) => {
+		n.cx += dx;
+		n.cy += dy;
+		n.children.forEach((c) => shift(c, dx, dy));
+	};
+	const applyDrag = (n: LNode) => {
+		if (n.drag) shift(n, n.drag.x, n.drag.y);
+		n.children.forEach(applyDrag);
+	};
+	applyDrag(root);
+
 	let minX = Infinity;
 	let minY = Infinity;
 	let maxX = -Infinity;
@@ -84,21 +138,25 @@ export function layoutTree(root: LNode, opts: LayoutOptions): LayoutResult {
 	const all: LNode[] = [];
 	const walk = (n: LNode) => {
 		all.push(n);
-		minX = Math.min(minX, n.x);
-		minY = Math.min(minY, n.y);
-		maxX = Math.max(maxX, n.x + n.w);
-		maxY = Math.max(maxY, n.y + n.h);
+		minX = Math.min(minX, n.cx - n.w / 2);
+		minY = Math.min(minY, n.cy - n.h / 2);
+		maxX = Math.max(maxX, n.cx + n.w / 2);
+		maxY = Math.max(maxY, n.cy + n.h / 2);
 		n.children.forEach(walk);
 	};
 	walk(root);
 	const dx = opts.padding - minX;
 	const dy = opts.padding - minY;
 	for (const n of all) {
-		n.x = Math.round((n.x + dx) * 2) / 2;
-		n.y = Math.round((n.y + dy) * 2) / 2;
+		n.cx += dx;
+		n.cy += dy;
+		n.x = Math.round((n.cx - n.w / 2) * 2) / 2;
+		n.y = Math.round((n.cy - n.h / 2) * 2) / 2;
 	}
 	return {
 		width: Math.ceil(maxX - minX + opts.padding * 2),
 		height: Math.ceil(maxY - minY + opts.padding * 2),
+		originX: dx,
+		originY: dy,
 	};
 }

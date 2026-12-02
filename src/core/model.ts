@@ -28,6 +28,10 @@ export class MapNode {
 	parent: MapNode | null = null;
 	/** свёрнута ли ветка — только на экране, в файл не пишется */
 	collapsed = false;
+	/** карточку сдвинули рукой: смещение её центра от центра родителя, px */
+	pos: { x: number; y: number } | null = null;
+	/** сторона ветки первого уровня: 1 — справа от центра, -1 — слева, null — как разложится само */
+	side: 1 | -1 | null = null;
 
 	constructor(text = "", id?: number) {
 		this.text = text;
@@ -165,6 +169,7 @@ export class MapDoc {
 		const parent = node.parent;
 		const n = this.makeLike(parent.children, parent, node);
 		n.parent = parent;
+		n.side = node.side;
 		parent.children.splice(node.index + 1, 0, n);
 		return n;
 	}
@@ -174,8 +179,46 @@ export class MapDoc {
 		const parent = node.parent;
 		const n = this.makeLike(parent.children, parent, node);
 		n.parent = parent;
+		n.side = node.side;
 		parent.children.splice(node.index, 0, n);
 		return n;
+	}
+
+	/** есть ли что выравнивать: сдвинутые карточки или записанные стороны веток */
+	needsTidy(): boolean {
+		for (const n of this.walk()) if (n.pos || n.side !== null) return true;
+		return false;
+	}
+
+	/** «Выровнять»: все карточки на свои места, ветки первого уровня поровну справа и слева */
+	tidy(): boolean {
+		let any = false;
+		for (const n of this.walk()) {
+			if (n.pos || n.side !== null) any = true;
+			n.pos = null;
+			n.side = null;
+		}
+		return any;
+	}
+
+	/** есть ли на карте сдвинутые рукой карточки */
+	hasManualPositions(): boolean {
+		for (const n of this.walk()) if (n.pos) return true;
+		return false;
+	}
+
+	/** «Выровнять»: все карточки возвращаются на свои места в раскладке */
+	clearPositions(): boolean {
+		let any = false;
+		for (const n of this.walk()) {
+			if (n.pos) {
+				// ветка первого уровня остаётся на своей стороне
+				if (n.parent?.isRoot) n.side = n.pos.x < 0 ? -1 : 1;
+				n.pos = null;
+				any = true;
+			}
+		}
+		return any;
 	}
 
 	remove(node: MapNode): boolean {
@@ -207,6 +250,10 @@ export class MapDoc {
 		newParent.children.splice(index, 0, node);
 		node.parent = newParent;
 		newParent.collapsed = false;
+		if (oldParent !== newParent) {
+			node.pos = null;
+			if (!newParent.isRoot) node.side = null;
+		}
 		// маркер под стать новым соседям
 		const sib = newParent.children.find((c) => c !== node);
 		if (sib && /^\d/.test(sib.marker) !== /^\d/.test(node.marker)) node.marker = sib.marker;
@@ -239,6 +286,8 @@ export class MapDoc {
 			c.tail = n.tail.map((e) => ({ ...e }));
 			c.blankBefore = n.blankBefore;
 			c.collapsed = n.collapsed;
+			c.pos = n.pos ? { ...n.pos } : null;
+			c.side = n.side;
 			c.parent = parent;
 			c.children = n.children.map((ch) => copy(ch, c));
 			return c;

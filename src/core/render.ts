@@ -1,15 +1,15 @@
-// Отрисовка карты: узлы — блоки HTML поверх одного SVG с линиями-уступами.
+// Отрисовка карты: карточки — блоки HTML поверх одного SVG с плавными ветками.
 // Холст ничего не знает об Obsidian: его используют и вклейка в заметке, и правка во весь экран.
 
 import { InlineContext, renderInline } from "./inline";
-import { LNode, gapX, layoutTree } from "./layout";
+import { LNode, layoutMap } from "./layout";
 import { MapDoc, MapNode } from "./model";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const BRANCH_COLORS = 6;
 
 export interface CanvasOptions extends InlineContext {
-	/** значки свёртки и выбор узлов (правка); во вклейке — false */
+	/** значки свёртки и выбор карточек (правка); во вклейке — false */
 	interactive: boolean;
 }
 
@@ -32,12 +32,6 @@ export function branchColor(node: MapNode): string {
 	return `var(--mappa-c${(b.index % BRANCH_COLORS) + 1})`;
 }
 
-/** где линия касается узла: у корня — середина, у остальных — середина подчёркивания */
-function anchorY(ln: LNode): number {
-	if (ln.depth === 0) return ln.y + ln.h / 2;
-	return ln.y + ln.h - (ln.depth === 1 ? 1 : 0.5);
-}
-
 export class MapCanvas {
 	readonly stage: HTMLElement;
 	private readonly svg: SVGSVGElement;
@@ -46,8 +40,11 @@ export class MapCanvas {
 	doc: MapDoc | null = null;
 	width = 0;
 	height = 0;
+	/** где центр карты на холсте — чтобы вид не прыгал, когда карта растёт влево или вверх */
+	originX = 0;
+	originY = 0;
 	unit = 16;
-	/** выбранный узел подсвечивается (правка) */
+	/** выбранная карточка подсвечивается (правка) */
 	selectedId: number | null = null;
 
 	constructor(
@@ -69,7 +66,7 @@ export class MapCanvas {
 		return this.rebuild();
 	}
 
-	/** пересобрать узлы (поменялась структура) и разложить; false — холст ещё не на экране */
+	/** пересобрать карточки (поменялась структура) и разложить; false — холст ещё не на экране */
 	rebuild(): boolean {
 		for (const e of this.entries.values()) e.el.remove();
 		this.entries.clear();
@@ -78,7 +75,20 @@ export class MapCanvas {
 		const build = (node: MapNode): LNode => {
 			const el = this.stage.ownerDocument.createElement("div");
 			this.stage.appendChild(el);
-			const ln: LNode = { id: node.id, depth: node.depth, w: 0, h: 0, children: [], x: 0, y: 0, blockH: 0, childrenH: 0 };
+			const ln: LNode = {
+				id: node.id,
+				depth: node.depth,
+				w: 0,
+				h: 0,
+				children: [],
+				pos: node.pos,
+				flag: node.parent?.isRoot ? node.side : null,
+				cx: 0,
+				cy: 0,
+				x: 0,
+				y: 0,
+				side: 0,
+			};
 			this.entries.set(node.id, { node, el, ln });
 			this.fill(el, node);
 			if (!node.collapsed) ln.children = node.children.map(build);
@@ -99,6 +109,7 @@ export class MapCanvas {
 		if (node.task !== null && node.task !== " ") el.classList.add("is-done");
 		if (node.children.length) el.classList.add("has-children");
 		if (node.collapsed && node.children.length) el.classList.add("is-collapsed");
+		if (node.pos) el.classList.add("is-placed");
 		if (node.id === this.selectedId) el.classList.add("is-selected");
 		while (el.firstChild) el.removeChild(el.firstChild);
 		const d = el.ownerDocument;
@@ -117,7 +128,7 @@ export class MapCanvas {
 			t.textContent = " ";
 		}
 		el.appendChild(t);
-		if (node.children.length && (this.opts.interactive || node.collapsed)) {
+		if (depth > 0 && node.children.length && (this.opts.interactive || node.collapsed)) {
 			const f = d.createElement("span");
 			f.className = "mappa-fold";
 			f.textContent = node.collapsed ? `+${node.countDescendants()}` : "−";
@@ -126,10 +137,14 @@ export class MapCanvas {
 		}
 	}
 
-	/** обновить один узел без пересборки всей карты */
+	/** обновить одну карточку без пересборки всей карты */
 	refreshNode(node: MapNode) {
 		const e = this.entries.get(node.id);
-		if (e) this.fill(e.el, node);
+		if (!e) return;
+		this.fill(e.el, node);
+		e.ln.pos = node.pos;
+		e.ln.flag = node.parent?.isRoot ? node.side : null;
+		if (e.ln.side) e.el.dataset.side = e.ln.side > 0 ? "right" : "left";
 	}
 
 	setSelected(id: number | null) {
@@ -138,24 +153,38 @@ export class MapCanvas {
 		if (id !== null) this.entries.get(id)?.el.classList.add("is-selected");
 	}
 
-	/** заново измерить узлы и разложить; false — холст скрыт и мерить нечего */
-	relayout(): boolean {
+	/** пока карточку тянут: сдвиг её ветки от своего места (без замеров, каждый кадр) */
+	setDrag(id: number, delta: { x: number; y: number } | null) {
+		const e = this.entries.get(id);
+		if (!e) return;
+		e.ln.drag = delta;
+		this.relayout(false);
+	}
+
+	/** заново разложить; measure — заново измерить карточки. false — холст скрыт и мерить нечего */
+	relayout(measure = true): boolean {
 		if (!this.rootLn) return false;
-		const fs = parseFloat(getComputedStyle(this.stage).fontSize);
-		this.unit = isFinite(fs) && fs > 0 ? fs : 16;
-		let visible = false;
-		for (const e of this.entries.values()) {
-			e.ln.w = e.el.offsetWidth;
-			e.ln.h = e.el.offsetHeight;
-			if (e.ln.w > 0) visible = true;
+		if (measure) {
+			const fs = parseFloat(getComputedStyle(this.stage).fontSize);
+			this.unit = isFinite(fs) && fs > 0 ? fs : 16;
+			let visible = false;
+			for (const e of this.entries.values()) {
+				e.ln.w = e.el.offsetWidth;
+				e.ln.h = e.el.offsetHeight;
+				if (e.ln.w > 0) visible = true;
+			}
+			if (!visible) return false;
 		}
-		if (!visible) return false;
-		const res = layoutTree(this.rootLn, { unit: this.unit, padding: Math.round(this.unit * 0.75) });
+		const res = layoutMap(this.rootLn, { unit: this.unit, padding: Math.round(this.unit * 1.25) });
 		this.width = res.width;
 		this.height = res.height;
+		this.originX = res.originX;
+		this.originY = res.originY;
 		for (const e of this.entries.values()) {
 			e.el.style.left = `${e.ln.x}px`;
 			e.el.style.top = `${e.ln.y}px`;
+			if (e.ln.side) e.el.dataset.side = e.ln.side > 0 ? "right" : "left";
+			else delete e.el.dataset.side;
 		}
 		this.stage.style.width = `${this.width}px`;
 		this.stage.style.height = `${this.height}px`;
@@ -163,33 +192,27 @@ export class MapCanvas {
 		return true;
 	}
 
-	private path(d: string, color: string, width: number) {
-		const p = this.svg.ownerDocument.createElementNS(SVG_NS, "path");
-		p.setAttribute("d", d);
-		p.setAttribute("style", `stroke:${color};stroke-width:${width}px`);
-		this.svg.appendChild(p);
-	}
-
 	private drawLinks() {
 		while (this.svg.firstChild) this.svg.removeChild(this.svg.firstChild);
 		this.svg.setAttribute("width", String(this.width));
 		this.svg.setAttribute("height", String(this.height));
 		this.svg.setAttribute("viewBox", `0 0 ${this.width} ${this.height}`);
+		const d = this.svg.ownerDocument;
 		for (const e of this.entries.values()) {
 			const p = e.ln;
-			if (!p.children.length) continue;
-			const px = p.x + p.w;
-			const py = anchorY(p);
-			const sx = Math.round((px + gapX(p.depth, this.unit) / 2) * 2) / 2;
-			const ys = p.children.map(anchorY);
-			const top = Math.min(py, ...ys);
-			const bottom = Math.max(py, ...ys);
-			const own = p.depth === 0 ? "var(--mappa-ink)" : branchColor(e.node);
-			this.path(`M${px} ${py}H${sx}`, own, p.depth <= 1 ? 2 : 1);
-			if (bottom - top > 0.5) this.path(`M${sx} ${top}V${bottom}`, own, p.depth === 0 ? 2 : 1);
 			for (const c of p.children) {
 				const child = this.entries.get(c.id)!;
-				this.path(`M${sx} ${anchorY(c)}H${c.x}`, branchColor(child.node), p.depth === 0 ? 2 : 1);
+				const right = c.side >= 0;
+				const x0 = right ? p.x + p.w : p.x;
+				const y0 = p.cy;
+				const x1 = right ? c.x : c.x + c.w;
+				const y1 = c.cy;
+				const mx = (x0 + x1) / 2;
+				const path = d.createElementNS(SVG_NS, "path");
+				path.setAttribute("d", `M${x0} ${y0}C${mx} ${y0} ${mx} ${y1} ${x1} ${y1}`);
+				const w = p.depth === 0 ? 3 : p.depth === 1 ? 2 : 1.5;
+				path.setAttribute("style", `stroke:${branchColor(child.node)};stroke-width:${w}px`);
+				this.svg.appendChild(path);
 			}
 		}
 	}
@@ -204,11 +227,23 @@ export class MapCanvas {
 		return { x: e.ln.x, y: e.ln.y, w: e.ln.w, h: e.ln.h };
 	}
 
-	/** узел под точкой холста (с запасом в несколько px для пальца) */
-	nodeAt(x: number, y: number, slop = 6): MapNode | null {
+	/** центр карточки на холсте */
+	centerOf(id: number): { x: number; y: number } | null {
+		const e = this.entries.get(id);
+		return e ? { x: e.ln.cx, y: e.ln.cy } : null;
+	}
+
+	/** с какой стороны от центра (родителя) стоит карточка: 1 — справа, -1 — слева, 0 — центр */
+	sideOf(id: number): 1 | -1 | 0 {
+		return this.entries.get(id)?.ln.side ?? 0;
+	}
+
+	/** карточка под точкой холста (с запасом в несколько px для пальца) */
+	nodeAt(x: number, y: number, slop = 6, skip?: (n: MapNode) => boolean): MapNode | null {
 		let best: MapNode | null = null;
 		let bestDist = Infinity;
 		for (const e of this.entries.values()) {
+			if (skip?.(e.node)) continue;
 			const { x: nx, y: ny, w, h } = e.ln;
 			if (x < nx - slop || x > nx + w + slop || y < ny - slop || y > ny + h + slop) continue;
 			const dx = Math.max(nx - x, 0, x - (nx + w));

@@ -60,6 +60,47 @@ export class MapFigure {
 		frame.appendChild(this.box);
 		this.canvas = new MapCanvas(this.box, { interactive: false, linkExists: host.linkExists });
 
+		// касание ловим сами и гасим touchend: иначе iPad ставит курсор в заметку рядом с вклейкой,
+		// выскакивает клавиатура, а вместо правки открывается текст списка
+		const tapGuard = (target: HTMLElement, action: (t: Element) => void) => {
+			let start: { id: number; x: number; y: number; t: number } | null = null;
+			let handledAt = 0;
+			target.addEventListener("pointerdown", (e) => {
+				start = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now() };
+			});
+			target.addEventListener("pointermove", (e) => {
+				if (start && e.pointerId === start.id && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) start = null;
+			});
+			target.addEventListener("pointercancel", () => (start = null));
+			target.addEventListener("pointerup", (e) => {
+				const s0 = start;
+				start = null;
+				if (!s0 || e.pointerId !== s0.id || e.pointerType === "mouse") return;
+				if (Math.hypot(e.clientX - s0.x, e.clientY - s0.y) > 10 || Date.now() - s0.t > 800) return;
+				handledAt = Date.now();
+				e.preventDefault();
+				e.stopPropagation();
+				action(e.target as Element);
+			});
+			target.addEventListener(
+				"touchend",
+				(e) => {
+					if (Date.now() - handledAt < 400) {
+						e.preventDefault();
+						e.stopPropagation();
+					}
+				},
+				{ passive: false },
+			);
+			target.addEventListener("mousedown", (e) => e.preventDefault());
+			target.addEventListener("click", (e) => {
+				e.preventDefault();
+				e.stopPropagation();
+				if (Date.now() - handledAt < 700) return;
+				action(e.target as Element);
+			});
+		};
+
 		const actions = d.createElement("div");
 		actions.className = "mappa-actions";
 		const add = (name: string, label: string, fn: () => void) => {
@@ -69,18 +110,14 @@ export class MapFigure {
 			b.setAttribute("aria-label", label);
 			b.title = label;
 			b.appendChild(icon(d, name));
-			b.addEventListener("click", (e) => {
-				e.preventDefault();
-				e.stopPropagation();
-				fn();
-			});
+			tapGuard(b, () => fn());
 			actions.appendChild(b);
 		};
 		if (host.onShowText) add("text", "Показать списком", () => host.onShowText!());
 		add("edit", "Править во весь экран", () => host.onOpen());
-		frame.appendChild(actions);
 		this.el.appendChild(frame);
 
+		// кнопки — в строке подписи, а не поверх карты: на iPhone они закрывали бы карточки
 		const cap = d.createElement("div");
 		cap.className = "mappa-caption";
 		const kind = d.createElement("span");
@@ -88,16 +125,13 @@ export class MapFigure {
 		kind.textContent = "Карта";
 		this.titleEl = d.createElement("span");
 		this.titleEl.className = "mappa-caption-title";
-		cap.append(kind, this.titleEl);
+		cap.append(kind, this.titleEl, actions);
 		this.el.appendChild(cap);
 		this.updateTitle();
 
-		// касание вклейки не ставит курсор в заметку: иначе на iPhone выскочит клавиатура заметки
-		frame.addEventListener("mousedown", (e) => e.preventDefault());
-		frame.addEventListener("click", (e) => {
-			const a = (e.target as Element).closest?.("a") as HTMLAnchorElement | null;
-			e.preventDefault();
-			e.stopPropagation();
+		tapGuard(frame, (t) => {
+			if (t.closest?.(".mappa-action")) return;
+			const a = t.closest?.("a") as HTMLAnchorElement | null;
 			if (a) {
 				const internal = a.classList.contains("internal-link");
 				const href = internal ? a.dataset.href ?? a.getAttribute("href") ?? "" : a.getAttribute("href") ?? "";

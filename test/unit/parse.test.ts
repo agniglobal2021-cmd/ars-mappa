@@ -227,3 +227,45 @@ describe("«Сделать список картой»", () => {
 		expect(listTopAt(lines, 2)).toBeNull();
 	});
 });
+
+describe("раскладка карточек в строках списка", () => {
+	it("сторона и сдвиг читаются из комментария и пишутся обратно", () => {
+		const lines = ["- Tria prima", "\t- Сера %%@<%%", "\t\t- душа %%@40,-25%%", "\t- [ ] Ртуть %%@>%%", "\t- Соль %%@-180,60%%"];
+		const doc = parseList(lines);
+		const [sera, rtut, sol] = doc.root.children;
+		expect(sera.text).toBe("Сера");
+		expect(sera.side).toBe(-1);
+		expect(sera.children[0].pos).toEqual({ x: 40, y: -25 });
+		expect(rtut.task).toBe(" ");
+		expect(rtut.text).toBe("Ртуть");
+		expect(rtut.side).toBe(1);
+		expect(sol.pos).toEqual({ x: -180, y: 60 });
+		expect(serializeDoc(doc)).toEqual(lines);
+	});
+
+	it("сторона пишется только у веток первого уровня, сдвиг округляется", () => {
+		const doc = parseList(["- R", "\t- A", "\t\t- a"]);
+		const A = doc.root.children[0];
+		A.side = -1;
+		A.children[0].side = 1;
+		A.children[0].pos = { x: 10.6, y: -3.2 };
+		expect(serializeDoc(doc)).toEqual(["- R", "\t- A %%@<%%", "\t\t- a %%@11,-3%%"]);
+	});
+
+	it("«Выровнять» убирает сдвиги, но оставляет стороны; перенос к другому родителю сбрасывает сдвиг", () => {
+		const doc = parseList(["- R", "\t- A %%@<%%", "\t- B %%@100,20%%", "\t\t- b %%@5,5%%"]);
+		expect(doc.hasManualPositions()).toBe(true);
+		const [A, B] = doc.root.children;
+		doc.move(B.children[0], A, 0);
+		expect(A.children[0].pos).toBeNull();
+		expect(doc.clearPositions()).toBe(true);
+		// у ветки первого уровня остаётся сторона, где она стояла
+		expect(serializeDoc(doc)).toEqual(["- R", "\t- A %%@<%%", "\t\t- b", "\t- B %%@>%%"]);
+	});
+
+	it("чужие комментарии в тексте пункта не трогаются", () => {
+		const doc = parseList(["- R", "\t- мысль %%мой комментарий%%"]);
+		expect(doc.root.children[0].text).toBe("мысль %%мой комментарий%%");
+		expect(doc.root.children[0].pos).toBeNull();
+	});
+});

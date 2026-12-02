@@ -1,5 +1,7 @@
 // Режим редактирования (Live Preview): строки `%% карта %%` и списка под ней заменяются вклейкой.
-// Курсор внутри списка — вклейка уступает место тексту, как у выносок и таблиц Obsidian.
+// Текстом список показывается только по кнопке «Показать списком» (или «Текстом» в правке):
+// на iPad касание вклейки ставит курсор рядом с ней, и раскрывать карту по курсору нельзя —
+// вместо правки открывался бы текст. Ушёл курсор из списка — снова карта.
 
 import { EditorState, Extension, RangeSetBuilder, StateEffect, StateField, Text } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, WidgetType } from "@codemirror/view";
@@ -34,17 +36,31 @@ export function blockRange(doc: Text, b: MapBlock): { from: number; to: number }
 
 const figures = new WeakMap<HTMLElement, MapFigure>();
 
-// Есть ли у редактора фокус. Без фокуса курсор стоит в начале заметки «просто так» —
-// карту в начале заметки нельзя из-за этого раскрывать текстом.
-const setFocused = StateEffect.define<boolean>();
-const focusedField = StateField.define<boolean>({
-	create: () => false,
+/** какая карта сейчас показана текстом: диапазон в документе или null */
+const setRevealed = StateEffect.define<{ from: number; to: number } | null>();
+const revealedField = StateField.define<{ from: number; to: number } | null>({
+	create: () => null,
 	update(value, tr) {
-		for (const e of tr.effects) if (e.is(setFocused)) value = e.value;
-		return value;
+		for (const e of tr.effects) if (e.is(setRevealed)) return e.value;
+		if (!value) return value;
+		let next = value;
+		if (tr.docChanged) next = { from: tr.changes.mapPos(value.from, -1), to: tr.changes.mapPos(value.to, 1) };
+		if (tr.selection || tr.docChanged) {
+			// курсор ушёл из списка — карта возвращается
+			const sel = tr.state.selection.main;
+			const { blocks } = scanDoc(tr.state.doc);
+			const block = blocks.find((b) => {
+				const r = blockRange(tr.state.doc, b);
+				return r.from <= next.to && next.from <= r.to;
+			});
+			if (!block) return null;
+			const r = blockRange(tr.state.doc, block);
+			if (sel.head < r.from || sel.head > r.to) return null;
+			next = r;
+		}
+		return next;
 	},
 });
-const focusTracker = EditorView.focusChangeEffect.of((_state, focusing) => setFocused.of(focusing));
 
 export function mapField(plugin: MappaPlugin): Extension {
 	class MapWidget extends WidgetType {
@@ -86,7 +102,7 @@ export function mapField(plugin: MappaPlugin): Extension {
 		}
 
 		get estimatedHeight(): number {
-			return 240;
+			return 260;
 		}
 	}
 
@@ -95,11 +111,11 @@ export function mapField(plugin: MappaPlugin): Extension {
 		const { lines, blocks } = scanDoc(state.doc);
 		if (!blocks.length) return Decoration.none;
 		const file = state.field(editorInfoField, false)?.file ?? null;
-		const focused = state.field(focusedField, false) ?? false;
+		const revealed = state.field(revealedField, false) ?? null;
 		const builder = new RangeSetBuilder<Decoration>();
 		for (const b of blocks) {
 			const { from, to } = blockRange(state.doc, b);
-			if (focused && state.selection.ranges.some((r) => r.to >= from && r.from <= to)) continue;
+			if (revealed && revealed.from <= to && from <= revealed.to) continue;
 			const src = lines.slice(b.startLine, b.endLine + 1).join("\n");
 			const title = headingAbove(lines, b.markerLine) || file?.basename || "Карта";
 			builder.add(from, to, Decoration.replace({ widget: new MapWidget(src, b.index, title), block: true }));
@@ -111,21 +127,22 @@ export function mapField(plugin: MappaPlugin): Extension {
 		create: build,
 		update(value, tr) {
 			const lp = tr.state.field(editorLivePreviewField, false);
-			const focus = tr.effects.some((e) => e.is(setFocused));
-			if (tr.docChanged || tr.selection || focus || lp !== tr.startState.field(editorLivePreviewField, false)) return build(tr.state);
+			const revealChanged = tr.startState.field(revealedField, false) !== tr.state.field(revealedField, false);
+			if (tr.docChanged || revealChanged || lp !== tr.startState.field(editorLivePreviewField, false)) return build(tr.state);
 			return value;
 		},
 		provide: (f) => EditorView.decorations.from(f),
 	});
-	return [focusedField, focusTracker, field];
+	return [revealedField, field];
 }
 
-/** поставить курсор в список карты — вклейка уступит место тексту */
+/** показать список карты текстом и поставить в него курсор */
 export function revealInView(view: EditorView, index: number) {
 	const { blocks } = scanDoc(view.state.doc);
 	const b = blocks[index];
 	if (!b) return;
+	const range = blockRange(view.state.doc, b);
 	const line = view.state.doc.line(b.startLine + 1);
+	view.dispatch({ effects: setRevealed.of(range), selection: { anchor: line.to }, scrollIntoView: true });
 	view.focus();
-	view.dispatch({ selection: { anchor: line.to }, scrollIntoView: true, effects: setFocused.of(true) });
 }

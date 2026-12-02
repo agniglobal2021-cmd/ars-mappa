@@ -1,9 +1,12 @@
-// Правка карты во весь экран — пальцем и с клавиатуры.
-// Касание — выбрать мысль, второе касание — править, Return — следующая мысль рядом.
-// Удержание и протяжка переносит ветку со всем, что на ней. Один палец двигает карту, два — масштаб.
+// Правка карты во весь экран — пальцем и с клавиатуры, как в приложениях карт мыслей.
+// Касание — выбрать карточку, второе касание — править, Return — следующая мысль рядом.
+// «+» у выбранной карточки — новая мысль от неё. Карточку тянут пальцем: ветка едет следом;
+// отпустил на другой карточке — стала её веткой, в колонке — встала по порядку, в пустом месте — осталась там.
+// Один палец по пустому месту двигает карту, два — масштаб. Двойное касание пустого места — новая карточка там.
 // Этот модуль не знает про Obsidian: всё внешнее приходит через EditorHost.
 
 import { plainText } from "./inline";
+import { gapX } from "./layout";
 import { MapDoc, MapNode } from "./model";
 import { MapCanvas, Rect } from "./render";
 
@@ -14,7 +17,7 @@ export interface EditorHost {
 	onDone(): void;
 	/** «Текстом»: закрыть и показать список в заметке */
 	onShowText?(): void;
-	/** касание ссылки в выбранной мысли */
+	/** касание ссылки в выбранной карточке */
 	onOpenLink(href: string, internal: boolean): void;
 	linkExists?(target: string): boolean;
 }
@@ -28,23 +31,22 @@ export interface EditorOptions {
 
 type Gesture =
 	| { kind: "none" }
-	| { kind: "pending"; id: number; x0: number; y0: number; tx0: number; ty0: number; node: MapNode | null; target: Element | null; t0: number }
+	| { kind: "pending"; id: number; x0: number; y0: number; tx0: number; ty0: number; node: MapNode | null; target: Element | null }
 	| { kind: "pan"; id: number; x0: number; y0: number; tx0: number; ty0: number }
 	| { kind: "pinch"; d0: number; s0: number; mx0: number; my0: number; tx0: number; ty0: number }
-	| { kind: "drag"; id: number; node: MapNode; offX: number; offY: number };
+	| { kind: "drag"; id: number; node: MapNode; grabX: number; grabY: number; startX: number; startY: number };
 
-interface Drop {
-	parent: MapNode;
-	index: number;
-	ref: MapNode;
-	where: "child" | "before" | "after";
-}
+type Drop =
+	| { kind: "child"; target: MapNode; side: 1 | -1 }
+	| { kind: "column"; parent: MapNode; side: 1 | -1; y: number }
+	| { kind: "free"; parent: MapNode; x: number; y: number }
+	| { kind: "none" };
 
-const LONG_PRESS_MS = 420;
 const MOVE_SLOP = 8;
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 2.5;
 const HISTORY_LIMIT = 100;
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
 	const e = doc.createElement(tag);
@@ -53,21 +55,61 @@ function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls?: 
 	return e;
 }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
+const ICONS: Record<string, string[]> = {
+	undo: ["M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
+	align: ["M3 7V5a2 2 0 0 1 2-2h2", "M17 3h2a2 2 0 0 1 2 2v2", "M21 17v2a2 2 0 0 1-2 2h-2", "M7 21H5a2 2 0 0 1-2-2v-2", "M8 12h8", "M12 8v8"],
+	text: ["M8 6h13", "M8 12h13", "M8 18h13", "M3 6h.01", "M3 12h.01", "M3 18h.01"],
+};
 
-function undoIcon(doc: Document): SVGSVGElement {
+function icon(doc: Document, name: string, size = 20): SVGSVGElement {
 	const svg = doc.createElementNS(SVG_NS, "svg") as SVGSVGElement;
 	svg.setAttribute("viewBox", "0 0 24 24");
-	svg.setAttribute("width", "20");
-	svg.setAttribute("height", "20");
+	svg.setAttribute("width", String(size));
+	svg.setAttribute("height", String(size));
 	svg.setAttribute("aria-hidden", "true");
 	svg.classList.add("mappa-svg-icon");
-	for (const d of ["M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"]) {
+	for (const d of ICONS[name]) {
 		const p = doc.createElementNS(SVG_NS, "path");
 		p.setAttribute("d", d);
 		svg.appendChild(p);
 	}
 	return svg;
+}
+
+/** кнопка, которая не забирает фокус у поля правки: клавиатура на iPhone и iPad остаётся открытой */
+function bindTap(b: HTMLElement, action: () => void) {
+	let pressed: number | null = null;
+	let fired = 0;
+	const disabled = () => (b as HTMLButtonElement).disabled === true;
+	b.addEventListener("pointerdown", (e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		if (disabled()) return;
+		pressed = e.pointerId;
+		b.classList.add("is-pressed");
+	});
+	b.addEventListener("mousedown", (e) => e.preventDefault());
+	b.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+	const release = () => {
+		pressed = null;
+		b.classList.remove("is-pressed");
+	};
+	b.addEventListener("pointerup", (e) => {
+		e.stopPropagation();
+		if (pressed !== e.pointerId) return release();
+		release();
+		const r = b.getBoundingClientRect();
+		if (e.clientX < r.left - 12 || e.clientX > r.right + 12 || e.clientY < r.top - 12 || e.clientY > r.bottom + 12) return;
+		if (disabled()) return;
+		fired = Date.now();
+		action();
+	});
+	b.addEventListener("pointercancel", release);
+	b.addEventListener("pointerleave", release);
+	b.addEventListener("click", (e) => {
+		e.stopPropagation();
+		if (Date.now() - fired > 700 && !disabled()) action();
+	});
 }
 
 export class MapEditor {
@@ -78,6 +120,7 @@ export class MapEditor {
 	private readonly titleEl: HTMLElement;
 	private readonly hintEl: HTMLElement;
 	private readonly dropLine: HTMLElement;
+	private readonly handles: HTMLElement;
 	private readonly buttons: Record<string, HTMLButtonElement> = {};
 	private doc: MapDoc;
 	private selected: MapNode | null = null;
@@ -90,10 +133,8 @@ export class MapEditor {
 	private scale = 1;
 	private gesture: Gesture = { kind: "none" };
 	private pointers = new Map<number, { x: number; y: number; type: string }>();
-	private longTimer: number | null = null;
 	private lastTap = { t: 0, x: 0, y: 0 };
-	private ghost: HTMLElement | null = null;
-	private drop: Drop | null = null;
+	private dropTargetEl: HTMLElement | null = null;
 	private autoPan: { dx: number; dy: number } | null = null;
 	private autoPanRaf: number | null = null;
 	private committing = false;
@@ -116,9 +157,9 @@ export class MapEditor {
 		this.buttons.done = this.button(top, "Готово", "mappa-btn mod-cta", () => this.done());
 		this.titleEl = el(d, "div", "mappa-title");
 		top.appendChild(this.titleEl);
-		this.buttons.undo = this.button(top, "", "mappa-btn mappa-icon-btn", () => this.undo(), "Отменить");
-		this.buttons.undo.appendChild(undoIcon(d));
-		if (host.onShowText) this.buttons.text = this.button(top, "Текстом", "mappa-btn", () => this.showText(), "Показать списком в заметке");
+		this.buttons.align = this.button(top, "", "mappa-btn mappa-icon-btn", () => this.alignAndFit(), "Выровнять и показать всю карту", "align");
+		this.buttons.undo = this.button(top, "", "mappa-btn mappa-icon-btn", () => this.undo(), "Отменить", "undo");
+		if (host.onShowText) this.buttons.text = this.button(top, "", "mappa-btn mappa-icon-btn", () => this.showText(), "Показать списком в заметке", "text");
 		this.el.appendChild(top);
 
 		this.viewport = el(d, "div", "mappa-viewport");
@@ -139,11 +180,14 @@ export class MapEditor {
 		this.dropLine.style.display = "none";
 		this.canvas.stage.appendChild(this.dropLine);
 
+		this.handles = el(d, "div", "mappa-handles");
+		this.viewport.appendChild(this.handles);
+
 		this.hintEl = el(d, "div", "mappa-hint");
 		this.viewport.appendChild(this.hintEl);
 
 		const bottom = el(d, "div", "mappa-bar mappa-bottom");
-		this.buttons.child = this.button(bottom, "+ Ветка", "mappa-btn", () => this.addChild(), "Новая ветка от выбранной мысли");
+		this.buttons.child = this.button(bottom, "+ Ветка", "mappa-btn", () => this.addChild(), "Новая мысль от выбранной");
 		this.buttons.sibling = this.button(bottom, "+ Рядом", "mappa-btn", () => this.addSibling(), "Новая мысль рядом с выбранной");
 		this.buttons.edit = this.button(bottom, "Изменить", "mappa-btn", () => this.editSelected());
 		this.buttons.remove = this.button(bottom, "Удалить", "mappa-btn mod-warning", () => this.removeSelected());
@@ -157,12 +201,12 @@ export class MapEditor {
 	/** первый показ: вызывать, когда редактор уже на экране */
 	start() {
 		this.canvas.setDoc(this.doc);
-		this.fitInitial();
+		this.fit(true);
 		this.select(this.doc.root);
 		this.updateChrome();
 		if (this.opts.editRoot && !this.doc.virtual) this.startEdit(this.doc.root, { selectAll: !!this.opts.selectRootText });
 		else this.viewport.focus({ preventScroll: true });
-		this.canvas.afterFonts(() => !this.destroyed && this.relayoutKeeping(this.selected));
+		this.canvas.afterFonts(() => !this.destroyed && this.relayoutKeeping(this.selected ?? this.doc.root));
 	}
 
 	get map(): MapDoc {
@@ -181,7 +225,6 @@ export class MapEditor {
 
 	destroy() {
 		this.destroyed = true;
-		this.clearLongPress();
 		if (this.autoPanRaf !== null) cancelAnimationFrame(this.autoPanRaf);
 		for (const c of this.cleanups) c();
 		this.el.remove();
@@ -200,42 +243,15 @@ export class MapEditor {
 
 	// ── кнопки ──
 
-	private button(bar: HTMLElement, label: string, cls: string, action: () => void, title?: string): HTMLButtonElement {
+	private button(bar: HTMLElement, label: string, cls: string, action: () => void, title?: string, iconName?: string): HTMLButtonElement {
 		const b = el(bar.ownerDocument, "button", cls, label);
 		b.type = "button";
 		if (title) {
 			b.setAttribute("aria-label", title);
 			b.title = title;
 		}
-		let pressed: number | null = null;
-		let fired = 0;
-		// кнопки не забирают фокус у поля: клавиатура на iPhone и iPad остаётся открытой
-		b.addEventListener("pointerdown", (e) => {
-			e.preventDefault();
-			if (b.disabled) return;
-			pressed = e.pointerId;
-			b.classList.add("is-pressed");
-		});
-		b.addEventListener("mousedown", (e) => e.preventDefault());
-		b.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
-		const release = () => {
-			pressed = null;
-			b.classList.remove("is-pressed");
-		};
-		b.addEventListener("pointerup", (e) => {
-			if (pressed !== e.pointerId) return release();
-			release();
-			const r = b.getBoundingClientRect();
-			if (e.clientX < r.left - 10 || e.clientX > r.right + 10 || e.clientY < r.top - 10 || e.clientY > r.bottom + 10) return;
-			if (b.disabled) return;
-			fired = Date.now();
-			action();
-		});
-		b.addEventListener("pointercancel", release);
-		b.addEventListener("pointerleave", release);
-		b.addEventListener("click", () => {
-			if (Date.now() - fired > 700 && !b.disabled) action();
-		});
+		if (iconName) b.appendChild(icon(bar.ownerDocument, iconName));
+		bindTap(b, action);
 		bar.appendChild(b);
 		return b;
 	}
@@ -247,11 +263,67 @@ export class MapEditor {
 		this.buttons.edit.disabled = !sel || (sel.isRoot && this.doc.virtual);
 		this.buttons.remove.disabled = !sel || sel.isRoot;
 		let hint = "";
-		if (this.editing) hint = "";
-		else if (!sel) hint = "Коснись мысли, чтобы выбрать. Второе касание — правка";
-		else if (sel.isRoot) hint = "«+ Ветка» — новая мысль от центра. Второе касание — правка";
-		else hint = "Удержи и тяни — ветка переедет со всем, что на ней";
+		if (this.gesture.kind === "drag") hint = "На карточку — станет её веткой · в колонку — встанет по порядку · в пустое место — останется там";
+		else if (this.editing) hint = "";
+		else if (!sel) hint = "Коснись карточки — выберешь, ещё раз — правка. Двойное касание пустого места — новая карточка";
+		else if (sel.isRoot) hint = "«+» по бокам — новая ветка. Карточки тяни пальцем";
+		else hint = "«+» — новая мысль от этой. Тяни карточку — поедет с веткой";
 		this.hintEl.textContent = hint;
+		this.placeHandles();
+	}
+
+	// ── «+» у выбранной карточки ──
+
+	private handleButtons: { b: HTMLButtonElement; side: 1 | -1 }[] = [];
+	private handlesFor: number | null = null;
+
+	/** кнопки «+» строятся при смене выбора, а при движении карты только переезжают */
+	private placeHandles() {
+		const sel = this.selected;
+		const show = !!sel && !this.editing && this.gesture.kind !== "drag" && this.gesture.kind !== "pinch";
+		const key = show && sel ? sel.id : null;
+		if (key !== this.handlesFor || (sel && this.handleButtons.length !== (sel.isRoot ? 2 : 1))) {
+			this.handlesFor = key;
+			while (this.handles.firstChild) this.handles.removeChild(this.handles.firstChild);
+			this.handleButtons = [];
+			if (key !== null && sel) {
+				const sides: (1 | -1)[] = sel.isRoot ? [1, -1] : [this.canvas.sideOf(sel.id) === -1 ? -1 : 1];
+				for (const side of sides) {
+					const b = el(this.handles.ownerDocument, "button", "mappa-handle", "+");
+					b.type = "button";
+					const label = sel.isRoot ? (side > 0 ? "Новая ветка справа" : "Новая ветка слева") : "Новая мысль от этой";
+					b.setAttribute("aria-label", label);
+					b.title = label;
+					b.dataset.side = side > 0 ? "right" : "left";
+					const node = sel;
+					bindTap(b, () => this.addChild(node, side));
+					this.handles.appendChild(b);
+					this.handleButtons.push({ b, side });
+				}
+			}
+		}
+		if (key === null || !sel) return;
+		const r = this.screenRect(sel);
+		if (!r) return;
+		const branch = this.canvas.elementOf(sel.id)?.style.getPropertyValue("--mappa-branch") || "var(--mappa-ink)";
+		const { size, gap } = this.handleSize();
+		for (const h of this.handleButtons) {
+			if (!sel.isRoot) h.side = this.canvas.sideOf(sel.id) === -1 ? -1 : 1;
+			h.b.dataset.side = h.side > 0 ? "right" : "left";
+			h.b.style.setProperty("--mappa-branch", branch);
+			h.b.style.width = h.b.style.height = `${size}px`;
+			h.b.style.fontSize = `${Math.round(size * 0.68)}px`;
+			h.b.style.left = `${h.side > 0 ? r.x + r.w + gap : r.x - gap}px`;
+			h.b.style.top = `${r.y + r.h / 2}px`;
+		}
+	}
+
+	/** «+» мельче, когда карта мельче: иначе на iPhone он ложится на соседние карточки */
+	private handleSize(scale = this.scale): { size: number; gap: number } {
+		return {
+			size: Math.round(Math.max(26, Math.min(32, 44 * scale))),
+			gap: Math.round(Math.max(4, Math.min(10, 14 * scale))),
+		};
 	}
 
 	// ── выбор и правка ──
@@ -296,7 +368,7 @@ export class MapEditor {
 		window.setTimeout(() => d.removeEventListener("touchend", again, true), 800);
 	}
 
-	/** текст поля → скрытый текст узла, чтобы узел был нужной ширины; поле ложится поверх */
+	/** текст поля → скрытый текст карточки, чтобы она была нужной ширины; поле ложится поверх */
 	private syncEditText() {
 		const node = this.editing;
 		if (!node) return;
@@ -315,11 +387,9 @@ export class MapEditor {
 		const nodeEl = this.canvas.elementOf(node.id);
 		const textEl = nodeEl?.querySelector(".mappa-text") as HTMLElement | null;
 		if (!r || !textEl) return;
-		const x = r.x + textEl.offsetLeft;
-		const y = r.y + textEl.offsetTop;
 		const s = this.input.style;
-		s.left = `${x}px`;
-		s.top = `${y}px`;
+		s.left = `${r.x + textEl.offsetLeft - 1}px`;
+		s.top = `${r.y + textEl.offsetTop}px`;
 		s.width = `${Math.max(textEl.offsetWidth + 6, 40)}px`;
 		s.height = `${textEl.offsetHeight}px`;
 	}
@@ -372,11 +442,58 @@ export class MapEditor {
 		this.commitEdit();
 		if (this.el.ownerDocument.activeElement === this.input) this.input.blur();
 		this.viewport.focus({ preventScroll: true });
+		if (this.selected) this.ensureVisible(this.selected);
 	}
 
 	private editSelected() {
 		if (this.selected) this.startEdit(this.selected);
 	}
+
+	// ── стороны веток первого уровня ──
+
+	/** записать стороны всех веток первого уровня такими, какими они видны сейчас — чтобы ничего не перепрыгнуло */
+	private freezeRootSides() {
+		for (const c of this.doc.root.children) {
+			if (c.pos) continue;
+			const s = this.canvas.sideOf(c.id);
+			c.side = s === -1 ? -1 : 1;
+		}
+	}
+
+	/** поставить карточку в списке среди соседей своей стороны — по высоте, где её отпустили */
+	private placeAmong(parent: MapNode, node: MapNode, y: number) {
+		const i = parent.children.indexOf(node);
+		if (i >= 0) parent.children.splice(i, 1);
+		const sideOf = (n: MapNode): number => {
+			if (!parent.isRoot) return 0;
+			if (n.pos) return n.pos.x < 0 ? -1 : 1;
+			return (n.side ?? this.canvas.sideOf(n.id)) === -1 ? -1 : 1;
+		};
+		const mine = sideOf(node);
+		const same = parent.children.filter((c) => sideOf(c) === mine);
+		const below = same.find((c) => (this.canvas.centerOf(c.id)?.y ?? Infinity) > y);
+		let index: number;
+		if (below) index = parent.children.indexOf(below);
+		else if (same.length) index = parent.children.indexOf(same[same.length - 1]) + 1;
+		else index = parent.isRoot && mine === 1 ? 0 : parent.children.length;
+		parent.children.splice(index, 0, node);
+		node.parent = parent;
+		node.blankBefore = 0;
+		if (parent.children[0]) parent.children[0].blankBefore = 0;
+	}
+
+	private sideWithFewer(): 1 | -1 {
+		let r = 0;
+		let l = 0;
+		for (const c of this.doc.root.children) {
+			const s = c.pos ? (c.pos.x < 0 ? -1 : 1) : this.canvas.sideOf(c.id);
+			if (s === -1) l++;
+			else r++;
+		}
+		return l < r ? -1 : 1;
+	}
+
+	// ── новые мысли ──
 
 	/** пустая новая мысль, которую ещё не начали печатать */
 	private editingBlankNew(): MapNode | null {
@@ -384,20 +501,28 @@ export class MapEditor {
 		return cur && this.editIsNew && this.input.value.trim() === "" ? cur : null;
 	}
 
-	private addChild() {
+	private addChild(parentArg?: MapNode, side?: 1 | -1) {
 		const blank = this.editingBlankNew();
-		if (blank) {
+		if (blank && !parentArg) {
 			// как Tab в списке: пустая новая мысль уходит на уровень глубже
-			if (blank.parent && this.doc.indent(blank)) {
+			if (blank.parent && !blank.parent.isRoot && this.doc.indent(blank)) {
 				this.rebuildKeeping(blank.parent);
 				this.startEdit(blank, { isNew: true, snapshot: this.editSnapshot ?? undefined });
 			}
 			return;
 		}
 		this.commitEdit();
-		const parent = this.selected ?? this.doc.root;
+		const parent = parentArg ?? this.selected ?? this.doc.root;
 		const snapshot = this.doc.clone();
-		const n = this.doc.addChild(parent);
+		let n: MapNode;
+		if (parent.isRoot) {
+			const s = side ?? this.sideWithFewer();
+			this.freezeRootSides();
+			n = this.doc.addChild(parent);
+			n.side = s;
+		} else {
+			n = this.doc.addChild(parent);
+		}
 		this.rebuildKeeping(parent);
 		this.startEdit(n, { isNew: true, snapshot });
 	}
@@ -406,9 +531,28 @@ export class MapEditor {
 		if (this.editingBlankNew()) return;
 		this.commitEdit();
 		const ref = this.selected ?? this.doc.root;
+		if (ref.isRoot) return this.addChild(ref);
 		const snapshot = this.doc.clone();
+		if (ref.parent?.isRoot) this.freezeRootSides();
 		const n = this.doc.addSiblingAfter(ref);
-		this.rebuildKeeping(ref.parent ?? ref);
+		if (ref.parent?.isRoot) n.side = ref.pos ? (ref.pos.x < 0 ? -1 : 1) : ref.side ?? 1;
+		this.rebuildKeeping(ref);
+		this.startEdit(n, { isNew: true, snapshot });
+	}
+
+	/** двойное касание пустого места: новая карточка ровно там */
+	private addAt(stageX: number, stageY: number) {
+		this.commitEdit();
+		const root = this.doc.root;
+		const rc = this.canvas.centerOf(root.id);
+		if (!rc) return;
+		const snapshot = this.doc.clone();
+		this.freezeRootSides();
+		const n = this.doc.addChild(root);
+		n.pos = { x: Math.round(stageX - rc.x), y: Math.round(stageY - rc.y) };
+		n.side = null;
+		this.placeAmong(root, n, stageY);
+		this.rebuildKeeping(root);
 		this.startEdit(n, { isNew: true, snapshot });
 	}
 
@@ -422,6 +566,8 @@ export class MapEditor {
 		const parent = node.parent;
 		const i = node.index;
 		this.pushHistory(this.doc.clone());
+		// остальные ветки остаются на своих сторонах — ничего не перепрыгивает
+		if (parent.isRoot) this.freezeRootSides();
 		this.doc.remove(node);
 		const next = parent.children[i - 1] ?? parent.children[i] ?? parent;
 		this.rebuildKeeping(next);
@@ -436,6 +582,19 @@ export class MapEditor {
 		node.collapsed = !node.collapsed;
 		if (node.collapsed && this.selected && node.isAncestorOf(this.selected)) this.select(node);
 		this.rebuildKeeping(node);
+	}
+
+	/** «Выровнять»: карточки на свои места, ветки поровну справа и слева, вся карта на экране */
+	private alignAndFit() {
+		this.commitEdit();
+		if (this.doc.needsTidy()) {
+			this.pushHistory(this.doc.clone());
+			this.doc.tidy();
+			this.canvas.rebuild();
+			this.changed();
+		}
+		this.fit(false);
+		this.updateChrome();
 	}
 
 	private pushHistory(snapshot: MapDoc) {
@@ -468,17 +627,11 @@ export class MapEditor {
 
 	private restore(snapshot: MapDoc, wasWritten: boolean) {
 		const selId = this.selected?.id ?? null;
-		const anchorId = this.selected?.parent?.id ?? this.doc.root.id;
-		const before = this.screenRect(this.doc.find(anchorId) ?? this.doc.root);
+		const before = this.anchorPoint(this.doc.root);
 		this.doc = snapshot;
 		this.canvas.setDoc(this.doc);
-		const anchor = this.doc.find(anchorId);
-		const after = anchor ? this.screenRect(anchor) : null;
-		if (before && after) {
-			this.tx += before.x - after.x;
-			this.ty += before.y - after.y;
-		}
-		const sel = (selId !== null && this.doc.find(selId)) || anchor || this.doc.root;
+		this.holdAt(this.doc.root, before);
+		const sel = (selId !== null && this.doc.find(selId)) || this.doc.root;
 		this.applyTransform();
 		this.select(sel);
 		this.ensureVisible(sel);
@@ -502,7 +655,7 @@ export class MapEditor {
 		this.host.onShowText?.();
 	}
 
-	// ── раскладка с привязкой: узел остаётся на месте экрана ──
+	// ── раскладка с привязкой: карточка остаётся на месте экрана ──
 
 	private screenRect(node: MapNode): Rect | null {
 		const r = this.canvas.rectOf(node.id);
@@ -510,16 +663,29 @@ export class MapEditor {
 		return { x: this.tx + r.x * this.scale, y: this.ty + r.y * this.scale, w: r.w * this.scale, h: r.h * this.scale };
 	}
 
-	private keep(anchor: MapNode | null, fn: () => void) {
-		const before = anchor ? this.screenRect(anchor) : null;
-		fn();
-		if (anchor && before) {
-			const after = this.screenRect(anchor);
-			if (after) {
-				this.tx += before.x - after.x;
-				this.ty += before.y - after.y;
-			}
+	/** точка, за которую карточка держится на экране, пока карта перестраивается.
+	 *  Ветка — за край к родителю и верх: справа растёт вправо и вниз, слева — влево и вниз.
+	 *  Центр и поставленная рукой — за середину: они стоят серединой. */
+	private anchorPoint(node: MapNode): { x: number; y: number } | null {
+		const r = this.screenRect(node);
+		if (!r) return null;
+		if (node.isRoot || node.pos) return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+		return { x: this.canvas.sideOf(node.id) === -1 ? r.x + r.w : r.x, y: r.y };
+	}
+
+	/** сдвинуть вид так, чтобы карточка осталась на месте экрана */
+	private holdAt(anchor: MapNode, before: { x: number; y: number } | null) {
+		const after = before ? this.anchorPoint(anchor) : null;
+		if (before && after) {
+			this.tx += before.x - after.x;
+			this.ty += before.y - after.y;
 		}
+	}
+
+	private keep(anchor: MapNode | null, fn: () => void) {
+		const before = anchor ? this.anchorPoint(anchor) : null;
+		fn();
+		if (anchor) this.holdAt(anchor, before);
 		this.applyTransform();
 		if (this.editing) this.placeInput();
 	}
@@ -527,57 +693,76 @@ export class MapEditor {
 	private rebuildKeeping(anchor: MapNode | null) {
 		this.keep(anchor, () => this.canvas.rebuild());
 		this.canvas.setSelected(this.selected?.id ?? null);
+		this.placeHandles();
 	}
 
 	private relayoutKeeping(anchor: MapNode | null, rebuild = false) {
 		this.keep(anchor, () => (rebuild ? this.canvas.rebuild() : this.canvas.relayout()));
+		this.placeHandles();
 	}
 
 	// ── вид ──
 
 	private applyTransform() {
 		this.canvas.stage.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.scale})`;
+		this.placeHandles();
 	}
 
-	private fitInitial() {
+	/** вся карта на экране; first — при открытии: не мельче половины, центр карты посередине */
+	fit(first: boolean) {
 		const vw = this.viewport.clientWidth;
 		const vh = this.viewport.clientHeight;
 		const w = this.canvas.width;
 		const h = this.canvas.height;
 		if (!vw || !vh || !w || !h) return;
 		const pad = 16;
-		const fit = Math.min((vw - pad * 2) / w, (vh - pad * 2) / h);
-		this.scale = Math.max(0.5, Math.min(1, fit));
-		if (w * this.scale <= vw) this.tx = (vw - w * this.scale) / 2;
-		else this.tx = pad;
-		if (h * this.scale <= vh) this.ty = (vh - h * this.scale) / 2;
-		else {
-			const root = this.canvas.rectOf(this.doc.root.id)!;
-			this.ty = vh / 2 - (root.y + root.h / 2) * this.scale;
+		const scaleFor = (bw: number) => Math.min(1, (vw - pad * 2) / bw, (vh - pad * 2) / h);
+		// в кадр входят вся карта и «+» у выбранной карточки
+		let x0 = 0;
+		let x1 = w;
+		let s = scaleFor(w);
+		const sel = this.editing ? null : this.selected;
+		const sr = sel ? this.canvas.rectOf(sel.id) : null;
+		if (sel && sr) {
+			const { size, gap } = this.handleSize(s);
+			const out = (size + gap) / s;
+			const side = sel.isRoot ? 0 : this.canvas.sideOf(sel.id) === -1 ? -1 : 1;
+			if (side >= 0) x1 = Math.max(x1, sr.x + sr.w + out);
+			if (side <= 0) x0 = Math.min(x0, sr.x - out);
+			s = scaleFor(x1 - x0);
+		}
+		this.scale = first ? Math.max(0.5, s) : Math.max(MIN_SCALE, s);
+		const bw = x1 - x0;
+		if (bw * this.scale <= vw && h * this.scale <= vh) {
+			this.tx = (vw - bw * this.scale) / 2 - x0 * this.scale;
+			this.ty = (vh - h * this.scale) / 2;
+		} else {
+			const rc = this.canvas.centerOf(this.doc.root.id)!;
+			this.tx = vw / 2 - rc.x * this.scale;
+			this.ty = vh / 2 - rc.y * this.scale;
 		}
 		this.applyTransform();
 	}
 
-	fit() {
-		const vw = this.viewport.clientWidth;
-		const vh = this.viewport.clientHeight;
-		const w = this.canvas.width;
-		const h = this.canvas.height;
-		if (!vw || !vh || !w || !h) return;
-		const pad = 16;
-		this.scale = Math.max(MIN_SCALE, Math.min(1, (vw - pad * 2) / w, (vh - pad * 2) / h));
-		this.tx = (vw - w * this.scale) / 2;
-		this.ty = (vh - h * this.scale) / 2;
-		this.applyTransform();
-	}
-
-	/** сдвинуть карту, чтобы узел был виден (с учётом клавиатуры) */
+	/** сдвинуть карту, чтобы карточка была видна (с учётом клавиатуры);
+	 *  у выбранной, но не правящейся — вместе с её «+» */
 	private ensureVisible(node: MapNode) {
-		const r = this.screenRect(node);
-		if (!r) return;
+		const box = this.screenRect(node);
+		if (!box) return;
+		const r = { ...box };
+		if (!this.editing && this.selected === node) {
+			const { size, gap } = this.handleSize();
+			const out = size + gap;
+			const side = node.isRoot ? 0 : this.canvas.sideOf(node.id) === -1 ? -1 : 1;
+			if (side >= 0) r.w += out;
+			if (side <= 0) {
+				r.x -= out;
+				r.w += out;
+			}
+		}
 		const vw = this.viewport.clientWidth;
 		const vh = this.viewport.clientHeight;
-		const m = 24;
+		const m = this.editing ? 28 : 12;
 		let dx = 0;
 		let dy = 0;
 		if (r.x + r.w > vw - m) dx = vw - m - (r.x + r.w);
@@ -656,6 +841,7 @@ export class MapEditor {
 
 	private onDown(e: PointerEvent) {
 		if (e.target === this.input) return;
+		if ((e.target as Element).closest?.(".mappa-handle")) return;
 		if (e.pointerType === "mouse" && e.button !== 0) return;
 		e.preventDefault();
 		try {
@@ -665,7 +851,6 @@ export class MapEditor {
 		}
 		this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
 		if (this.pointers.size === 2 && this.gesture.kind !== "drag") {
-			this.clearLongPress();
 			const [a, b] = [...this.pointers.values()];
 			const mid = this.local((a.x + b.x) / 2, (a.y + b.y) / 2);
 			this.gesture = { kind: "pinch", d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: this.scale, mx0: mid.x, my0: mid.y, tx0: this.tx, ty0: this.ty };
@@ -676,14 +861,7 @@ export class MapEditor {
 		const hitEl = (e.target as Element).closest?.(".mappa-node") as HTMLElement | null;
 		const hitId = hitEl?.dataset.id ? Number(hitEl.dataset.id) : NaN;
 		const node = (isFinite(hitId) ? this.doc.find(hitId) : null) ?? this.canvas.nodeAt(p.x, p.y, e.pointerType === "mouse" ? 2 : 8);
-		this.gesture = { kind: "pending", id: e.pointerId, x0: e.clientX, y0: e.clientY, tx0: this.tx, ty0: this.ty, node, target: e.target as Element, t0: Date.now() };
-		if (node && !node.isRoot && !(e.target as Element).closest?.(".mappa-fold")) {
-			this.longTimer = window.setTimeout(() => {
-				this.longTimer = null;
-				const g = this.gesture;
-				if (g.kind === "pending" && g.node === node) this.startDrag(node, g.x0, g.y0, g.id);
-			}, LONG_PRESS_MS);
-		}
+		this.gesture = { kind: "pending", id: e.pointerId, x0: e.clientX, y0: e.clientY, tx0: this.tx, ty0: this.ty, node, target: e.target as Element };
 	}
 
 	private onMove(e: PointerEvent) {
@@ -713,9 +891,14 @@ export class MapEditor {
 			const dx = e.clientX - g.x0;
 			const dy = e.clientY - g.y0;
 			if (g.kind === "pending") {
-				const slop = e.pointerType === "mouse" ? 3 : MOVE_SLOP;
+				const slop = e.pointerType === "mouse" ? 4 : MOVE_SLOP;
 				if (Math.hypot(dx, dy) < slop) return;
-				this.clearLongPress();
+				// по карточке — тянем карточку, по пустому месту и по центру — двигаем карту
+				if (g.node && !g.node.isRoot && !g.target?.closest?.(".mappa-fold")) {
+					this.startDrag(g.node, g.x0, g.y0, g.id);
+					this.moveDrag(e.clientX, e.clientY);
+					return;
+				}
 				this.gesture = { kind: "pan", id: g.id, x0: g.x0, y0: g.y0, tx0: g.tx0, ty0: g.ty0 };
 			}
 			this.tx = g.tx0 + dx;
@@ -740,12 +923,10 @@ export class MapEditor {
 			return;
 		}
 		if (g.kind === "drag" && e.pointerId === g.id) {
-			this.finishDrag();
-			this.gesture = { kind: "none" };
+			this.finishDrag(e.clientX, e.clientY);
 			return;
 		}
 		if (g.kind === "pending" && e.pointerId === g.id) {
-			this.clearLongPress();
 			this.gesture = { kind: "none" };
 			this.tap(e, g.node, g.target);
 			return;
@@ -755,16 +936,8 @@ export class MapEditor {
 
 	private onCancel(e: PointerEvent) {
 		this.pointers.delete(e.pointerId);
-		this.clearLongPress();
 		if (this.gesture.kind === "drag") this.cancelDrag();
 		if (this.pointers.size === 0) this.gesture = { kind: "none" };
-	}
-
-	private clearLongPress() {
-		if (this.longTimer !== null) {
-			window.clearTimeout(this.longTimer);
-			this.longTimer = null;
-		}
 	}
 
 	private tap(e: PointerEvent, node: MapNode | null, target: Element | null) {
@@ -775,17 +948,22 @@ export class MapEditor {
 			return;
 		}
 		if (!node) {
-			const dbl = now - this.lastTap.t < 320 && Math.hypot(e.clientX - this.lastTap.x, e.clientY - this.lastTap.y) < 24;
+			const dbl = now - this.lastTap.t < 350 && Math.hypot(e.clientX - this.lastTap.x, e.clientY - this.lastTap.y) < 30;
 			this.lastTap = { t: now, x: e.clientX, y: e.clientY };
+			if (dbl) {
+				this.lastTap = { t: 0, x: 0, y: 0 };
+				const p = this.toStage(e.clientX, e.clientY);
+				this.addAt(p.x, p.y);
+				return;
+			}
 			if (this.editing) this.stopEditing();
 			else this.select(null);
-			if (dbl) this.fit();
 			return;
 		}
 		this.lastTap = { t: 0, x: 0, y: 0 };
 		if (this.editing) {
 			if (this.editing === node) return;
-			// печатаем дальше уже в другой мысли — клавиатура не прячется
+			// печатаем дальше уже в другой карточке — клавиатура не прячется
 			this.commitEdit();
 			if (node.isRoot && this.doc.virtual) {
 				this.stopEditing();
@@ -805,42 +983,36 @@ export class MapEditor {
 			return;
 		}
 		this.select(node);
+		// карточка у края — подвинуть чуть-чуть, чтобы её «+» не уехал за экран
+		this.ensureVisible(node);
 	}
 
-	// ── перенос ветки ──
+	// ── карточку тянут ──
 
 	private startDrag(node: MapNode, clientX: number, clientY: number, pointerId: number) {
 		if (this.editing) this.stopEditing();
 		this.select(node);
-		const nodeEl = this.canvas.elementOf(node.id);
-		const r = this.screenRect(node);
-		if (!nodeEl || !r) return;
-		const p = this.local(clientX, clientY);
-		const ghost = nodeEl.cloneNode(true) as HTMLElement;
-		ghost.classList.add("mappa-ghost");
-		ghost.classList.remove("is-selected");
-		ghost.style.left = "0px";
-		ghost.style.top = "0px";
-		ghost.style.transformOrigin = "0 0";
-		this.viewport.appendChild(ghost);
-		this.ghost = ghost;
-		nodeEl.classList.add("is-dragging");
-		this.gesture = { kind: "drag", id: pointerId, node, offX: p.x - r.x, offY: p.y - r.y };
-		this.moveDrag(clientX, clientY);
-		this.hintEl.textContent = "Отпусти на мысли — станет её веткой; у верхнего или нижнего края — встанет рядом";
+		const c = this.canvas.centerOf(node.id);
+		if (!c) return;
+		const p = this.toStage(clientX, clientY);
+		this.gesture = { kind: "drag", id: pointerId, node, grabX: p.x - c.x, grabY: p.y - c.y, startX: c.x, startY: c.y };
+		this.canvas.elementOf(node.id)?.classList.add("is-dragging");
+		this.updateChrome();
 	}
 
 	private moveDrag(clientX: number, clientY: number) {
 		const g = this.gesture;
-		if (g.kind !== "drag" || !this.ghost) return;
-		const p = this.local(clientX, clientY);
-		this.ghost.style.transform = `translate(${p.x - g.offX}px, ${p.y - g.offY}px) scale(${this.scale})`;
-		this.setDrop(this.computeDrop(g.node, clientX, clientY));
+		if (g.kind !== "drag") return;
+		const p = this.toStage(clientX, clientY);
+		this.canvas.setDrag(g.node.id, { x: p.x - g.grabX - g.startX, y: p.y - g.grabY - g.startY });
+		if (this.editing) this.placeInput();
+		this.setDrop(this.computeDrop(g.node, p.x, p.y, p.x - g.grabX, p.y - g.grabY));
+		const l = this.local(clientX, clientY);
 		const vw = this.viewport.clientWidth;
 		const vh = this.viewport.clientHeight;
-		const edge = 36;
-		const dx = p.x < edge ? 8 : p.x > vw - edge ? -8 : 0;
-		const dy = p.y < edge ? 8 : p.y > vh - edge ? -8 : 0;
+		const edge = 40;
+		const dx = l.x < edge ? 8 : l.x > vw - edge ? -8 : 0;
+		const dy = l.y < edge ? 8 : l.y > vh - edge ? -8 : 0;
 		this.autoPan = dx || dy ? { dx, dy } : null;
 		if (this.autoPan && this.autoPanRaf === null) {
 			const step = () => {
@@ -852,80 +1024,125 @@ export class MapEditor {
 				this.ty += a.dy;
 				this.applyTransform();
 				const pt = this.pointers.get(gg.id);
-				if (pt) this.setDrop(this.computeDrop(gg.node, pt.x, pt.y));
+				if (pt) this.moveDrag(pt.x, pt.y);
 				this.autoPanRaf = requestAnimationFrame(step);
 			};
 			this.autoPanRaf = requestAnimationFrame(step);
 		}
 	}
 
-	private computeDrop(node: MapNode, clientX: number, clientY: number): Drop | null {
-		const p = this.toStage(clientX, clientY);
-		let best: { n: MapNode; r: Rect; dist: number } | null = null;
-		for (const n of this.canvas.visibleNodes()) {
-			if (n === node || node.isAncestorOf(n)) continue;
-			const r = this.canvas.rectOf(n.id);
-			if (!r) continue;
-			const slop = 14 / this.scale;
-			if (p.x < r.x - slop || p.x > r.x + r.w + slop * 3 || p.y < r.y - slop || p.y > r.y + r.h + slop) continue;
-			const dist = Math.max(r.x - p.x, 0, p.x - (r.x + r.w)) + Math.max(r.y - p.y, 0, p.y - (r.y + r.h));
-			if (!best || dist < best.dist) best = { n, r, dist };
+	/** куда ляжет карточка: px,py — палец; cx,cy — где окажется центр карточки */
+	private computeDrop(node: MapNode, px: number, py: number, cx: number, cy: number): Drop {
+		const skip = (n: MapNode) => n === node || node.isAncestorOf(n);
+		// на другую карточку — станет её веткой
+		const target = this.canvas.nodeAt(px, py, 2 / this.scale, skip);
+		if (target) {
+			const tc = this.canvas.centerOf(target.id)!;
+			const side: 1 | -1 = target.isRoot ? (px < tc.x ? -1 : 1) : this.canvas.sideOf(target.id) === -1 ? -1 : 1;
+			if (target !== node.parent || target.isRoot) return { kind: "child", target, side };
 		}
-		if (!best) return null;
-		const { n: ref, r } = best;
-		if (!ref.parent || p.x > r.x + r.w) return { parent: ref, index: ref.children.length, ref, where: "child" };
-		const rel = (p.y - r.y) / r.h;
-		if (rel < 0.28) return { parent: ref.parent, index: ref.index, ref, where: "before" };
-		if (rel > 0.78) return { parent: ref.parent, index: ref.index + 1, ref, where: "after" };
-		return { parent: ref, index: ref.children.length, ref, where: "child" };
+		const parent = node.parent!;
+		const pc = this.canvas.centerOf(parent.id);
+		const pr = this.canvas.rectOf(parent.id);
+		const nr = this.canvas.rectOf(node.id);
+		if (!pc || !pr || !nr) return { kind: "none" };
+		// почти не сдвинули — ничего не меняем
+		const g = this.gesture;
+		if (g.kind === "drag" && Math.hypot(cx - g.startX, cy - g.startY) < 12) return { kind: "none" };
+		// в колонку соседей — встанет по порядку
+		const side: 1 | -1 = parent.isRoot ? (cx < pc.x ? -1 : 1) : this.canvas.sideOf(parent.id) === -1 ? -1 : 1;
+		const columnX = pc.x + side * (pr.w / 2 + gapX(parent.depth, this.canvas.unit) + nr.w / 2);
+		const sameSide = parent.isRoot || side === (cx < pc.x ? -1 : 1);
+		if (sameSide && Math.abs(cx - columnX) < Math.max(nr.w / 2, 40)) return { kind: "column", parent, side, y: cy };
+		// в пустое место — останется там
+		return { kind: "free", parent, x: cx, y: cy };
 	}
 
-	private setDrop(drop: Drop | null) {
-		if (this.drop?.where === "child") this.canvas.elementOf(this.drop.ref.id)?.classList.remove("is-drop-target");
-		this.drop = drop;
+	private setDrop(drop: Drop) {
+		this.dropTargetEl?.classList.remove("is-drop-target");
+		this.dropTargetEl = null;
 		this.dropLine.style.display = "none";
-		if (!drop) return;
-		if (drop.where === "child") {
-			this.canvas.elementOf(drop.ref.id)?.classList.add("is-drop-target");
+		if (drop.kind === "child") {
+			this.dropTargetEl = this.canvas.elementOf(drop.target.id);
+			this.dropTargetEl?.classList.add("is-drop-target");
+		} else if (drop.kind === "column") {
+			const g = this.gesture;
+			if (g.kind !== "drag") return;
+			const nr = this.canvas.rectOf(g.node.id);
+			if (!nr) return;
+			// черта там, где встанет карточка
+			const s = this.dropLine.style;
+			s.display = "block";
+			s.left = `${nr.x}px`;
+			s.width = `${nr.w}px`;
+			s.top = `${nr.y + nr.h + 3}px`;
+		}
+	}
+
+	private finishDrag(clientX: number, clientY: number) {
+		const g = this.gesture;
+		if (g.kind !== "drag") return;
+		const p = this.toStage(clientX, clientY);
+		const drop = this.computeDrop(g.node, p.x, p.y, p.x - g.grabX, p.y - g.grabY);
+		const node = g.node;
+		this.cleanupDrag();
+		this.gesture = { kind: "none" };
+		if (drop.kind === "none") {
+			this.canvas.setDrag(node.id, null);
+			this.applyTransform();
 			return;
 		}
-		const r = this.canvas.rectOf(drop.ref.id);
-		if (!r) return;
-		const s = this.dropLine.style;
-		s.display = "block";
-		s.left = `${r.x}px`;
-		s.width = `${r.w}px`;
-		s.top = `${drop.where === "before" ? r.y - 3 : r.y + r.h + 2}px`;
-	}
-
-	private finishDrag() {
-		const g = this.gesture;
-		const drop = this.drop;
-		this.cleanupDrag();
-		if (g.kind !== "drag" || !drop) return;
-		const node = g.node;
-		if (!this.doc.canMove(node, drop.parent)) return;
-		if (drop.parent === node.parent && (drop.index === node.index || drop.index === node.index + 1)) return;
-		this.pushHistory(this.doc.clone());
-		this.doc.move(node, drop.parent, drop.index);
-		this.rebuildKeeping(drop.ref);
+		const snapshot = this.doc.clone();
+		if (drop.kind === "child") {
+			const t = drop.target;
+			if (!this.doc.canMove(node, t)) return this.cancelDrag();
+			if (t.isRoot || node.parent?.isRoot) this.freezeRootSides();
+			this.doc.move(node, t, t.children.length);
+			node.pos = null;
+			if (t.isRoot) {
+				node.side = drop.side;
+				this.placeAmong(t, node, p.y);
+			} else node.side = null;
+		} else if (drop.kind === "column") {
+			const parent = drop.parent;
+			if (parent.isRoot) this.freezeRootSides();
+			node.pos = null;
+			if (parent.isRoot) node.side = drop.side;
+			this.placeAmong(parent, node, drop.y);
+		} else {
+			const parent = drop.parent;
+			const pc = this.canvas.centerOf(parent.id)!;
+			if (parent.isRoot) this.freezeRootSides();
+			node.pos = { x: Math.round(drop.x - pc.x), y: Math.round(drop.y - pc.y) };
+			if (parent.isRoot) node.side = null;
+			this.placeAmong(parent, node, drop.y);
+		}
+		this.pushHistory(snapshot);
+		// оставленная в пустом месте карточка — под пальцем; встроенная в ветку — карта стоит на месте
+		const anchor = drop.kind === "free" ? node : this.doc.root;
+		const before = this.anchorPoint(anchor);
+		this.canvas.setDrag(node.id, null);
+		this.canvas.rebuild();
+		this.holdAt(anchor, before);
+		this.applyTransform();
+		this.canvas.setSelected(node.id);
 		this.select(node);
-		this.ensureVisible(node);
 		this.changed();
 	}
 
 	private cancelDrag() {
+		const g = this.gesture;
 		this.cleanupDrag();
+		if (g.kind === "drag") this.canvas.setDrag(g.node.id, null);
 		this.gesture = { kind: "none" };
+		this.applyTransform();
+		this.updateChrome();
 	}
 
 	private cleanupDrag() {
-		this.setDrop(null);
+		this.setDrop({ kind: "none" });
 		this.autoPan = null;
-		this.ghost?.remove();
-		this.ghost = null;
 		for (const n of this.canvas.visibleNodes()) this.canvas.elementOf(n.id)?.classList.remove("is-dragging");
-		this.updateChrome();
 	}
 
 	// ── клавиатура ──
@@ -965,7 +1182,9 @@ export class MapEditor {
 				this.commitEdit();
 				if (!node.parent) return this.startEdit(node);
 				const snapshot = this.doc.clone();
+				if (node.parent.isRoot || node.parent.parent?.isRoot) this.freezeRootSides();
 				if (k.shiftKey ? this.doc.outdent(node) : this.doc.indent(node)) {
+					if (node.parent?.isRoot) node.side = this.canvas.sideOf(node.id) === -1 ? -1 : 1;
 					this.pushHistory(snapshot);
 					this.rebuildKeeping(node);
 					this.changed();
@@ -984,6 +1203,7 @@ export class MapEditor {
 				this.editing = null;
 				this.input.style.display = "none";
 				if (!wasNew) this.pushHistory(snap ?? this.doc.clone());
+				if (node.parent?.isRoot) this.freezeRootSides();
 				this.doc.remove(node);
 				this.rebuildKeeping(prevVisible);
 				if (!wasNew) this.changed();
@@ -1017,8 +1237,11 @@ export class MapEditor {
 			return;
 		}
 		this.commitEdit();
+		if (node.isRoot) return this.addChild(node);
 		const snapshot = this.doc.clone();
-		const n = node.isRoot ? this.doc.addChild(node) : this.doc.addSiblingAfter(node);
+		if (node.parent?.isRoot) this.freezeRootSides();
+		const n = this.doc.addSiblingAfter(node);
+		if (node.parent?.isRoot) n.side = node.pos ? (node.pos.x < 0 ? -1 : 1) : node.side ?? 1;
 		this.rebuildKeeping(node);
 		this.startEdit(n, { isNew: true, snapshot });
 	}
@@ -1049,8 +1272,14 @@ export class MapEditor {
 		} else if (e.key.startsWith("Arrow") && sel) {
 			e.preventDefault();
 			let next: MapNode | null = null;
-			if (e.key === "ArrowLeft") next = sel.parent;
-			else if (e.key === "ArrowRight") next = !sel.collapsed ? sel.children[0] ?? null : null;
+			const side = this.canvas.sideOf(sel.id);
+			const outward = side === -1 ? "ArrowLeft" : "ArrowRight";
+			const inward = side === -1 ? "ArrowRight" : "ArrowLeft";
+			if (sel.isRoot) {
+				const kids = sel.children.filter((c) => (this.canvas.sideOf(c.id) === -1) === (e.key === "ArrowLeft"));
+				if (e.key === "ArrowLeft" || e.key === "ArrowRight") next = kids[0] ?? null;
+			} else if (e.key === inward) next = sel.parent;
+			else if (e.key === outward) next = !sel.collapsed ? sel.children[0] ?? null : null;
 			else if (e.key === "ArrowUp") next = sel.parent?.children[sel.index - 1] ?? null;
 			else if (e.key === "ArrowDown") next = sel.parent?.children[sel.index + 1] ?? null;
 			if (next) {

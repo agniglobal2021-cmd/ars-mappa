@@ -8,6 +8,8 @@ export const MARKER_RE = /^[ \t]{0,3}%%[ \t]*карта[ \t]*%%[ \t]*$/iu;
 const ITEM_RE = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*))?$/;
 const TASK_RE = /^\[([^\]])\](?:[ \t]+(.*))?$/;
 const FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+/** раскладка карточки в конце строки пункта: %%@>%% / %%@<%% — сторона, %%@120,-40%% — сдвиг от родителя */
+const LAYOUT_RE = /[ \t]*%%@(?:([<>])|(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?))%%[ \t]*$/;
 /** строка, которая начинает новый блок и не может быть ленивым продолжением пункта */
 const BLOCK_START_RE = /^[ \t]{0,3}(?:#{1,6}(?:[ \t]|$)|>|`{3,}|~{3,}|%%|\||<|(?:[-*_][ \t]*){3,}$|\[\^[^\]]+\]:)/;
 
@@ -186,12 +188,19 @@ export function parseList(listLines: string[], opts: ParseOptions & { title?: st
 		if (m) {
 			const node = new MapNode("");
 			node.marker = m.marker;
-			const t = TASK_RE.exec(m.rest);
+			let rest = m.rest;
+			const lay = LAYOUT_RE.exec(rest);
+			if (lay) {
+				rest = rest.slice(0, lay.index);
+				if (lay[1]) node.side = lay[1] === "<" ? -1 : 1;
+				else node.pos = { x: Math.round(parseFloat(lay[2])), y: Math.round(parseFloat(lay[3])) };
+			}
+			const t = TASK_RE.exec(rest);
 			if (t) {
 				node.task = t[1];
 				node.text = (t[2] ?? "").replace(/[ \t]+$/, "");
 			} else {
-				node.text = m.rest.replace(/[ \t]+$/, "");
+				node.text = rest.replace(/[ \t]+$/, "");
 			}
 			node.blankBefore = tops.length === 0 && stack.length === 0 ? 0 : pendingBlank;
 			pendingBlank = 0;
@@ -288,6 +297,14 @@ function emitExtras(out: string[], extras: ExtraLine[], indent: string) {
 	}
 }
 
+/** комментарий раскладки для строки пункта: в режиме чтения его не видно */
+export function layoutComment(item: MapNode): string {
+	if (!item.parent) return "";
+	if (item.pos) return `%%@${Math.round(item.pos.x)},${Math.round(item.pos.y)}%%`;
+	if (item.side !== null && item.parent.isRoot) return item.side < 0 ? "%%@<%%" : "%%@>%%";
+	return "";
+}
+
 function emitGroup(out: string[], items: MapNode[], indentStr: string, style: MapStyle) {
 	if (!items.length) return;
 	const numbered = /^\d/.exec(items[0].marker);
@@ -303,8 +320,10 @@ function emitGroup(out: string[], items: MapNode[], indentStr: string, style: Ma
 		for (let k = 0; k < item.blankBefore; k++) out.push("");
 		const marker = numbered ? `${start + i}${delim}` : /^\d/.test(item.marker) ? bullet : item.marker;
 		const task = item.task !== null ? `[${item.task}] ` : "";
+		const layout = layoutComment(item);
 		const line = `${indentStr}${marker} ${task}${item.text}`;
-		out.push(item.text === "" && !task ? line : line.replace(/[ \t]+$/, ""));
+		const body = item.text === "" && !task && !layout ? line : line.replace(/[ \t]+$/, "");
+		out.push(layout ? `${body} ${layout}` : body);
 		const inner = childIndent(indentStr, marker, style);
 		emitExtras(out, item.extra, inner);
 		emitGroup(out, item.children, inner, style);

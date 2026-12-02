@@ -1,9 +1,9 @@
 {
 	"id": "ars-mappa",
 	"name": "Mappa",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"minAppVersion": "1.8.7",
-	"description": "Карты мыслей из обычных списков Markdown: в заметке и во весь экран, правка пальцем.",
+	"description": "Карты мыслей из обычных списков Markdown: карточки в обе стороны от центра, двигаются пальцем; видны прямо в заметке.",
 	"author": "NOEASY",
 	"authorUrl": "https://noeasy.xyz",
 	"isDesktopOnly": false
