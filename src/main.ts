@@ -34,7 +34,9 @@ import { revealInView, mapField } from "./obsidian/livePreview";
 import { MapIndex } from "./obsidian/mapIndex";
 import { MapModal, freePath } from "./obsidian/modal";
 import { registerReading } from "./obsidian/reading";
+import { StyleGuard } from "./obsidian/styleGuard";
 import { MapTarget } from "./obsidian/target";
+import STYLES from "../styles.css";
 
 interface MappaSettings {
 	/** папка для новых карт с левой панели и выращенных деревьев */
@@ -76,10 +78,14 @@ export default class MappaPlugin extends Plugin {
 	/** вкладки, где заметку-дашборд попросили открыть заметкой */
 	private readonly noteMode = new WeakMap<WorkspaceLeaf, string>();
 	private doorSig = "";
+	private readonly styles = new StyleGuard(STYLES);
 	private unloading = false;
 
 	async onload() {
 		await this.loadSettings();
+		// стили той же версии, что и код, — даже если на устройстве остался старый styles.css
+		this.styles.check();
+		this.register(() => this.styles.remove());
 		addIcon("mappa", ICON);
 		addIcon("mappa-maps", ICON_MAPS);
 
@@ -163,6 +169,9 @@ export default class MappaPlugin extends Plugin {
 
 		this.registerEvent(this.index.on("changed", () => this.onIndexChanged()));
 		this.app.workspace.onLayoutReady(() => {
+			// Obsidian мог поставить styles.css уже после загрузки плагина — проверить ещё раз
+			this.styles.check();
+			window.setTimeout(() => this.styles.check(), 1500);
 			// заметка-дашборд, открытая до запуска плагина, — сразу дашбордом
 			this.app.workspace.iterateAllLeaves((leaf) => {
 				const st = leaf.getViewState();
@@ -412,7 +421,8 @@ export default class MappaPlugin extends Plugin {
 	/** «Проверить дашборд»: что на вкладке — чтобы понять, почему она пустая */
 	private checkDashboard() {
 		const leaves = this.dashboardLeaves();
-		const lines = [`Mappa ${this.manifest.version} · дашборд «${this.dashboardPath()}»`];
+		this.styles.check();
+		const lines = [`Mappa ${this.manifest.version} · стили: ${this.styles.state}`, `дашборд «${this.dashboardPath()}»`];
 		lines.push(`указатель: ${this.index.isReady ? `готов, карт ${this.index.all().length}` : "ещё читает заметки"}`);
 		if (!leaves.length) lines.push("вкладок с дашбордом нет");
 		for (const leaf of leaves) {

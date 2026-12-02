@@ -10,6 +10,8 @@ import { parseList, serializeDoc } from "../../src/core/parse";
 import { MapSession, SessionStore } from "../../src/core/session";
 import { mapField } from "../../src/obsidian/livePreview";
 import { indexText } from "../../src/core/catalog";
+import { StyleGuard } from "../../src/obsidian/styleGuard";
+import STYLES from "../../styles.css";
 import { editorInfoField, editorLivePreviewField } from "./obsidian-mock";
 
 declare global {
@@ -28,8 +30,22 @@ declare global {
 		mountSession(start: string, opts?: { selectPath?: number[] }): void;
 		mountBoard(): void;
 		board: MapsBoard | null;
+		/** стили плагина как их ставит Obsidian (тегом <style>), потом проверка */
+		styleGuard(pluginCss: string | null): string;
 	}
 }
+
+window.styleGuard = (pluginCss) => {
+	document.querySelector('link[href="../../styles.css"]')?.remove();
+	if (pluginCss !== null) {
+		const s = document.createElement("style");
+		s.textContent = pluginCss;
+		document.head.appendChild(s);
+	}
+	const g = new StyleGuard(STYLES);
+	g.check();
+	return g.state;
+};
 
 window.changes = [];
 window.events = [];

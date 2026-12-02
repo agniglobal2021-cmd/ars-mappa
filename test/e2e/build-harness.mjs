@@ -9,6 +9,7 @@ await esbuild.build({
 	target: "es2021",
 	outfile: path.join(here, "dist/harness.js"),
 	alias: { obsidian: path.join(here, "obsidian-mock.ts") },
+	loader: { ".css": "text" },
 	logLevel: "warning",
 });
 console.log("harness built");

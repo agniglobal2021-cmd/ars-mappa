@@ -800,6 +800,34 @@ for (const [device, theme] of [
 	await ctx.close();
 }
 
+// ── 10. старый styles.css на устройстве ──
+console.log("10. на устройстве остался старый styles.css — плагин ставит свои стили (iPad, тёмная)");
+{
+	const oldCss = fs.readFileSync(path.join(here, "fixtures/styles-0.1.0.css"), "utf8");
+	const newCss = fs.readFileSync(path.join(here, "../../styles.css"), "utf8");
+	for (const [label, css, want] of [
+		["старый файл", oldCss, "styles.css устарел — стоят встроенные"],
+		["файла нет", null, "styles.css не загружен — стоят встроенные"],
+		["свежий файл", newCss, "из styles.css, свежие"],
+	]) {
+		const { page, ctx, errors } = await open("ipad", "dark");
+		const state = await page.evaluate((c) => window.styleGuard(c), css);
+		eq(state, want, `${label}: ${want}`);
+		await page.evaluate(() => window.mountEditor("- Новая карта\n\t- Сера\n\t- Ртуть\n\t- Соль"));
+		await page.waitForTimeout(150);
+		const look = await page.evaluate(() => {
+			const n = document.querySelector(".mappa-node.is-l1");
+			const h = document.querySelector(".mappa-handle");
+			const cs = getComputedStyle(n);
+			return { card: cs.borderTopStyle === "solid" && cs.backgroundColor !== "rgba(0, 0, 0, 0)", handleAbs: h ? getComputedStyle(h).position === "absolute" : false, styles: document.querySelectorAll("style").length };
+		});
+		check(look.card && look.handleAbs, `${label}: карточки и «+» как в 0.3 (${JSON.stringify(look)})`);
+		if (label === "старый файл") await page.screenshot({ path: path.join(out, "10-old-css-fixed-ipad-dark.png") });
+		eq(errors, [], `${label}: без ошибок в консоли`);
+		await ctx.close();
+	}
+}
+
 await browser.close();
 console.log(`\nпроверок пройдено: ${passed}, не прошло: ${failures.length}`);
 process.exit(failures.length ? 1 : 0);

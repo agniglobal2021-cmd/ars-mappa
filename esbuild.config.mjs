@@ -25,6 +25,8 @@ const context = await esbuild.context({
 	],
 	format: "cjs",
 	target: "es2021",
+	// styles.css внутри main.js: если на устройстве остался старый файл стилей, плагин поставит свои
+	loader: { ".css": "text" },
 	logLevel: "info",
 	sourcemap: production ? false : "inline",
 	treeShaking: true,
