@@ -5,6 +5,9 @@
 import { App, MarkdownView, TFile } from "obsidian";
 import { findMapBlocks, replaceMapBlock, splitLines } from "../core/parse";
 
+/** что Mappa сама только что записала в заметку: вкладка с картой не перечитывает своё же */
+export const recentWrites = new Map<string, string>();
+
 export class MapTarget {
 	constructor(
 		private readonly app: App,
@@ -55,6 +58,7 @@ export class MapTarget {
 				ok = false;
 				return data;
 			}
+			if (this.file) recentWrites.set(this.file.path, next);
 			return next;
 		});
 		return ok;

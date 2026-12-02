@@ -50,9 +50,9 @@ export class MapsView extends TextFileView {
 			host.addClass("mappa-maps-view");
 			host.querySelector(".mappa-maps-error")?.remove();
 			this.board = new MapsBoard(host, {
-				onOpen: (item, selectPath) => this.open(item, selectPath),
+				onOpen: (item, selectPath) => this.openItem(item, selectPath),
 				onNew: () => this.plugin.newMap({ openNote: false }),
-				onMenu: (item, at) => this.menu(item, at),
+				onMenu: (item, at) => this.showMenu(item, at),
 				doorOf: (item, target) => this.plugin.doorInfo(target, this.pathOf(item)),
 				linkExists: (item, target) => this.plugin.linkExists(target, this.pathOf(item)),
 				useTab: this.plugin.useTabs(),
@@ -165,12 +165,16 @@ export class MapsView extends TextFileView {
 		return m ? Number(m[1]) : 0;
 	}
 
-	private open(item: BoardItem, selectPath: number[] | null) {
+	// не «open»: так называется метод Obsidian, который ставит вкладку на экран
+	private openItem(item: BoardItem, selectPath: number[] | null) {
 		const file = this.fileOf(item);
-		if (file) void this.plugin.openMap(file, this.indexOf(item), { selectPath });
+		if (!file) return;
+		// отдельная карта — во вкладке, сразу картой; карта внутри заметки — правкой поверх
+		if (item.standalone) void this.plugin.openMapTab(file, selectPath);
+		else void this.plugin.openMap(file, this.indexOf(item), { selectPath });
 	}
 
-	private menu(item: BoardItem, at: { x: number; y: number }) {
+	private showMenu(item: BoardItem, at: { x: number; y: number }) {
 		const file = this.fileOf(item);
 		if (!file) return;
 		const m = new Menu();
@@ -178,7 +182,7 @@ export class MapsView extends TextFileView {
 			i
 				.setTitle("Открыть карту")
 				.setIcon("mappa")
-				.onClick(() => this.open(item, null)),
+				.onClick(() => this.openItem(item, null)),
 		);
 		m.addItem((i) =>
 			i

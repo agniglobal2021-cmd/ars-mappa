@@ -115,6 +115,11 @@ export class MapIndex extends Events {
 		}, 150);
 	}
 
+	/** указатель уже читал эту заметку */
+	knows(path: string): boolean {
+		return this.files.has(path);
+	}
+
 	/** карты заметки */
 	mapsOf(path: string): IndexedMap[] {
 		return this.files.get(path)?.maps ?? [];

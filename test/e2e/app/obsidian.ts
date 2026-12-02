@@ -1,0 +1,735 @@
+// Obsidian для стенда: настоящий main.ts плагина работает на этих классах.
+// Поведение вкладок, видов и окон повторяет Obsidian 1.10 (WorkspaceLeaf.setViewState / open,
+// View.open → onOpen, FileView.setState → onLoadFile, Modal.open/close) — то, на чём ломаются плагины.
+// Заметки живут в памяти.
+
+import { StateField } from "@codemirror/state";
+
+// ── помощники DOM, которые Obsidian добавляет всем элементам ──
+
+type DomInfo = string | { cls?: string | string[]; text?: string; attr?: Record<string, string> };
+function applyInfo(el: HTMLElement, o?: DomInfo) {
+	if (!o) return;
+	if (typeof o === "string") {
+		el.className = o;
+		return;
+	}
+	if (o.cls) el.className = Array.isArray(o.cls) ? o.cls.join(" ") : o.cls;
+	if (o.text !== undefined) el.textContent = o.text;
+	if (o.attr) for (const [k, v] of Object.entries(o.attr)) el.setAttribute(k, v);
+}
+const P = HTMLElement.prototype as unknown as Record<string, unknown>;
+P.addClass = function (this: HTMLElement, ...c: string[]) {
+	this.classList.add(...c);
+};
+P.removeClass = function (this: HTMLElement, ...c: string[]) {
+	this.classList.remove(...c);
+};
+P.toggleClass = function (this: HTMLElement, c: string, on: boolean) {
+	this.classList.toggle(c, on);
+};
+P.hasClass = function (this: HTMLElement, c: string) {
+	return this.classList.contains(c);
+};
+P.empty = function (this: HTMLElement) {
+	while (this.firstChild) this.removeChild(this.firstChild);
+};
+P.setText = function (this: HTMLElement, t: string) {
+	this.textContent = t;
+};
+P.detach = function (this: HTMLElement) {
+	this.remove();
+};
+P.isShown = function (this: HTMLElement) {
+	return !!this.offsetParent;
+};
+P.createEl = function (this: HTMLElement, tag: string, o?: DomInfo, cb?: (e: HTMLElement) => void) {
+	const e = document.createElement(tag);
+	applyInfo(e, o);
+	this.appendChild(e);
+	cb?.(e);
+	return e;
+};
+P.createDiv = function (this: HTMLElement, o?: DomInfo, cb?: (e: HTMLElement) => void) {
+	return (this as unknown as { createEl: (t: string, o?: DomInfo, cb?: (e: HTMLElement) => void) => HTMLElement }).createEl("div", o, cb);
+};
+P.createSpan = function (this: HTMLElement, o?: DomInfo, cb?: (e: HTMLElement) => void) {
+	return (this as unknown as { createEl: (t: string, o?: DomInfo, cb?: (e: HTMLElement) => void) => HTMLElement }).createEl("span", o, cb);
+};
+(window as unknown as Record<string, unknown>).createDiv = (o?: DomInfo) => {
+	const e = document.createElement("div");
+	applyInfo(e, o);
+	return e;
+};
+
+declare global {
+	interface Window {
+		notices: string[];
+		consoleErrors: string[];
+	}
+}
+window.notices = [];
+window.consoleErrors = [];
+
+// ── события и компоненты ──
+
+export interface EventRef {
+	owner: Events;
+	name: string;
+	fn: (...a: unknown[]) => unknown;
+}
+
+export class Events {
+	private _ev = new Map<string, EventRef[]>();
+	on(name: string, fn: (...a: never[]) => unknown): EventRef {
+		const ref: EventRef = { owner: this, name, fn: fn as (...a: unknown[]) => unknown };
+		const list = this._ev.get(name) ?? [];
+		list.push(ref);
+		this._ev.set(name, list);
+		return ref;
+	}
+	offref(ref: EventRef) {
+		const list = this._ev.get(ref.name);
+		if (list) this._ev.set(ref.name, list.filter((r) => r !== ref));
+	}
+	trigger(name: string, ...args: unknown[]) {
+		for (const r of [...(this._ev.get(name) ?? [])]) r.fn(...args);
+	}
+}
+
+export class Component {
+	_loaded = false;
+	private _cleanups: (() => void)[] = [];
+	private _children: Component[] = [];
+	load() {
+		if (this._loaded) return;
+		this._loaded = true;
+		this.onload();
+	}
+	onload(): void {}
+	unload() {
+		if (!this._loaded) return;
+		this._loaded = false;
+		for (const c of this._children) c.unload();
+		for (const c of this._cleanups.splice(0)) c();
+		this.onunload();
+	}
+	onunload(): void {}
+	addChild<T extends Component>(c: T): T {
+		this._children.push(c);
+		if (this._loaded) c.load();
+		return c;
+	}
+	register(cb: () => void) {
+		this._cleanups.push(cb);
+	}
+	registerEvent(ref: EventRef) {
+		this._cleanups.push(() => ref.owner.offref(ref));
+	}
+	registerDomEvent(el: HTMLElement, type: string, fn: EventListener) {
+		el.addEventListener(type, fn);
+		this._cleanups.push(() => el.removeEventListener(type, fn));
+	}
+}
+
+// ── файлы ──
+
+export abstract class TAbstractFile {
+	path = "";
+	name = "";
+	parent: TFolder | null = null;
+	vault!: Vault;
+}
+
+export class TFile extends TAbstractFile {
+	basename = "";
+	extension = "";
+	stat = { ctime: 0, mtime: 0, size: 0 };
+}
+
+export class TFolder extends TAbstractFile {
+	children: TAbstractFile[] = [];
+	isRoot() {
+		return this.path === "/";
+	}
+}
+
+let clock = Date.now() - 100000;
+
+export class Vault extends Events {
+	files = new Map<string, TAbstractFile>();
+	data = new Map<string, string>();
+	config: Record<string, unknown> = { useTab: true };
+	root: TFolder;
+	constructor() {
+		super();
+		this.root = new TFolder();
+		this.root.path = "/";
+		this.files.set("/", this.root);
+	}
+	getConfig(k: string) {
+		return this.config[k];
+	}
+	private folderOf(path: string): TFolder {
+		const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+		if (!dir) return this.root;
+		const f = this.files.get(dir);
+		if (!(f instanceof TFolder)) throw new Error(`Folder does not exist: ${dir}`);
+		return f;
+	}
+	seed(path: string, text: string) {
+		const parts = path.split("/");
+		let acc = "";
+		for (const p of parts.slice(0, -1)) {
+			acc = acc ? `${acc}/${p}` : p;
+			if (!this.files.has(acc)) void this.createFolderSync(acc);
+		}
+		this.make(path, text);
+	}
+	private createFolderSync(path: string) {
+		const f = new TFolder();
+		f.path = path;
+		f.name = path.split("/").pop()!;
+		f.parent = this.folderOf(path);
+		f.parent.children.push(f);
+		this.files.set(path, f);
+		return f;
+	}
+	private make(path: string, text: string): TFile {
+		const f = new TFile();
+		f.path = path;
+		f.name = path.split("/").pop()!;
+		f.extension = f.name.includes(".") ? f.name.slice(f.name.lastIndexOf(".") + 1) : "";
+		f.basename = f.name.replace(/\.[^.]+$/, "");
+		f.parent = this.folderOf(path);
+		f.parent.children.push(f);
+		f.stat = { ctime: clock, mtime: (clock += 1000), size: text.length };
+		f.vault = this;
+		this.files.set(path, f);
+		this.data.set(path, text);
+		return f;
+	}
+	async createFolder(path: string) {
+		if (this.files.has(path)) throw new Error("Folder already exists.");
+		return this.createFolderSync(path);
+	}
+	async create(path: string, text: string): Promise<TFile> {
+		if ([...this.files.keys()].some((k) => k.toLowerCase() === path.toLowerCase())) throw new Error("File already exists.");
+		const f = this.make(path, text);
+		this.trigger("create", f);
+		return f;
+	}
+	async read(f: TFile) {
+		return this.data.get(f.path) ?? "";
+	}
+	async cachedRead(f: TFile) {
+		return this.data.get(f.path) ?? "";
+	}
+	async modify(f: TFile, text: string) {
+		this.data.set(f.path, text);
+		f.stat = { ...f.stat, mtime: (clock += 1000), size: text.length };
+		this.trigger("modify", f);
+	}
+	async process(f: TFile, fn: (s: string) => string) {
+		const next = fn(this.data.get(f.path) ?? "");
+		await this.modify(f, next);
+		return next;
+	}
+	getAbstractFileByPath(path: string) {
+		return this.files.get(path) ?? null;
+	}
+	getMarkdownFiles(): TFile[] {
+		return [...this.files.values()].filter((f): f is TFile => f instanceof TFile && f.extension === "md");
+	}
+	getAllLoadedFiles() {
+		return [...this.files.values()];
+	}
+	remove(f: TAbstractFile) {
+		this.files.delete(f.path);
+		this.data.delete(f.path);
+		if (f.parent) f.parent.children = f.parent.children.filter((c) => c !== f);
+		this.trigger("delete", f);
+	}
+	rename(f: TFile, path: string) {
+		const old = f.path;
+		this.files.delete(old);
+		const text = this.data.get(old) ?? "";
+		this.data.delete(old);
+		f.path = path;
+		f.name = path.split("/").pop()!;
+		f.basename = f.name.replace(/\.[^.]+$/, "");
+		this.files.set(path, f);
+		this.data.set(path, text);
+		this.trigger("rename", f, old);
+	}
+}
+
+export function normalizePath(p: string) {
+	return p.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/|\/$/g, "") || "/";
+}
+
+export function getLinkpath(s: string): string {
+	return s.split("|")[0].split("#")[0];
+}
+
+class MetadataCache extends Events {
+	resolvedLinks: Record<string, Record<string, number>> = {};
+	constructor(private readonly vault: Vault) {
+		super();
+	}
+	getFirstLinkpathDest(linkpath: string, _source: string): TFile | null {
+		const lp = linkpath.replace(/\.md$/, "");
+		const all = this.vault.getMarkdownFiles();
+		return all.find((f) => f.path.replace(/\.md$/, "") === lp) ?? all.find((f) => f.basename === lp.split("/").pop()) ?? null;
+	}
+	fileToLinktext(file: TFile, _source: string, _omit?: boolean) {
+		const same = this.vault.getMarkdownFiles().filter((f) => f.basename === file.basename);
+		return same.length > 1 ? file.path.replace(/\.md$/, "") : file.basename;
+	}
+	getFileCache() {
+		return null;
+	}
+}
+
+class FileManager {
+	constructor(private readonly app: App) {}
+	async trashFile(f: TAbstractFile) {
+		this.app.vault.remove(f);
+	}
+	async renameFile(f: TFile, path: string) {
+		this.app.vault.rename(f, path);
+	}
+}
+
+// ── виды и вкладки (как в Obsidian 1.10) ──
+
+export interface ViewState {
+	type: string;
+	state?: Record<string, unknown>;
+	active?: boolean;
+	icon?: string;
+	title?: string;
+}
+
+export abstract class View extends Component {
+	app: App;
+	leaf: WorkspaceLeaf;
+	containerEl: HTMLElement;
+	navigation = false;
+	icon = "lucide-file";
+	constructor(leaf: WorkspaceLeaf) {
+		super();
+		this.app = leaf.app;
+		this.leaf = leaf;
+		this.containerEl = createDiv("workspace-leaf-content");
+		this.containerEl.setAttribute("data-type", this.getViewType());
+	}
+	async open(parentEl: HTMLElement) {
+		parentEl.appendChild(this.containerEl);
+		this.load();
+		await this.onOpen();
+	}
+	async close() {
+		this.containerEl.remove();
+		await this.onClose();
+		this.unload();
+	}
+	protected async onOpen(): Promise<void> {}
+	protected async onClose(): Promise<void> {}
+	abstract getViewType(): string;
+	getIcon() {
+		return this.icon;
+	}
+	getDisplayText() {
+		return "";
+	}
+	getState(): Record<string, unknown> {
+		return {};
+	}
+	async setState(_state: unknown, _result: unknown): Promise<void> {}
+	onResize() {}
+	onPaneMenu(_menu: Menu, _source: string) {}
+}
+
+export abstract class ItemView extends View {
+	headerEl: HTMLElement;
+	contentEl: HTMLElement;
+	titleEl: HTMLElement;
+	constructor(leaf: WorkspaceLeaf) {
+		super(leaf);
+		this.headerEl = this.containerEl.createDiv("view-header");
+		this.titleEl = this.headerEl.createDiv("view-header-title");
+		this.contentEl = this.containerEl.createDiv("view-content");
+	}
+}
+
+export abstract class FileView extends ItemView {
+	file: TFile | null = null;
+	allowNoFile = false;
+	constructor(leaf: WorkspaceLeaf) {
+		super(leaf);
+		this.navigation = true;
+	}
+	getState() {
+		return this.file ? { file: this.file.path } : {};
+	}
+	async setState(state: { file?: string }, result: { close?: boolean }) {
+		if (state && typeof state.file === "string") {
+			const f = this.app.vault.getAbstractFileByPath(state.file);
+			await this.loadFile(f instanceof TFile ? f : null);
+		}
+		if (!this.file && !this.allowNoFile) result.close = true;
+	}
+	async loadFile(f: TFile | null) {
+		if (this.file === f) return;
+		if (this.file) await this.onUnloadFile(this.file);
+		this.file = null;
+		if (!f) return;
+		this.file = f;
+		try {
+			await this.onLoadFile(f);
+		} catch (err) {
+			this.file = null;
+			console.error(err);
+		}
+		this.titleEl.setText(this.getDisplayText());
+	}
+	async onLoadFile(_f: TFile) {}
+	async onUnloadFile(_f: TFile) {}
+	protected async onClose() {
+		this.contentEl.empty();
+		await this.loadFile(null);
+	}
+	getDisplayText() {
+		return this.file?.basename ?? "";
+	}
+}
+
+export abstract class EditableFileView extends FileView {}
+
+export abstract class TextFileView extends EditableFileView {
+	data = "";
+	requestSave: () => void;
+	constructor(leaf: WorkspaceLeaf) {
+		super(leaf);
+		this.requestSave = () => {
+			window.setTimeout(() => {
+				if (this.file) void this.app.vault.modify(this.file, this.getViewData());
+			}, 50);
+		};
+	}
+	async onLoadFile(f: TFile) {
+		this.data = await this.app.vault.read(f);
+		this.setViewData(this.data, true);
+	}
+	abstract setViewData(data: string, clear: boolean): void;
+	abstract getViewData(): string;
+	abstract clear(): void;
+}
+
+class EmptyView extends ItemView {
+	getViewType() {
+		return "empty";
+	}
+}
+
+export class MarkdownView extends TextFileView {
+	editor = {
+		getValue: () => this.data,
+		setCursor: () => {},
+		getLine: () => "",
+		replaceRange: () => {},
+	};
+	getViewType() {
+		return "markdown";
+	}
+	getMode() {
+		return "preview";
+	}
+	setViewData(d: string) {
+		this.data = d;
+		this.contentEl.empty();
+		this.contentEl.createDiv({ cls: "markdown-preview-view", text: d });
+	}
+	getViewData() {
+		return this.data;
+	}
+	clear() {}
+}
+
+export class WorkspaceLeaf extends Events {
+	app: App;
+	view: View;
+	containerEl: HTMLElement;
+	working = false;
+	id = Math.random().toString(36).slice(2);
+	constructor(app: App) {
+		super();
+		this.app = app;
+		this.containerEl = createDiv("workspace-leaf");
+		this.view = new EmptyView(this);
+	}
+	async setViewState(state: ViewState, _eState?: unknown) {
+		if (this.working) return;
+		this.working = true;
+		try {
+			let view = this.view;
+			const result: { close?: boolean } = {};
+			if (state.type !== view.getViewType()) {
+				const creator = this.app.viewRegistry.get(state.type);
+				view = creator ? creator(this) : new EmptyView(this);
+				await this.open(view);
+			}
+			try {
+				await view.setState(state.state ?? {}, result);
+			} catch (err) {
+				console.error(err);
+			}
+			if (result.close) await this.open(new EmptyView(this));
+			if (state.active) this.app.workspace.setActiveLeaf(this);
+		} finally {
+			this.working = false;
+		}
+	}
+	async open(view: View) {
+		const old = this.view;
+		if (old && old !== view) await old.close();
+		this.containerEl.replaceChildren();
+		this.view = view;
+		try {
+			await view.open(this.containerEl);
+		} catch (err) {
+			// так же, как Obsidian: вкладка остаётся, но без содержимого
+			console.error("Failed to open view", err);
+		}
+		return view;
+	}
+	getViewState(): ViewState {
+		return { type: this.view.getViewType(), state: this.view.getState(), icon: this.view.getIcon(), title: this.view.getDisplayText() };
+	}
+	async openFile(file: TFile, o: { state?: Record<string, unknown>; active?: boolean } = {}) {
+		await this.setViewState({ type: "markdown", state: { ...(o.state ?? {}), file: file.path }, active: o.active });
+	}
+	getDisplayText() {
+		return this.view.getDisplayText();
+	}
+	detach() {
+		void this.view.close();
+		this.containerEl.remove();
+		this.app.workspace.leaves = this.app.workspace.leaves.filter((l) => l !== this);
+		if (this.app.workspace.activeLeaf === this) this.app.workspace.activeLeaf = this.app.workspace.leaves[0] ?? null;
+		this.app.workspace.showActive();
+	}
+	isVisible() {
+		return this.containerEl.isConnected && this.containerEl.style.display !== "none";
+	}
+	async loadIfDeferred() {}
+}
+
+class Workspace extends Events {
+	leaves: WorkspaceLeaf[] = [];
+	activeLeaf: WorkspaceLeaf | null = null;
+	readonly el: HTMLElement;
+	layoutReady = true;
+	constructor(private readonly app: App) {
+		super();
+		this.el = createDiv("workspace-tab-container");
+		this.el.style.cssText = "position:absolute;inset:0;";
+	}
+	private add(): WorkspaceLeaf {
+		const leaf = new WorkspaceLeaf(this.app);
+		leaf.containerEl.style.cssText = "position:absolute;inset:0;display:flex;flex-direction:column;";
+		this.leaves.push(leaf);
+		this.el.appendChild(leaf.containerEl);
+		this.setActiveLeaf(leaf);
+		return leaf;
+	}
+	getLeaf(newLeaf?: boolean | string): WorkspaceLeaf {
+		if (!newLeaf && this.activeLeaf) return this.activeLeaf;
+		return this.add();
+	}
+	getMostRecentLeaf() {
+		return this.activeLeaf;
+	}
+	getLeavesOfType(type: string) {
+		return this.leaves.filter((l) => l.view.getViewType() === type);
+	}
+	iterateAllLeaves(cb: (l: WorkspaceLeaf) => void) {
+		for (const l of [...this.leaves]) cb(l);
+	}
+	setActiveLeaf(leaf: WorkspaceLeaf, _o?: unknown) {
+		this.activeLeaf = leaf;
+		this.showActive();
+	}
+	showActive() {
+		for (const l of this.leaves) l.containerEl.style.display = l === this.activeLeaf ? "flex" : "none";
+	}
+	getActiveFile() {
+		const v = this.activeLeaf?.view;
+		return v instanceof FileView ? v.file : null;
+	}
+	onLayoutReady(cb: () => void) {
+		cb();
+	}
+	async openLinkText(link: string, source: string) {
+		const f = this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), source);
+		window.notices.push(`openLinkText:${link}`);
+		if (f) await this.getLeaf(false).openFile(f);
+	}
+}
+
+export class App {
+	vault = new Vault();
+	metadataCache = new MetadataCache(this.vault);
+	fileManager = new FileManager(this);
+	workspace: Workspace;
+	viewRegistry = new Map<string, (leaf: WorkspaceLeaf) => View>();
+	ribbon: { icon: string; title: string; cb: () => void }[] = [];
+	commands = new Map<string, { name: string; callback?: () => void }>();
+	constructor() {
+		this.workspace = new Workspace(this);
+		this.viewRegistry.set("markdown", (leaf) => new MarkdownView(leaf));
+	}
+}
+
+export interface PluginManifest {
+	id: string;
+	name: string;
+	version: string;
+}
+
+export class Plugin extends Component {
+	private stored: unknown = null;
+	constructor(
+		public app: App,
+		public manifest: PluginManifest,
+	) {
+		super();
+	}
+	async loadData() {
+		return this.stored;
+	}
+	async saveData(d: unknown) {
+		this.stored = d;
+	}
+	addRibbonIcon(icon: string, title: string, cb: () => void) {
+		this.app.ribbon.push({ icon, title, cb });
+		return createDiv();
+	}
+	addCommand(c: { id: string; name: string; callback?: () => void }) {
+		this.app.commands.set(c.id, c);
+		return c;
+	}
+	registerView(type: string, creator: (leaf: WorkspaceLeaf) => View) {
+		this.app.viewRegistry.set(type, creator);
+	}
+	registerEditorExtension() {}
+	registerMarkdownPostProcessor() {}
+	addSettingTab() {}
+}
+
+export class Modal {
+	app: App;
+	containerEl: HTMLElement;
+	modalEl: HTMLElement;
+	titleEl: HTMLElement;
+	contentEl: HTMLElement;
+	bgEl: HTMLElement;
+	constructor(app: App) {
+		this.app = app;
+		this.containerEl = createDiv("modal-container");
+		this.bgEl = this.containerEl.createDiv("modal-bg");
+		this.modalEl = this.containerEl.createDiv("modal");
+		this.modalEl.createDiv("modal-close-button");
+		this.titleEl = this.modalEl.createDiv("modal-title");
+		this.contentEl = this.modalEl.createDiv("modal-content");
+	}
+	open() {
+		if (this.containerEl.parentNode) return;
+		document.body.appendChild(this.containerEl);
+		this.onOpen();
+	}
+	close() {
+		this.containerEl.remove();
+		this.onClose();
+	}
+	onOpen() {}
+	onClose() {}
+}
+
+export class Notice {
+	constructor(msg: string | DocumentFragment, _t?: number) {
+		window.notices.push(typeof msg === "string" ? msg : msg.textContent ?? "");
+	}
+}
+
+export class Menu {
+	items: { title: string; onClick?: () => void }[] = [];
+	addItem(cb: (i: MenuItemBuilder) => void) {
+		const it = { title: "", onClick: undefined as (() => void) | undefined };
+		const b: MenuItemBuilder = {
+			setTitle: (t: string) => ((it.title = t), b),
+			setIcon: () => b,
+			setSection: () => b,
+			onClick: (fn: () => void) => ((it.onClick = fn), b),
+		};
+		cb(b);
+		this.items.push(it);
+		return this;
+	}
+	showAtPosition() {
+		(window as unknown as { lastMenu: Menu }).lastMenu = this;
+		return this;
+	}
+}
+interface MenuItemBuilder {
+	setTitle(t: string): MenuItemBuilder;
+	setIcon(i: string): MenuItemBuilder;
+	setSection(s: string): MenuItemBuilder;
+	onClick(fn: () => void): MenuItemBuilder;
+}
+
+export class MarkdownRenderChild extends Component {
+	constructor(public containerEl: HTMLElement) {
+		super();
+	}
+}
+
+export class PluginSettingTab {
+	containerEl = createDiv();
+	constructor(
+		public app: App,
+		public plugin: Plugin,
+	) {}
+}
+export class Setting {
+	constructor(_el: HTMLElement) {}
+	setName() {
+		return this;
+	}
+	setDesc() {
+		return this;
+	}
+	addText() {
+		return this;
+	}
+}
+export class AbstractInputSuggest<T> {
+	constructor(
+		public app: App,
+		_el: HTMLInputElement,
+	) {}
+	close() {}
+	protected getSuggestions(_q: string): T[] {
+		return [];
+	}
+}
+
+export function addIcon() {}
+
+export const editorLivePreviewField = StateField.define<boolean>({ create: () => true, update: (v) => v });
+export const editorInfoField = StateField.define<{ file: TFile | null }>({ create: () => ({ file: null }), update: (v) => v });
+
+export type MarkdownFileInfo = { file: TFile | null };
+export type Editor = unknown;
+export type MarkdownPostProcessorContext = unknown;

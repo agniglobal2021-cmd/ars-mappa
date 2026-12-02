@@ -46,6 +46,8 @@ export interface EditorOptions {
 	selectRootText?: boolean;
 	/** какую мысль выбрать при открытии (путь индексов от центра) */
 	selectPath?: number[] | null;
+	/** карта открыта во вкладке, а не окном поверх: без «Готово» */
+	inTab?: boolean;
 }
 
 interface HistoryEntry {
@@ -182,7 +184,7 @@ export class MapEditor {
 		this.el = el(d, "div", "mappa-editor");
 
 		const top = el(d, "div", "mappa-bar mappa-top");
-		this.buttons.done = this.button(top, "Готово", "mappa-btn mod-cta", () => this.done());
+		if (!opts.inTab) this.buttons.done = this.button(top, "Готово", "mappa-btn mod-cta", () => this.done());
 		// путь над картой: из какого древа и через какие мысли пришли сюда
 		const heading = el(d, "div", "mappa-heading");
 		this.trailEl = el(d, "div", "mappa-trail");

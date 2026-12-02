@@ -979,3 +979,13 @@ body {
 	user-select: text;
 }
 .mappa-maps-error p { margin: 0 0 .4em; }
+
+/* ───────────── заметка-карта во вкладке ───────────── */
+
+.workspace-leaf-content .view-content.mappa-map-view {
+	position: relative;
+	padding: 0;
+	overflow: hidden;
+}
+/* во вкладке сверху уже есть полоска вкладок Obsidian — без отступа под часы */
+.mappa-map-view .mappa-top { padding-top: 6px; }

@@ -141,6 +141,19 @@ export class MapSession<R> {
 		return this.saving;
 	}
 
+	/** заметку древа поменяли снаружи (синхронизация с другого устройства) — перечитать, выбор на месте */
+	reload(): Promise<void> | void {
+		const cur = this.current;
+		if (!cur || !this.editor || this.busy || this.closed) return;
+		return this.navigate([...this.frames], this.editor.selectedPath() ?? cur.selectPath);
+	}
+
+	/** открыть текущее древо на этой мысли (нашлась поиском на дашборде) */
+	showAt(path: number[]): Promise<void> | void {
+		if (!this.current || !this.editor || this.busy || this.closed) return;
+		return this.navigate([...this.frames], path);
+	}
+
 	/** заметки изменились: входы — пересчитать; doors — двери могли появиться или исчезнуть */
 	refresh(doors = true) {
 		if (this.closed || this.busy) return;

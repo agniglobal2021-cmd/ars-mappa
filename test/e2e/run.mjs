@@ -828,6 +828,142 @@ console.log("10. на устройстве остался старый styles.cs
 	}
 }
 
+// ── 11. настоящий плагин на классах «как в Obsidian» ──
+const appUrl = pathToFileURL(path.join(here, "app/page.html")).href;
+const VAULT = {
+	"03 Resources/Карты/Путь воина.md": "%% карта %%\n- Путь воина\n\t- Тело\n\t\t- Боевые искусства\n\t\t\t- [[Фехтование]]\n\t\t\t- Бокс\n\t- Дух\n",
+	"03 Resources/Карты/Фехтование.md": "%% карта %%\n- Фехтование\n\t- Мейер\n\t- Лихтенауэр\n",
+	"Сера.md": "# Сера\n\nТекст.\n\n%% карта %%\n- горит\n- душа вещи\n",
+};
+for (const [device, theme] of [
+	["ipad", "dark"],
+	["iphone", "light"],
+]) {
+	console.log(`11. настоящий плагин: дашборд, новая карта, карта с дашборда (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const d = devices[device];
+	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true });
+	const page = await ctx.newPage();
+	const errors = [];
+	page.on("pageerror", (e) => errors.push(String(e)));
+	page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+	await page.goto(appUrl);
+	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
+	await page.evaluate((v) => window.boot(v), VAULT);
+
+	// дашборд с левой панели
+	await page.evaluate(() => window.ribbon("Карты"));
+	await page.waitForSelector(".mappa-board .mappa-tile .mappa-node", { timeout: 5000 }).catch(() => {});
+	await page.waitForTimeout(200);
+	const board = await page.evaluate(() => {
+		const b = document.querySelector(".mappa-board");
+		const r = b?.getBoundingClientRect();
+		return {
+			visible: !!r && r.width > 100 && r.height > 100 && !!b.closest(".workspace-leaf")?.isConnected,
+			tiles: [...document.querySelectorAll(".mappa-tile-title")].map((t) => t.textContent),
+			note: window.fileText("01 Permanent Notes/010 Карты.md"),
+		};
+	});
+	check(board.visible, "дашборд виден на вкладке");
+	eq([...board.tiles].sort(), ["Путь воина", "Сера", "Фехтование"], "на дашборде все три карты");
+	check((board.note ?? "").startsWith("```base"), "заметка-дашборд создана с базой для жизни без плагина");
+	await page.screenshot({ path: path.join(out, `11-board-real-${device}-${theme}.png`) });
+
+	// касание миниатюры отдельной карты — она открывается во вкладке, сразу картой
+	await tapText(page, ".mappa-tile-title", "Путь воина");
+	await page.waitForSelector(".mappa-map-view .mappa-editor", { timeout: 3000 }).catch(() => {});
+	await page.waitForTimeout(150);
+	const tabEd = await page.evaluate(() => ({
+		tab: !!document.querySelector(".workspace-leaf-content[data-type='mappa-map'] .mappa-map-view .mappa-editor"),
+		modal: !!document.querySelector(".mappa-modal"),
+		root: document.querySelector(".mappa-map-view .mappa-node.is-root .mappa-text")?.textContent ?? null,
+		doors: document.querySelectorAll(".mappa-map-view .mappa-node.is-door").length,
+		done: [...document.querySelectorAll(".mappa-map-view .mappa-btn")].some((b) => b.textContent === "Готово"),
+	}));
+	eq(tabEd, { tab: true, modal: false, root: "Путь воина", doors: 1, done: false }, "отдельная карта открывается во вкладке правкой карты, без «Готово»");
+	await page.screenshot({ path: path.join(out, `11-map-tab-${device}-${theme}.png`) });
+
+	// правка во вкладке ложится в заметку
+	await tapNode(page, "Дух");
+	await tapNode(page, "Дух");
+	await page.keyboard.type(" и душа");
+	await page.keyboard.press("Enter");
+	await page.keyboard.press("Escape");
+	await page.waitForTimeout(600);
+	const saved = await page.evaluate(() => window.fileText("03 Resources/Карты/Путь воина.md"));
+	check(/\t- Дух и душа( %%@[<>]%%)?\n/.test(saved), `правка во вкладке записана в заметку (${JSON.stringify(saved)})`);
+
+	// заметку поменяли снаружи (синхронизация) — карта перечитывается
+	await page.evaluate(async () => {
+		const f = window.app.vault.getAbstractFileByPath("03 Resources/Карты/Путь воина.md");
+		const t = window.fileText(f.path);
+		await window.app.vault.modify(f, t.replace(/(\t- Дух и душа[^\n]*\n)/, "$1\t\t- Слово\n"));
+		window.app.workspace.getLeavesOfType("mappa-map")[0].view.setViewData(window.fileText(f.path), false);
+	});
+	await page.waitForTimeout(300);
+	check(!!(await nodeBox(page, "Слово")), "изменение с другого устройства видно на карте");
+
+	// «Открыть как заметку»
+	await page.evaluate(async () => {
+		const leaf = window.app.workspace.getLeavesOfType("mappa-map")[0];
+		await window.plugin.openMapNoteAsText(leaf, leaf.view.file);
+	});
+	await page.waitForTimeout(150);
+	eq(await page.evaluate(() => window.app.workspace.activeLeaf.view.getViewType()), "markdown", "«Открыть как заметку» показывает заметку");
+
+	// карта внутри заметки с текстом — правкой поверх
+	await page.evaluate(() => window.app.workspace.setActiveLeaf(window.app.workspace.getLeavesOfType("mappa-maps")[0]));
+	await page.waitForTimeout(200);
+	await tapText(page, ".mappa-tile-title", "Сера");
+	await page.waitForSelector(".mappa-modal .mappa-editor", { timeout: 3000 }).catch(() => {});
+	eq(await page.evaluate(() => document.querySelector(".mappa-modal .mappa-node.is-root .mappa-text")?.textContent ?? null), "Сера", "карта внутри заметки открывается правкой поверх");
+	await tapButton(page, "Готово");
+	await page.waitForTimeout(150);
+	check(!(await page.evaluate(() => !!document.querySelector(".mappa-modal"))), "«Готово» закрывает правку");
+
+	// «Новая карта» с левой панели: сразу правка центра, после «Готово» — карта во вкладке
+	await page.evaluate(() => window.ribbon("Новая карта"));
+	await page.waitForTimeout(150);
+	const fresh = await page.evaluate(() => ({
+		modal: !!document.querySelector(".mappa-modal .mappa-editor"),
+		focused: document.activeElement?.classList.contains("mappa-input") ?? false,
+	}));
+	eq(fresh, { modal: true, focused: true }, "«Новая карта» сразу открывает правку центра");
+	await page.keyboard.type("Стрельба");
+	await page.waitForTimeout(450);
+	await tapButton(page, "Готово");
+	await page.waitForTimeout(600);
+	const after = await page.evaluate(() => ({
+		paths: window.filePaths(),
+		text: window.fileText("03 Resources/Карты/Стрельба.md"),
+		tab: window.app.workspace.activeLeaf.view.getViewType(),
+		tabFile: window.app.workspace.activeLeaf.view.file?.path ?? null,
+	}));
+	check(after.paths.includes("03 Resources/Карты/Стрельба.md") && !after.paths.some((p) => /Новая карта/.test(p)), `новая карта стала заметкой «Стрельба» (${after.paths.join(", ")})`);
+	eq(after.text, "%% карта %%\n- Стрельба\n", "в заметке — центр карты");
+	eq([after.tab, after.tabFile], ["mappa-map", "03 Resources/Карты/Стрельба.md"], "после «Готово» новая карта открыта во вкладке картой");
+
+	// нетронутая новая карта не остаётся
+	await page.evaluate(() => window.ribbon("Новая карта"));
+	await page.waitForTimeout(150);
+	await tapButton(page, "Готово");
+	await page.waitForTimeout(500);
+	const untouched = await page.evaluate(() => window.filePaths());
+	check(!untouched.some((p) => /Новая карта/.test(p)), "нетронутая новая карта удаляется");
+
+	// дашборд узнал о новой карте
+	await page.evaluate(() => window.app.workspace.setActiveLeaf(window.app.workspace.getLeavesOfType("mappa-maps")[0]));
+	await page.waitForTimeout(700);
+	const tiles2 = await page.evaluate(() => [...document.querySelectorAll(".mappa-tile-title")].map((t) => t.textContent));
+	check(tiles2.includes("Стрельба"), `новая карта появилась на дашборде (${tiles2.join(", ")})`);
+
+	await page.evaluate(() => window.command("check-dashboard"));
+	const note = await page.evaluate(() => window.notices[window.notices.length - 1]);
+	check(/стили: styles\.css не загружен — стоят встроенные/.test(note) && /доска: \d+×\d+/.test(note), `«Проверить дашборд» видит доску и стили (${note.replace(/\n/g, " | ")})`);
+	check(!errors.some((e) => /Failed to open view/.test(e)), "вкладки открываются без ошибок");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
 await browser.close();
 console.log(`\nпроверок пройдено: ${passed}, не прошло: ${failures.length}`);
 process.exit(failures.length ? 1 : 0);

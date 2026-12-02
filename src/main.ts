@@ -32,6 +32,7 @@ import { Entrance, MapSession, ParentFrame } from "./core/session";
 import { MAPS_VIEW, MapsView, baseBlock } from "./obsidian/dashboard";
 import { revealInView, mapField } from "./obsidian/livePreview";
 import { MapIndex } from "./obsidian/mapIndex";
+import { MAP_VIEW, MapView } from "./obsidian/mapView";
 import { MapModal, freePath } from "./obsidian/modal";
 import { registerReading } from "./obsidian/reading";
 import { StyleGuard } from "./obsidian/styleGuard";
@@ -90,7 +91,9 @@ export default class MappaPlugin extends Plugin {
 		addIcon("mappa-maps", ICON_MAPS);
 
 		this.registerView(MAPS_VIEW, (leaf) => new MapsView(leaf, this));
+		this.registerView(MAP_VIEW, (leaf) => new MapView(leaf, this));
 		this.patchLeaves();
+		this.catchErrors();
 
 		this.addRibbonIcon("mappa", "Новая карта", () => this.newMap());
 		this.addRibbonIcon("mappa-maps", "Карты", () => void this.openDashboard());
@@ -155,6 +158,17 @@ export default class MappaPlugin extends Plugin {
 							}),
 					);
 				}
+				if (leaf && file instanceof TFile && !this.isDashboardPath(file.path) && this.isMapNote(file.path, true)) {
+					menu.addItem((i) =>
+						i
+							.setTitle("Открыть картой")
+							.setIcon("mappa")
+							.onClick(() => {
+								this.noteMode.delete(leaf);
+								void leaf.setViewState({ type: MAP_VIEW, state: { file: file.path } });
+							}),
+					);
+				}
 				if (view.getMode() !== "source") return;
 				menu.addItem((i) =>
 					i
@@ -176,9 +190,9 @@ export default class MappaPlugin extends Plugin {
 			this.app.workspace.iterateAllLeaves((leaf) => {
 				const st = leaf.getViewState();
 				const file = st.state?.file;
-				if (st.type === "markdown" && typeof file === "string" && this.isDashboardPath(file)) {
-					void leaf.setViewState({ ...st, type: MAPS_VIEW });
-				}
+				if (st.type !== "markdown" || typeof file !== "string" || this.noteMode.get(leaf) === file) return;
+				if (this.isDashboardPath(file)) void leaf.setViewState({ ...st, type: MAPS_VIEW });
+				else if (this.isMapNote(file)) void leaf.setViewState({ ...st, type: MAP_VIEW });
 			});
 			// дашборд, восстановленный с прошлого раза, — загрузить, если его видно
 			for (const leaf of this.dashboardLeaves()) {
@@ -192,7 +206,7 @@ export default class MappaPlugin extends Plugin {
 	onunload() {
 		this.unloading = true;
 		// дашборды снова становятся заметками — без плагина там база Obsidian
-		for (const leaf of this.app.workspace.getLeavesOfType(MAPS_VIEW)) {
+		for (const leaf of [...this.app.workspace.getLeavesOfType(MAPS_VIEW), ...this.app.workspace.getLeavesOfType(MAP_VIEW)]) {
 			const st = leaf.getViewState();
 			void leaf.setViewState({ ...st, type: "markdown" });
 		}
@@ -209,7 +223,11 @@ export default class MappaPlugin extends Plugin {
 			if (active && !plugin.unloading && state?.type === "markdown" && typeof file === "string") {
 				const forced = plugin.noteMode.get(this);
 				if (forced !== undefined && forced !== file) plugin.noteMode.delete(this);
-				if (plugin.isDashboardPath(file) && plugin.noteMode.get(this) !== file) state = { ...state, type: MAPS_VIEW };
+				if (plugin.noteMode.get(this) !== file) {
+					// «010 Карты» — дашбордом, заметка-карта — сразу картой
+					if (plugin.isDashboardPath(file)) state = { ...state, type: MAPS_VIEW };
+					else if (plugin.isMapNote(file)) state = { ...state, type: MAP_VIEW };
+				}
 			}
 			return orig.call(this, state, eState);
 		};
@@ -246,10 +264,70 @@ export default class MappaPlugin extends Plugin {
 			window.open(href, "_blank");
 			return;
 		}
-		// ссылка на отдельное древо открывается сразу картой
-		const file = this.index.resolveMapFile(href, sourcePath);
-		if (file) void this.openMap(file, 0);
-		else void this.app.workspace.openLinkText(href, sourcePath, false);
+		// заметка-карта откроется сама картой (см. patchLeaves)
+		void this.app.workspace.openLinkText(href, sourcePath, false);
+	}
+
+	/** заметка — отдельная карта (в ней только карта): открывается сразу картой.
+	 *  Пока указатель не прочитал заметку — по папке карт */
+	isMapNote(path: string, indexOnly = false): boolean {
+		if (!path.toLowerCase().endsWith(".md") || this.isDashboardPath(path)) return false;
+		if (this.index.knows(path)) {
+			const maps = this.index.mapsOf(path);
+			return maps.length === 1 && maps[0].standalone;
+		}
+		if (indexOnly) return false;
+		const folder = this.folderPath();
+		return !!folder && path.startsWith(`${folder}/`);
+	}
+
+	/** заметку-карту в этой вкладке — обычной заметкой, курсор в списке карты */
+	async openMapNoteAsText(leaf: WorkspaceLeaf, file: TFile, index = 0) {
+		this.noteMode.set(leaf, file.path);
+		await leaf.setViewState({ type: "markdown", state: { file: file.path, mode: "source", source: false }, active: true });
+		await this.revealSource(file, index);
+	}
+
+	/** открыть заметку-карту во вкладке; path — мысль, на которой открыть */
+	async openMapTab(file: TFile, path: number[] | null = null) {
+		const open = this.app.workspace.getLeavesOfType(MAP_VIEW).find((l) => (l.view as MapView).file?.path === file.path);
+		const leaf = open ?? this.app.workspace.getLeaf("tab");
+		if (!open) {
+			this.noteMode.delete(leaf);
+			await leaf.openFile(file);
+		}
+		this.app.workspace.setActiveLeaf(leaf, { focus: true });
+		if (leaf.view instanceof MapView) leaf.view.showAt(path);
+	}
+
+	/** ошибка в Mappa — сказать окошком, а не молча оставить пустой экран */
+	reportError(what: string, err: unknown, el?: HTMLElement) {
+		console.error(`Mappa: ${what}`, err);
+		const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+		new Notice(`Mappa: ${what}.\n${msg}`, 15000);
+		if (el) {
+			el.querySelector(".mappa-maps-error")?.remove();
+			const box = el.createDiv({ cls: "mappa-maps-error" });
+			box.createEl("p", { text: `Mappa: ${what}.` });
+			box.createEl("p", { text: msg });
+			box.createEl("p", { text: "Пришли снимок этого экрана." });
+		}
+	}
+
+	/** ошибки Mappa, которые никто не поймал, — окошком (на iPad нет консоли) */
+	private catchErrors() {
+		const handler = (ev: ErrorEvent | PromiseRejectionEvent) => {
+			const err: unknown = "reason" in ev ? ev.reason : ev.error;
+			const stack = String((err as { stack?: string } | null)?.stack ?? "");
+			if (!/ars-mappa|Mappa/.test(stack)) return;
+			this.reportError("ошибка", err);
+		};
+		window.addEventListener("error", handler);
+		window.addEventListener("unhandledrejection", handler);
+		this.register(() => {
+			window.removeEventListener("error", handler);
+			window.removeEventListener("unhandledrejection", handler);
+		});
 	}
 
 	// ── двери между деревьями ──
@@ -464,25 +542,26 @@ export default class MappaPlugin extends Plugin {
 	}
 
 	/** создать заметку-карту и сразу открыть правку: окно открывается в том же касании, чтобы iOS показал клавиатуру.
-	 *  openNote — открыть и саму заметку во вкладке (с дашборда — нет: после «Готово» видно дашборд) */
+	 *  openNote — после «Готово» открыть заметку-карту во вкладке (с дашборда — нет: там видно новую миниатюру) */
 	newMap(o: { openNote?: boolean } = {}) {
-		const openNote = o.openNote ?? true;
+		try {
+			this.newMapInner(o.openNote ?? true);
+		} catch (err) {
+			this.reportError("новая карта не открылась", err);
+		}
+	}
+
+	private newMapInner(openNote: boolean) {
 		const folder = this.folderPath();
 		const doc = parseList([`- ${NEW_MAP_TITLE}`], { defaultUseTab: this.useTabs() });
 		const target = new MapTarget(this.app, null, 0);
-		let openedLeaf: WorkspaceLeaf | null = null;
 		const fileReady = (async (): Promise<TFile | null> => {
 			try {
 				await this.ensureFolder(folder);
 				const path = freePath(this, folder, NEW_MAP_TITLE);
 				const file = await this.app.vault.create(path, `${MARKER_TEXT}\n- ${NEW_MAP_TITLE}\n`);
 				target.file = file;
-				if (openNote) {
-					const active = this.app.workspace.getMostRecentLeaf();
-					const leaf = active && active.view.getViewType() === "empty" ? active : this.app.workspace.getLeaf("tab");
-					await leaf.openFile(file);
-					openedLeaf = leaf;
-				}
+				await this.index.update(file);
 				return file;
 			} catch (err) {
 				console.error("Mappa: новая карта", err);
@@ -499,15 +578,23 @@ export default class MappaPlugin extends Plugin {
 				if (!file) return;
 				if (!changed) {
 					// нетронутая новая карта не остаётся в хранилище
-					if (openedLeaf && (openedLeaf.view as MarkdownView).file === file) openedLeaf.detach();
 					await this.app.fileManager.trashFile(file);
 					return;
 				}
 				const name = sanitizeFileName(result.rootLabel());
-				if (!name || name === file.basename || /^Новая карта( \d+)?$/.test(name)) return;
-				const dir = file.parent && file.parent.path !== "/" ? file.parent.path : "";
-				const path = freePath(this, dir, name, file);
-				if (path !== file.path) await this.app.fileManager.renameFile(file, path);
+				if (name && name !== file.basename && !/^Новая карта( \d+)?$/.test(name)) {
+					const dir = file.parent && file.parent.path !== "/" ? file.parent.path : "";
+					const path = freePath(this, dir, name, file);
+					if (path !== file.path) await this.app.fileManager.renameFile(file, path);
+				}
+				// после «Готово» — сама карта во вкладке
+				if (openNote) {
+					const active = this.app.workspace.getMostRecentLeaf();
+					const leaf = active && active.view.getViewType() === "empty" ? active : this.app.workspace.getLeaf("tab");
+					this.noteMode.delete(leaf);
+					await leaf.openFile(file);
+					this.app.workspace.setActiveLeaf(leaf, { focus: true });
+				}
 			},
 		}).open();
 	}

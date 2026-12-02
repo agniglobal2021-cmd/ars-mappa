@@ -22,7 +22,7 @@ export interface MapModalOptions extends EditorOptions {
 }
 
 /** заметки хранилища для сессии: чтение и запись карт, двери, входы */
-class VaultStore implements SessionStore<MapTarget> {
+export class VaultStore implements SessionStore<MapTarget> {
 	constructor(
 		private readonly plugin: MappaPlugin,
 		private readonly fileReady: Promise<TFile | null>,
@@ -94,6 +94,16 @@ export class MapModal extends Modal {
 		this.containerEl.addClass("mappa-modal-container");
 		this.titleEl.setText("Карта");
 		this.contentEl.empty();
+		try {
+			this.startSession();
+		} catch (err) {
+			this.plugin.reportError("правка не открылась", err);
+			this.session = null;
+			this.close();
+		}
+	}
+
+	private startSession() {
 		const session = new MapSession<MapTarget>(this.contentEl, new VaultStore(this.plugin, this.fileReady), {
 			onDone: () => {
 				this.closedBy = { kind: "done" };
