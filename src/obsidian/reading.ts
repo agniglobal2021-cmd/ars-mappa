@@ -35,7 +35,8 @@ export function registerReading(plugin: MappaPlugin) {
 		const info = ctx.getSectionInfo(el);
 		if (!info) return;
 		const { lines, blocks } = scan(info.text);
-		const block = blocks.find((b) => b.startLine >= info.lineStart && b.startLine <= info.lineEnd);
+		// стили карты — отдельный комментарий над списком: карту узнаём по первой строке списка
+		const block = blocks.find((b) => b.listStart >= info.lineStart && b.listStart <= info.lineEnd);
 		if (!block) return;
 		const file = plugin.app.vault.getAbstractFileByPath(ctx.sourcePath);
 		const basename = file instanceof TFile ? file.basename : "";

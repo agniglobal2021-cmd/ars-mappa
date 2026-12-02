@@ -9,7 +9,7 @@ export type Inline =
 	| { t: "link"; href: string; c: Inline[] }
 	| { t: "tag"; v: string };
 
-const ESCAPABLE = "\\`*_{}[]()#+-.!|~=<>\"'";
+const ESCAPABLE = "\\`*_{}[]()#+-.!|~=<>\"'%$";
 const WORD = /[\p{L}\p{N}]/u;
 
 function isPunct(ch: string | undefined): boolean {

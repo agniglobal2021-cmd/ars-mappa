@@ -33,6 +33,8 @@ export interface BoardHost {
 	/** открыть карту; selectPath — мысль, найденная поиском */
 	onOpen(item: BoardItem, selectPath: number[] | null): void;
 	onNew(): void;
+	/** «Импорт карты»: XMind, OPML, FreeMind из «Файлов» */
+	onImport?(): void;
 	/** долгое касание миниатюры */
 	onMenu?(item: BoardItem, at: { x: number; y: number }): void;
 	doorOf?(item: BoardItem, target: string): DoorInfo | null;
@@ -156,6 +158,14 @@ export class MapsBoard {
 		add.type = "button";
 		add.addEventListener("click", () => this.host.onNew());
 		tools.appendChild(add);
+		if (this.host.onImport) {
+			const imp = mk("button", "mappa-btn mappa-board-import", "Импорт карты");
+			imp.type = "button";
+			imp.title = "Карта из XMind, OPML или FreeMind";
+			// выбор файла открывается только в том же касании — сразу, без задержек
+			imp.addEventListener("click", () => this.host.onImport?.());
+			tools.appendChild(imp);
+		}
 		inner.appendChild(tools);
 
 		this.chips = mk("div", "mappa-board-chips");

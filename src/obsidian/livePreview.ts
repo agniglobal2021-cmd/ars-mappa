@@ -150,7 +150,7 @@ export function revealInView(view: EditorView, index: number) {
 	const b = blocks[index];
 	if (!b) return;
 	const range = blockRange(view.state.doc, b);
-	const line = view.state.doc.line(b.startLine + 1);
+	const line = view.state.doc.line(b.listStart + 1);
 	view.dispatch({ effects: setRevealed.of(range), selection: { anchor: line.to }, scrollIntoView: true });
 	view.focus();
 }

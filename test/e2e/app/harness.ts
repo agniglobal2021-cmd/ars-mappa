@@ -2,6 +2,7 @@
 import MappaPlugin from "../../../src/main";
 import { parseList } from "../../../src/core/parse";
 import { MapsView } from "../../../src/obsidian/dashboard";
+import { ImportReport } from "../../../src/obsidian/importReport";
 import { MapView } from "../../../src/obsidian/mapView";
 import { MapModal } from "../../../src/obsidian/modal";
 import { MapTarget } from "../../../src/obsidian/target";
@@ -39,6 +40,7 @@ window.ownFields = () => {
 	const extra = (obj: object, base: object) => Object.keys(obj).filter((k) => !(k in base));
 	return {
 		MapModal: extra(new MapModal(plugin, parseList(["- x"]), new MapTarget(app as never, null, 0)), new Modal(app)),
+		ImportReport: extra(new ImportReport(plugin, "x.opml", { format: "OPML", maps: [], count: 0, skipped: [] }, []), new Modal(app)),
 		MapView: extra(new MapView(leaf as never, plugin), new BareText(leaf)),
 		MapsView: extra(new MapsView(leaf as never, plugin), new BareText(leaf)),
 	};

@@ -1,6 +1,7 @@
 // Карта в заметке — обычный вложенный список сразу под строкой `%% карта %%`.
 // Здесь: поиск таких блоков в тексте, разбор списка в дерево и запись дерева обратно в строки.
 
+import { STYLES_CLOSE_RE, STYLES_OPEN_RE, decoTokens, parseMarks, parseStyleLines, styleLines } from "./deco";
 import { ExtraLine, MapDoc, MapNode, MapStyle } from "./model";
 
 export const MARKER_TEXT = "%% карта %%";
@@ -8,8 +9,8 @@ export const MARKER_RE = /^[ \t]{0,3}%%[ \t]*карта[ \t]*%%[ \t]*$/iu;
 const ITEM_RE = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*))?$/;
 const TASK_RE = /^\[([^\]])\](?:[ \t]+(.*))?$/;
 const FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
-/** раскладка карточки в конце строки пункта: %%@>%% / %%@<%% — сторона, %%@120,-40%% — сдвиг от родителя */
-const LAYOUT_RE = /[ \t]*%%@(?:([<>])|(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?))%%[ \t]*$/;
+/** пометки карточки в конце строки пункта: %%@>%% — сторона, %%@120,-40%% — место, %%@стиль:Вопрос%% — оформление (deco.ts) */
+const MARKS_RE = /[ \t]*%%@((?:[^%]|%(?!%))*)%%[ \t]*$/;
 /** строка, которая начинает новый блок и не может быть ленивым продолжением пункта */
 const BLOCK_START_RE = /^[ \t]{0,3}(?:#{1,6}(?:[ \t]|$)|>|`{3,}|~{3,}|%%|\||<|(?:[-*_][ \t]*){3,}$|\[\^[^\]]+\]:)/;
 
@@ -18,8 +19,10 @@ export interface MapBlock {
 	index: number;
 	/** строка `%% карта %%` (с нуля) */
 	markerLine: number;
-	/** первая строка списка */
+	/** первая строка карты: блок стилей `%%стили`, если он есть, иначе первая строка списка */
 	startLine: number;
+	/** первая строка списка */
+	listStart: number;
 	/** последняя непустая строка списка (включительно) */
 	endLine: number;
 }
@@ -115,10 +118,20 @@ export function findMapBlocks(lines: string[]): MapBlock[] {
 		let s = i + 1;
 		while (s < n && isBlank(lines[s])) s++;
 		if (s >= n) continue;
+		const body = s;
+		// стили карты — комментарием сразу под `%% карта %%`
+		if (STYLES_OPEN_RE.test(lines[s])) {
+			let close = s + 1;
+			while (close < n && !STYLES_CLOSE_RE.test(lines[close])) close++;
+			if (close >= n) continue;
+			s = close + 1;
+			while (s < n && isBlank(lines[s])) s++;
+			if (s >= n) continue;
+		}
 		const first = matchItem(lines[s]);
 		if (!first || first.indent > 3) continue;
 		const end = listEnd(lines, s, first.indent);
-		blocks.push({ index: blocks.length, markerLine: i, startLine: s, endLine: end });
+		blocks.push({ index: blocks.length, markerLine: i, startLine: body, listStart: s, endLine: end });
 		i = end;
 	}
 	return blocks;
@@ -168,8 +181,24 @@ export interface ParseOptions {
 	fallbackTitle?: string;
 }
 
-/** разбор строк списка (startLine..endLine) в дерево */
-export function parseList(listLines: string[], opts: ParseOptions & { title?: string } = {}): MapDoc {
+/** разбор строк карты (startLine..endLine: блок стилей, если есть, и список) в дерево */
+export function parseList(bodyLines: string[], opts: ParseOptions & { title?: string } = {}): MapDoc {
+	let listLines = bodyLines;
+	let styleSrc: string[] = [];
+	let k0 = 0;
+	while (k0 < bodyLines.length && isBlank(bodyLines[k0])) k0++;
+	if (k0 < bodyLines.length && STYLES_OPEN_RE.test(bodyLines[k0])) {
+		let close = k0 + 1;
+		while (close < bodyLines.length && !STYLES_CLOSE_RE.test(bodyLines[close])) close++;
+		styleSrc = bodyLines.slice(k0 + 1, close);
+		listLines = bodyLines.slice(close + 1);
+	}
+	const doc = parseItems(listLines, opts);
+	doc.styles = parseStyleLines(styleSrc);
+	return doc;
+}
+
+function parseItems(listLines: string[], opts: ParseOptions & { title?: string }): MapDoc {
 	const tops: MapNode[] = [];
 	const stack: { node: MapNode; contentOffset: number }[] = [];
 	let pendingBlank = 0;
@@ -189,11 +218,13 @@ export function parseList(listLines: string[], opts: ParseOptions & { title?: st
 			const node = new MapNode("");
 			node.marker = m.marker;
 			let rest = m.rest;
-			const lay = LAYOUT_RE.exec(rest);
-			if (lay) {
-				rest = rest.slice(0, lay.index);
-				if (lay[1]) node.side = lay[1] === "<" ? -1 : 1;
-				else node.pos = { x: Math.round(parseFloat(lay[2])), y: Math.round(parseFloat(lay[3])) };
+			const marks = MARKS_RE.exec(rest);
+			if (marks) {
+				rest = rest.slice(0, marks.index);
+				const p = parseMarks(marks[1]);
+				node.side = p.side;
+				node.pos = p.pos;
+				node.deco = p.deco;
 			}
 			const t = TASK_RE.exec(rest);
 			if (t) {
@@ -297,12 +328,15 @@ function emitExtras(out: string[], extras: ExtraLine[], indent: string) {
 	}
 }
 
-/** комментарий раскладки для строки пункта: в режиме чтения его не видно */
-export function layoutComment(item: MapNode): string {
-	if (!item.parent) return "";
-	if (item.pos) return `%%@${Math.round(item.pos.x)},${Math.round(item.pos.y)}%%`;
-	if (item.side !== null && item.parent.isRoot) return item.side < 0 ? "%%@<%%" : "%%@>%%";
-	return "";
+/** пометки для строки пункта — место и оформление; в режиме чтения их не видно */
+export function marksComment(item: MapNode): string {
+	const tokens: string[] = [];
+	if (item.parent) {
+		if (item.pos) tokens.push(`${Math.round(item.pos.x)},${Math.round(item.pos.y)}`);
+		else if (item.side !== null && item.parent.isRoot) tokens.push(item.side < 0 ? "<" : ">");
+	}
+	tokens.push(...decoTokens(item.deco));
+	return tokens.length ? `%%@${tokens.join(" ")}%%` : "";
 }
 
 function emitGroup(out: string[], items: MapNode[], indentStr: string, style: MapStyle) {
@@ -320,7 +354,7 @@ function emitGroup(out: string[], items: MapNode[], indentStr: string, style: Ma
 		for (let k = 0; k < item.blankBefore; k++) out.push("");
 		const marker = numbered ? `${start + i}${delim}` : /^\d/.test(item.marker) ? bullet : item.marker;
 		const task = item.task !== null ? `[${item.task}] ` : "";
-		const layout = layoutComment(item);
+		const layout = marksComment(item);
 		const line = `${indentStr}${marker} ${task}${item.text}`;
 		const body = item.text === "" && !task && !layout ? line : line.replace(/[ \t]+$/, "");
 		out.push(layout ? `${body} ${layout}` : body);
@@ -331,16 +365,16 @@ function emitGroup(out: string[], items: MapNode[], indentStr: string, style: Ma
 	});
 }
 
-/** строки списка карты */
+/** строки карты: блок стилей (если в карте есть свои) и список */
 export function serializeDoc(doc: MapDoc): string[] {
-	const out: string[] = [];
-	if (doc.virtual && doc.root.children.length === 0) return [`${doc.style.baseIndent}- ${doc.title}`];
+	const out: string[] = [...styleLines(doc.styles)];
+	if (doc.virtual && doc.root.children.length === 0) return [...out, `${doc.style.baseIndent}- ${doc.title}`];
 	const tops = doc.virtual ? doc.root.children : [doc.root];
 	emitGroup(out, tops, doc.style.baseIndent, doc.style);
 	return out;
 }
 
-/** заменить список карты номер index на новые строки; null — карты нет */
+/** заменить карту номер index (стили и список) на новые строки; null — карты нет */
 export function replaceMapBlock(text: string, index: number, newList: string[]): string | null {
 	const eol = text.includes("\r\n") ? "\r\n" : "\n";
 	const lines = splitLines(text);

@@ -24,6 +24,7 @@ import {
 } from "obsidian";
 import { BoardItem } from "./core/board";
 import { MapFigure } from "./core/figure";
+import { ImportError, importMap } from "./core/importer";
 import { plainText, sanitizeFileName } from "./core/inline";
 import { MapDoc, MapNode } from "./core/model";
 import { MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, serializeDoc, splitLines } from "./core/parse";
@@ -35,6 +36,7 @@ import { MapIndex } from "./obsidian/mapIndex";
 import { MAP_VIEW, MapView } from "./obsidian/mapView";
 import { MapModal, freePath } from "./obsidian/modal";
 import { registerReading } from "./obsidian/reading";
+import { ImportReport } from "./obsidian/importReport";
 import { StyleGuard } from "./obsidian/styleGuard";
 import { MapTarget } from "./obsidian/target";
 import STYLES from "../styles.css";
@@ -101,6 +103,7 @@ export default class MappaPlugin extends Plugin {
 		this.addCommand({ id: "new-map", name: "Новая карта", icon: "mappa", callback: () => this.newMap() });
 		this.addCommand({ id: "open-maps", name: "Открыть карты", icon: "mappa-maps", callback: () => void this.openDashboard() });
 		this.addCommand({ id: "check-dashboard", name: "Проверить дашборд карт", icon: "mappa-maps", callback: () => this.checkDashboard() });
+		this.addCommand({ id: "import-map", name: "Импорт карты", icon: "mappa", callback: () => this.pickImportFile() });
 		this.addCommand({
 			id: "insert-map",
 			name: "Вставить карту в заметку",
@@ -599,6 +602,60 @@ export default class MappaPlugin extends Plugin {
 		}).open();
 	}
 
+	// ── импорт карт из XMind, OPML, FreeMind ──
+
+	/** «Импорт карты»: выбор файла из «Файлов» — в том же касании, иначе iOS не откроет выбор */
+	pickImportFile() {
+		const d = document;
+		const input = d.createElement("input");
+		input.type = "file";
+		// без accept: iOS не знает .xmind и .mm и сделал бы такие файлы серыми
+		input.setAttribute("aria-hidden", "true");
+		input.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;";
+		d.body.appendChild(input);
+		const done = () => window.setTimeout(() => input.remove(), 0);
+		input.addEventListener(
+			"change",
+			() => {
+				const file = input.files?.[0];
+				done();
+				if (file) void this.importFile(file);
+			},
+			{ once: true },
+		);
+		input.addEventListener("cancel", done, { once: true });
+		input.click();
+	}
+
+	/** файл карты → новые заметки-карты в папке карт и отчёт, что не перенеслось */
+	async importFile(file: File) {
+		let result;
+		try {
+			const data = new Uint8Array(await file.arrayBuffer());
+			result = importMap(file.name, data, { parseXml: (t) => new DOMParser().parseFromString(t, "application/xml"), useTab: this.useTabs() });
+		} catch (err) {
+			if (!(err instanceof ImportError)) console.error("Mappa: импорт", err);
+			const why = err instanceof ImportError ? err.message : "файл не прочитался";
+			new Notice(`Mappa: «${file.name}» — ${why}.\nИмпорт понимает XMind (.xmind), OPML (.opml) и FreeMind (.mm).`, 15000);
+			return;
+		}
+		const folder = this.folderPath();
+		const files: TFile[] = [];
+		try {
+			await this.ensureFolder(folder);
+			for (const m of result.maps) {
+				const content = `${MARKER_TEXT}\n${serializeDoc(m.doc).join("\n")}\n`;
+				const f = await this.app.vault.create(freePath(this, folder, m.title), content);
+				files.push(f);
+				await this.index.update(f);
+			}
+		} catch (err) {
+			this.reportError(`импорт: не удалось создать заметку в «${folder || "/"}»`, err);
+			if (!files.length) return;
+		}
+		new ImportReport(this, file.name, result, files).open();
+	}
+
 	// ── карта внутри заметки ──
 
 	insertMap(editor: Editor, ctx: MarkdownView | MarkdownFileInfo) {
@@ -667,7 +724,7 @@ export default class MappaPlugin extends Plugin {
 		if (cm) revealInView(cm, index);
 		else {
 			const b = findMapBlocks(splitLines(view.editor.getValue()))[index];
-			if (b) view.editor.setCursor({ line: b.startLine, ch: view.editor.getLine(b.startLine).length });
+			if (b) view.editor.setCursor({ line: b.listStart, ch: view.editor.getLine(b.listStart).length });
 		}
 	}
 }
@@ -749,6 +806,12 @@ class MappaSettingTab extends PluginSettingTab {
 		});
 		help.createEl("p", {
 			text: "«В древо» выносит ветку в отдельную заметку-карту, а карточка становится дверью — ссылкой [[…]] на неё. Касание значка колоды на двери открывает то древо, путь над картой ведёт назад.",
+		});
+		help.createEl("p", {
+			text: "«Оформить» внизу правки: стиль, цвет, форма, текст, значок, линия, пояснение, область. Всё пишется в заметку короткими пометками %%@…%% в конце строки мысли, свои стили — блоком %%стили под %% карта %%. В режиме чтения пометок не видно, без плагина остаётся список.",
+		});
+		help.createEl("p", {
+			text: "«Импорт карты» — кнопка на дашборде «Карты» и команда: карта из XMind, OPML или FreeMind ложится новой заметкой в папку карт, а окно после импорта говорит, что не перенеслось.",
 		});
 	}
 }

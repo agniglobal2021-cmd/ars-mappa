@@ -26,7 +26,7 @@ const note = [
 describe("findMapBlocks", () => {
 	it("находит список под `%% карта %%` и не берёт следующий список", () => {
 		const blocks = findMapBlocks(note);
-		expect(blocks).toEqual([{ index: 0, markerLine: 5, startLine: 6, endLine: 15 }]);
+		expect(blocks).toEqual([{ index: 0, markerLine: 5, startLine: 6, listStart: 6, endLine: 15 }]);
 	});
 
 	it("регистр и пробелы в метке не важны, пустая строка между меткой и списком допустима", () => {

@@ -1,6 +1,6 @@
 {
   "name": "ars-mappa",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "private": true,
   "description": "Mappa — карты мыслей из обычных списков Markdown для Obsidian",
   "license": "MIT",
@@ -12,13 +12,16 @@
     "e2e": "node test/e2e/build-harness.mjs && node test/e2e/run.mjs"
   },
   "devDependencies": {
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.43.13",
+    "@types/node": "26.6.11",
+    "esbuild": "0.28.2",
+    "happy-dom": "21.0.4",
     "obsidian": "1.14.4",
     "typescript": "5.9.3",
-    "esbuild": "0.28.2",
-    "vitest": "5.1.2",
-    "happy-dom": "21.0.4",
-    "@types/node": "26.6.11",
-    "@codemirror/state": "6.7.6",
-    "@codemirror/view": "6.43.13"
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "fflate": "0.8.3"
   }
 }

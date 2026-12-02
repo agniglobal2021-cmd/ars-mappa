@@ -79,3 +79,41 @@ describe("раскладка", () => {
 		expect(shift(a1, before.a1)).toEqual([base[0] + 30, base[1] - 40]);
 	});
 });
+
+describe("пояснения и области", () => {
+	const box = (a: LNode) => ({ x0: a.cx - a.w / 2, x1: a.cx + a.w / 2, y0: a.cy - a.h / 2, y1: a.cy + a.h / 2 });
+	const overlap = (a: { x0: number; x1: number; y0: number; y1: number }, b: { x0: number; x1: number; y0: number; y1: number }) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+
+	it("пояснение висит под карточкой, ветки начинаются правее него", () => {
+		const note = n(9, 2, [], { w: 200, h: 40 });
+		const kid = n(5, 2);
+		const A = n(2, 1, [kid], { notes: [note] });
+		const B = n(3, 1);
+		const root = n(1, 0, [A, B, n(4, 1)]);
+		layoutMap(root, { unit: 16, padding: 20 });
+		expect(note.cy).toBeGreaterThan(A.cy + A.h / 2);
+		expect(note.cx - note.w / 2).toBeCloseTo(A.cx - A.w / 2);
+		expect(kid.cx - kid.w / 2).toBeGreaterThan(note.cx + note.w / 2);
+		// соседняя ветка не наползает на пояснение
+		expect(overlap(box(note), box(B))).toBe(false);
+	});
+
+	it("область охватывает ветку с подписью и раздвигает соседей", () => {
+		const a1 = n(5, 2);
+		const a2 = n(6, 2);
+		const A = n(2, 1, [a1, a2], { area: { label: true } });
+		const B = n(3, 1);
+		const C = n(7, 1);
+		const root = n(1, 0, [A, B, C, n(4, 1)]);
+		layoutMap(root, { unit: 16, padding: 20 });
+		const ar = A.areaBox!;
+		const r = { x0: ar.x, x1: ar.x + ar.w, y0: ar.y, y1: ar.y + ar.h };
+		for (const c of [A, a1, a2]) {
+			const b = box(c);
+			expect(b.x0 >= r.x0 && b.x1 <= r.x1 && b.y0 >= r.y0 && b.y1 <= r.y1).toBe(true);
+		}
+		for (const c of [B, C, root]) expect(overlap(box(c), r)).toBe(false);
+		// подпись — над карточками
+		expect(Math.min(...[A, a1, a2].map((c) => box(c).y0)) - r.y0).toBeGreaterThan(16);
+	});
+});

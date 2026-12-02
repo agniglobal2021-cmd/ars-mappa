@@ -1,0 +1,43 @@
+/* Стенд: правила полей ввода Obsidian, которые действуют на телефонах и планшетах.
+   Настоящий app.css в песочнице недоступен, поэтому здесь — те его правила, что касаются
+   полей ввода (переменные и значения — из документации Obsidian по CSS-переменным),
+   плюс правило мобильной версии: поля не мельче 16 px, чтобы iOS не увеличивал экран при фокусе. */
+body {
+	--size-4-1: 4px;
+	--size-4-2: 8px;
+	--font-ui-small: 13px;
+	--input-radius: 5px;
+	--input-border-width: 1px;
+	--background-modifier-border: rgba(0, 0, 0, .2);
+	--background-modifier-border-focus: rgba(0, 0, 0, .4);
+	--background-modifier-form-field: rgba(255, 255, 255, .5);
+}
+textarea,
+input[type='text'],
+input[type='search'],
+input[type='email'],
+input[type='password'],
+input[type='number'] {
+	background: var(--background-modifier-form-field);
+	border: var(--input-border-width) solid var(--background-modifier-border);
+	color: var(--text-normal);
+	font-family: inherit;
+	padding: var(--size-4-1) var(--size-4-2);
+	font-size: var(--font-ui-small);
+	border-radius: var(--input-radius);
+	outline: none;
+}
+textarea:focus,
+input[type='text']:focus,
+input[type='search']:focus {
+	border-color: var(--background-modifier-border-focus);
+	box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+}
+.is-mobile textarea,
+.is-mobile input[type='text'],
+.is-mobile input[type='search'],
+.is-mobile input[type='email'],
+.is-mobile input[type='password'],
+.is-mobile input[type='number'] {
+	font-size: 16px;
+}

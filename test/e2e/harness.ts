@@ -18,7 +18,7 @@ declare global {
 	interface Window {
 		changes: string[][];
 		events: string[];
-		mountEditor(list: string, opts?: { editRoot?: boolean; selectRootText?: boolean }): void;
+		mountEditor(list: string, opts?: { editRoot?: boolean; selectRootText?: boolean; tab?: boolean }): void;
 		mountFigure(list: string): void;
 		mountLive(text: string): void;
 		live: EditorView | null;
@@ -58,10 +58,12 @@ window.mountEditor = (list, opts = {}) => {
 	const root = document.getElementById("app")!;
 	root.innerHTML = "";
 	const shell = document.createElement("div");
-	shell.className = "modal mappa-modal";
+	// во вкладке (отдельная карта) — без окна Obsidian вокруг
+	shell.className = opts.tab ? "workspace-leaf-content" : "modal mappa-modal";
 	shell.style.cssText = "position:fixed;inset:0;";
 	const content = document.createElement("div");
-	content.className = "modal-content";
+	content.className = opts.tab ? "view-content mappa-map-view" : "modal-content";
+	if (opts.tab) content.style.cssText = "position:absolute;inset:0;";
 	shell.appendChild(content);
 	root.appendChild(shell);
 	const doc = parseList(list.split("\n"), { title: "Заметка" });
@@ -75,7 +77,7 @@ window.mountEditor = (list, opts = {}) => {
 			onOpenLink: (href: string, internal: boolean) => window.events.push(`link:${internal ? "in" : "out"}:${href}`),
 			linkExists,
 		},
-		opts,
+		{ ...opts, inTab: opts.tab },
 	);
 	window.editorApi = ed;
 	ed.start();

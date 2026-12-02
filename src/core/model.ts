@@ -1,6 +1,8 @@
 // Дерево карты. Узел — пункт списка Markdown: текст, отметка задачи, маркер, строки-продолжения.
 // Всё, что знает карта, записывается обратно в список (см. parse.ts → serializeDoc).
 
+import { Deco, StyleDef, cloneDeco } from "./deco";
+
 export interface ExtraLine {
 	/** текст строки без отступа содержимого пункта; пустая строка — пустая */
 	text: string;
@@ -32,6 +34,8 @@ export class MapNode {
 	pos: { x: number; y: number } | null = null;
 	/** сторона ветки первого уровня: 1 — справа от центра, -1 — слева, null — как разложится само */
 	side: 1 | -1 | null = null;
+	/** оформление: стиль, цвет, форма, линия, пояснение, область (см. deco.ts) */
+	deco: Deco = {};
 
 	constructor(text = "", id?: number) {
 		this.text = text;
@@ -54,6 +58,11 @@ export class MapNode {
 
 	get index(): number {
 		return this.parent ? this.parent.children.indexOf(this) : 0;
+	}
+
+	/** мысль-наклейка: светлая плашка у родителя, без линии (у пояснения не бывает своих веток) */
+	get isNote(): boolean {
+		return !!this.deco.note && !!this.parent && this.children.length === 0;
 	}
 
 	/** узел первого уровня, к которому относится ветка; у корня — null */
@@ -97,6 +106,8 @@ export class MapDoc {
 	/** название для придуманного корня: заголовок над картой или имя заметки */
 	title: string;
 	style: MapStyle;
+	/** стили, описанные в начале карты (встроенные — в deco.ts) */
+	styles: StyleDef[] = [];
 
 	constructor(root: MapNode, virtual: boolean, title: string, style: MapStyle) {
 		this.root = root;
@@ -294,7 +305,12 @@ export class MapDoc {
 			c.blankBefore = 0;
 		}
 		for (const n of new MapDoc(sub, false, "", copy.style).walk()) n.collapsed = false;
-		return new MapDoc(sub, false, "", { ...this.style, baseIndent: "" });
+		const out = new MapDoc(sub, false, "", { ...this.style, baseIndent: "" });
+		// стили, которыми пользуется ветка, едут с ней
+		const used = new Set<string>();
+		for (const n of out.walk()) if (n.deco.style) used.add(n.deco.style.toLowerCase());
+		out.styles = copy.styles.filter((s) => used.has(s.name.toLowerCase()));
+		return out;
 	}
 
 	clone(): MapDoc {
@@ -308,10 +324,52 @@ export class MapDoc {
 			c.collapsed = n.collapsed;
 			c.pos = n.pos ? { ...n.pos } : null;
 			c.side = n.side;
+			c.deco = cloneDeco(n.deco);
 			c.parent = parent;
 			c.children = n.children.map((ch) => copy(ch, c));
 			return c;
 		};
-		return new MapDoc(copy(this.root, null), this.virtual, this.title, { ...this.style });
+		const out = new MapDoc(copy(this.root, null), this.virtual, this.title, { ...this.style });
+		out.styles = this.styles.map((s) => ({ name: s.name, look: { ...s.look }, unknown: s.unknown ? [...s.unknown] : undefined }));
+		return out;
 	}
+}
+
+// ── многострочные пояснения: первая строка — текст пункта, остальные — строки-продолжения ──
+
+/** строка продолжения, которая без защиты стала бы новым пунктом списка или концом карты */
+const ITEM_LIKE = /^(\s*)([-*+]|\d{1,9}[.)])(\s|$)/;
+
+/** текст для правки: у пояснения — все его строки через перенос */
+export function editText(node: MapNode, multiline: boolean): string {
+	if (!multiline || !node.extra.length) return node.text;
+	const lines = [node.text];
+	for (const e of node.extra) {
+		for (let k = 0; k < e.blankBefore; k++) lines.push("");
+		lines.push(e.text.replace(/^\\(?=[-*+\d])/, ""));
+	}
+	return lines.join("\n");
+}
+
+/** напечатанное в пояснении → текст пункта и строки-продолжения */
+export function splitNote(raw: string): { text: string; extra: ExtraLine[] } {
+	const lines = raw.replace(/\r\n?/g, "\n").split("\n").map((l) => l.replace(/\s+$/, ""));
+	while (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+	const text = (lines.shift() ?? "").replace(/^\s+/, "");
+	const extra: ExtraLine[] = [];
+	let blank = 0;
+	for (const l of lines) {
+		if (l.trim() === "") {
+			blank++;
+			continue;
+		}
+		const t = l.replace(/^\s+/, "");
+		extra.push({ text: ITEM_LIKE.test(t) ? `\\${t}` : t, blankBefore: blank });
+		blank = 0;
+	}
+	return { text, extra };
+}
+
+export function sameExtra(a: ExtraLine[], b: ExtraLine[]): boolean {
+	return a.length === b.length && a.every((e, i) => e.text === b[i].text && e.blankBefore === b[i].blankBefore);
 }

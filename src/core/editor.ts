@@ -5,9 +5,12 @@
 // Один палец по пустому месту двигает карту, два — масштаб. Двойное касание пустого места — новая карточка там.
 // Этот модуль не знает про Obsidian: всё внешнее приходит через EditorHost.
 
+import { CardInput } from "./cardInput";
+import { effectiveStyles } from "./deco";
+import { FormatPanel } from "./formatPanel";
 import { plainText } from "./inline";
 import { gapX } from "./layout";
-import { MapDoc, MapNode } from "./model";
+import { MapDoc, MapNode, editText, sameExtra, splitNote } from "./model";
 import { DoorInfo, MapCanvas, Rect, doorIcon } from "./render";
 
 export interface EditorHost {
@@ -143,7 +146,8 @@ export class MapEditor {
 	readonly el: HTMLElement;
 	private readonly viewport: HTMLElement;
 	private readonly canvas: MapCanvas;
-	private readonly input: HTMLTextAreaElement;
+	/** печать прямо в карточке (см. cardInput.ts) */
+	private readonly input: CardInput;
 	private readonly titleEl: HTMLElement;
 	private readonly trailEl: HTMLElement;
 	private readonly entrancesEl: HTMLElement;
@@ -151,6 +155,8 @@ export class MapEditor {
 	private readonly dropLine: HTMLElement;
 	private readonly handles: HTMLElement;
 	private readonly buttons: Record<string, HTMLButtonElement> = {};
+	/** панель «Оформить» */
+	private readonly format: FormatPanel;
 	private doc: MapDoc;
 	private selected: MapNode | null = null;
 	private editing: MapNode | null = null;
@@ -205,14 +211,18 @@ export class MapEditor {
 			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
 		});
 
-		this.input = el(d, "textarea", "mappa-input");
-		this.input.rows = 1;
-		this.input.setAttribute("enterkeyhint", "next");
-		this.input.setAttribute("autocapitalize", "sentences");
-		this.input.setAttribute("aria-label", "Текст мысли");
-		this.input.spellcheck = true;
-		this.input.style.display = "none";
-		this.canvas.stage.appendChild(this.input);
+		this.input = new CardInput({
+			onInput: () => this.syncEditText(),
+			onEnter: () => this.onEnter(),
+			onKey: (e) => this.onInputKey(e),
+			onBlur: () => {
+				// клавиатуру спрятали или коснулись мимо — правка заканчивается
+				window.setTimeout(() => {
+					if (this.destroyed) return;
+					if (this.editing && !this.input.focused) this.commitEdit();
+				}, 0);
+			},
+		});
 
 		this.dropLine = el(d, "div", "mappa-drop-line");
 		this.dropLine.style.display = "none";
@@ -235,11 +245,19 @@ export class MapEditor {
 		this.buttons.edit = this.button(bottom, "Изменить", "mappa-btn", () => this.editSelected());
 		if (host.onGrow || host.onOpenDoor) this.buttons.tree = this.button(bottom, "В древо", "mappa-btn mappa-tree-btn", () => this.treeAction(), "Вырастить в отдельное древо");
 		this.buttons.remove = this.button(bottom, "Удалить", "mappa-btn mod-warning", () => this.removeSelected());
+		this.buttons.format = this.button(bottom, "Оформить", "mappa-btn mappa-format-btn", () => this.toggleFormat(), "Оформить выбранную карточку");
 		this.el.appendChild(bottom);
+		this.format = new FormatPanel(this.el, bottom, {
+			selected: () => this.selected,
+			doc: () => this.doc,
+			lookOf: (n) => this.canvas.lookOf(n),
+			styles: () => effectiveStyles(this.doc.styles),
+			change: (fn) => this.applyFormat(fn),
+			addNote: () => this.addNote(),
+		});
 
 		parent.appendChild(this.el);
 		this.bindViewport();
-		this.bindInput();
 	}
 
 	/** первый показ: вызывать, когда редактор уже на экране */
@@ -276,6 +294,7 @@ export class MapEditor {
 
 	destroy() {
 		this.destroyed = true;
+		this.input.detach();
 		if (this.autoPanRaf !== null) cancelAnimationFrame(this.autoPanRaf);
 		for (const c of this.cleanups) c();
 		this.el.remove();
@@ -312,6 +331,12 @@ export class MapEditor {
 		this.titleEl.textContent = plainText(this.doc.rootLabel()) || "Карта";
 		this.buttons.undo.disabled = this.history.length === 0;
 		this.buttons.edit.disabled = !sel || (sel.isRoot && this.doc.virtual);
+		// у пояснения своих веток не бывает
+		this.buttons.child.disabled = !!sel?.isNote;
+		this.buttons.format.classList.toggle("is-on", this.format?.visible ?? false);
+		// пока печатаю в карточке, панель «Оформить» не занимает место
+		this.el.classList.toggle("is-typing", !!this.editing);
+		this.buttons.format.setAttribute("aria-pressed", this.format?.visible ? "true" : "false");
 		this.buttons.remove.disabled = !sel || sel.isRoot;
 		const door = sel ? this.doorTarget(sel) : null;
 		const tree = this.buttons.tree;
@@ -328,10 +353,12 @@ export class MapEditor {
 		else if (this.editing) hint = "";
 		else if (!sel) hint = "Коснись карточки — выберешь, ещё раз — правка. Двойное касание пустого места — новая карточка";
 		else if (sel.isRoot) hint = "«+» по бокам — новая ветка. Карточки тяни пальцем";
+		else if (sel.isNote) hint = "Пояснение: ещё касание — правка, «i» снизу — свернуть. Тяни на другую карточку — переедет";
 		else if (door) hint = "За этой карточкой — отдельное древо: коснись значка колоды или «Войти»";
 		else hint = "«+» — новая мысль от этой. Тяни карточку — поедет с веткой";
 		this.hintEl.textContent = hint;
 		this.placeHandles();
+		this.format?.refresh();
 	}
 
 	// ── «+» у выбранной карточки ──
@@ -342,7 +369,7 @@ export class MapEditor {
 	/** кнопки «+» строятся при смене выбора, а при движении карты только переезжают */
 	private placeHandles() {
 		const sel = this.selected;
-		const show = !!sel && !this.editing && this.gesture.kind !== "drag" && this.gesture.kind !== "pinch";
+		const show = !!sel && !sel.isNote && !this.editing && this.gesture.kind !== "drag" && this.gesture.kind !== "pinch";
 		const key = show && sel ? sel.id : null;
 		if (key !== this.handlesFor || (sel && this.handleButtons.length !== (sel.isRoot ? 2 : 1))) {
 			this.handlesFor = key;
@@ -399,61 +426,52 @@ export class MapEditor {
 	private startEdit(node: MapNode, o: { selectAll?: boolean; isNew?: boolean; snapshot?: MapDoc } = {}) {
 		if (node.isRoot && this.doc.virtual) return;
 		if (this.editing && this.editing !== node) this.commitEdit();
+		// та же карточка, но её перерисовали (ушла на уровень глубже) — напечатанное остаётся
+		const typed = this.editing === node && this.input.el ? this.input.value : null;
+		const nodeEl = this.canvas.elementOf(node.id);
+		const textEl = nodeEl?.querySelector(".mappa-text") as HTMLElement | null;
+		if (!nodeEl || !textEl) return;
 		this.editing = node;
 		this.editIsNew = !!o.isNew;
 		this.editSnapshot = o.snapshot ?? this.doc.clone();
 		this.select(node);
-		const nodeEl = this.canvas.elementOf(node.id);
-		nodeEl?.classList.add("is-editing");
-		this.input.value = node.text;
-		this.input.placeholder = node.isRoot ? "Тема карты" : "Мысль";
-		this.input.className = "mappa-input " + (node.depth === 0 ? "is-root" : node.depth === 1 ? "is-l1" : "is-deep");
-		this.input.style.display = "block";
-		this.syncEditText();
+		nodeEl.classList.add("is-editing");
+		const multiline = node.isNote;
+		this.input.attach(textEl, typed ?? editText(node, multiline), {
+			placeholder: node.isRoot ? "Тема карты" : multiline ? "Пояснение" : "Мысль",
+			multiline,
+			selectAll: o.selectAll,
+		});
 		this.focusInput();
-		const len = this.input.value.length;
-		if (o.selectAll) this.input.setSelectionRange(0, len);
-		else this.input.setSelectionRange(len, len);
+		this.input.select(!!o.selectAll);
+		// в карточке теперь сырой текст вместо оформленного — она могла стать шире
+		this.syncEditText();
 		this.ensureVisible(node);
 		this.updateChrome();
 	}
 
 	/** фокус в поле: сразу и ещё раз на touchend — так iOS точно покажет клавиатуру */
 	private focusInput() {
-		this.input.focus({ preventScroll: true });
+		this.input.focus();
 		const d = this.el.ownerDocument;
 		const again = () => {
 			d.removeEventListener("touchend", again, true);
-			if (this.editing && d.activeElement !== this.input) this.input.focus({ preventScroll: true });
+			if (this.editing && !this.input.focused) {
+				this.input.focus();
+				this.input.caretToEnd();
+			}
 		};
 		d.addEventListener("touchend", again, true);
 		window.setTimeout(() => d.removeEventListener("touchend", again, true), 800);
 	}
 
-	/** текст поля → скрытый текст карточки, чтобы она была нужной ширины; поле ложится поверх */
+	/** печатают — карточка растёт сама; карту разложить заново, карточка стоит на месте экрана */
 	private syncEditText() {
 		const node = this.editing;
 		if (!node) return;
-		const nodeEl = this.canvas.elementOf(node.id);
-		const textEl = nodeEl?.querySelector(".mappa-text") as HTMLElement | null;
-		if (!nodeEl || !textEl) return;
-		textEl.textContent = this.input.value || this.input.placeholder;
-		textEl.classList.remove("is-empty");
 		this.keep(node, () => this.canvas.relayout());
-	}
-
-	private placeInput() {
-		const node = this.editing;
-		if (!node) return;
-		const r = this.canvas.rectOf(node.id);
-		const nodeEl = this.canvas.elementOf(node.id);
-		const textEl = nodeEl?.querySelector(".mappa-text") as HTMLElement | null;
-		if (!r || !textEl) return;
-		const s = this.input.style;
-		s.left = `${r.x + textEl.offsetLeft - 1}px`;
-		s.top = `${r.y + textEl.offsetTop}px`;
-		s.width = `${Math.max(textEl.offsetWidth + 6, 40)}px`;
-		s.height = `${textEl.offsetHeight}px`;
+		// карточка доросла до края экрана — подвинуть карту, чтобы печатаемое было видно
+		this.ensureVisible(node);
 	}
 
 	private commitEdit(): void {
@@ -461,9 +479,11 @@ export class MapEditor {
 		if (!node || this.committing) return;
 		this.committing = true;
 		try {
-			const value = this.input.value.replace(/\s*\n\s*/g, " ").replace(/\s+$/, "");
+			const multiline = this.input.multiline;
+			const raw = this.input.value;
+			const { text: value, extra } = multiline ? splitNote(raw) : { text: raw.replace(/\s*\n\s*/g, " ").replace(/\s+$/, ""), extra: null };
 			this.editing = null;
-			this.input.style.display = "none";
+			this.input.detach();
 			this.canvas.elementOf(node.id)?.classList.remove("is-editing");
 			const snapshot = this.editSnapshot;
 			this.editSnapshot = null;
@@ -483,9 +503,11 @@ export class MapEditor {
 				if (this.editIsNew && snapshot) this.pushHistory(snapshot);
 				return;
 			}
-			if (value !== node.text || this.editIsNew) {
+			const extraChanged = extra !== null && !sameExtra(extra, node.extra);
+			if (value !== node.text || extraChanged || this.editIsNew) {
 				if (snapshot) this.pushHistory(snapshot);
 				node.text = value;
+				if (extra !== null) node.extra = extra;
 				this.canvas.refreshNode(node);
 				this.relayoutKeeping(node);
 				this.changed();
@@ -502,7 +524,7 @@ export class MapEditor {
 
 	private stopEditing() {
 		this.commitEdit();
-		if (this.el.ownerDocument.activeElement === this.input) this.input.blur();
+		this.input.blur();
 		this.viewport.focus({ preventScroll: true });
 		if (this.selected) this.ensureVisible(this.selected);
 	}
@@ -660,10 +682,11 @@ export class MapEditor {
 	/** пустая новая мысль, которую ещё не начали печатать */
 	private editingBlankNew(): MapNode | null {
 		const cur = this.editing;
-		return cur && this.editIsNew && this.input.value.trim() === "" ? cur : null;
+		return cur && this.editIsNew && this.input.el && this.input.value.trim() === "" ? cur : null;
 	}
 
 	private addChild(parentArg?: MapNode, side?: 1 | -1) {
+		if ((parentArg ?? this.selected)?.isNote && !this.editing) return;
 		const blank = this.editingBlankNew();
 		if (blank && !parentArg) {
 			// как Tab в списке: пустая новая мысль уходит на уровень глубже
@@ -675,6 +698,7 @@ export class MapEditor {
 		}
 		this.commitEdit();
 		const parent = parentArg ?? this.selected ?? this.doc.root;
+		if (parent.isNote) return;
 		const snapshot = this.doc.clone();
 		let n: MapNode;
 		if (parent.isRoot) {
@@ -702,6 +726,61 @@ export class MapEditor {
 		this.startEdit(n, { isNew: true, snapshot });
 	}
 
+	// ── оформление ──
+
+	private toggleFormat() {
+		if (this.editing) this.stopEditing();
+		this.format.show(!this.format.visible);
+		this.updateChrome();
+		// панель отняла высоту у карты — выбранная карточка должна остаться видна
+		window.requestAnimationFrame(() => {
+			if (this.destroyed) return;
+			this.applyTransform();
+			if (this.selected) this.ensureVisible(this.selected);
+		});
+	}
+
+	/** оформить выбранную карточку (или стили карты): одним шагом отмены */
+	private applyFormat(fn: (doc: MapDoc, node: MapNode) => boolean | void) {
+		if (this.editing) this.commitEdit();
+		const node = this.selected;
+		if (!node || (node.isRoot && this.doc.virtual)) return;
+		const snapshot = this.doc.clone();
+		if (fn(this.doc, node) === false) return;
+		this.pushHistory(snapshot);
+		this.rebuildKeeping(node);
+		this.select(node);
+		this.ensureVisible(node);
+		this.changed();
+	}
+
+	/** «＋ Пояснение»: наклейка у выбранной карточки, сразу печатать */
+	private addNote() {
+		this.commitEdit();
+		const parent = this.selected;
+		if (!parent || parent.isNote || (parent.isRoot && this.doc.virtual)) return;
+		const snapshot = this.doc.clone();
+		// пояснения — первыми в списке под мыслью: так они и в тексте рядом с ней
+		const at = parent.children.findIndex((c) => !c.isNote);
+		const n = this.doc.addChild(parent, at < 0 ? parent.children.length : at);
+		n.deco.note = "open";
+		this.rebuildKeeping(parent);
+		this.startEdit(n, { isNew: true, snapshot });
+	}
+
+	/** «i» у карточки — показать её свёрнутые пояснения; «i» у пояснения — свернуть его */
+	private setNotesFolded(nodes: MapNode[], folded: boolean) {
+		if (!nodes.length) return;
+		this.commitEdit();
+		const snapshot = this.doc.clone();
+		for (const n of nodes) n.deco.note = folded ? "folded" : "open";
+		this.pushHistory(snapshot);
+		const anchor = nodes[0].parent ?? this.doc.root;
+		this.rebuildKeeping(anchor);
+		this.select(folded ? anchor : nodes[0]);
+		this.changed();
+	}
+
 	/** двойное касание пустого места: новая карточка ровно там */
 	private addAt(stageX: number, stageY: number) {
 		this.commitEdit();
@@ -727,6 +806,7 @@ export class MapEditor {
 		}
 		const parent = node.parent;
 		const i = node.index;
+		this.input.blur();
 		this.pushHistory(this.doc.clone());
 		// остальные ветки остаются на своих сторонах — ничего не перепрыгивает
 		if (parent.isRoot) this.freezeRootSides();
@@ -735,7 +815,6 @@ export class MapEditor {
 		this.rebuildKeeping(next);
 		this.select(next);
 		this.changed();
-		if (this.el.ownerDocument.activeElement === this.input) this.input.blur();
 	}
 
 	private toggleFold(node: MapNode) {
@@ -769,12 +848,12 @@ export class MapEditor {
 		if (node) {
 			const wasNew = this.editIsNew;
 			const snap = this.editSnapshot;
-			const typed = this.input.value !== node.text;
+			const typed = this.input.value !== editText(node, this.input.multiline);
 			this.editing = null;
 			this.editIsNew = false;
 			this.editSnapshot = null;
-			this.input.style.display = "none";
-			if (this.el.ownerDocument.activeElement === this.input) this.input.blur();
+			this.input.blur();
+			this.input.detach();
 			if (wasNew && snap) return this.restore(snap, false);
 			this.canvas.elementOf(node.id)?.classList.remove("is-editing");
 			this.canvas.refreshNode(node);
@@ -850,7 +929,6 @@ export class MapEditor {
 		fn();
 		if (anchor) this.holdAt(anchor, before);
 		this.applyTransform();
-		if (this.editing) this.placeInput();
 	}
 
 	private rebuildKeeping(anchor: MapNode | null) {
@@ -986,7 +1064,8 @@ export class MapEditor {
 			"touchstart",
 			(e) => {
 				e.stopPropagation();
-				if (e.target !== this.input) e.preventDefault();
+				// в правящейся карточке касание ставит курсор — его не трогаем
+				if (!this.input.contains(e.target)) e.preventDefault();
 			},
 			{ passive: false },
 		);
@@ -1008,12 +1087,17 @@ export class MapEditor {
 			},
 			{ passive: false },
 		);
+		// «щелчок», который браузер шлёт за касанием кнопки панели, может прийти на карту под ним
+		// (панель прячется, пока печатаю) — фокус остаётся в карточке
+		on(v, "mousedown", (e) => {
+			if (this.editing && !this.input.contains(e.target)) e.preventDefault();
+		});
 		on(v, "keydown", (e) => this.onViewportKey(e));
 		on(v, "contextmenu", (e) => e.preventDefault());
 	}
 
 	private onDown(e: PointerEvent) {
-		if (e.target === this.input) return;
+		if (this.input.contains(e.target)) return;
 		if ((e.target as Element).closest?.(".mappa-handle")) return;
 		if (e.pointerType === "mouse" && e.button !== 0) return;
 		e.preventDefault();
@@ -1115,6 +1199,15 @@ export class MapEditor {
 
 	private tap(e: PointerEvent, node: MapNode | null, target: Element | null) {
 		const now = Date.now();
+		// пояснения: «i» у карточки — показать, «i» у пояснения — свернуть
+		if (node && target?.closest?.(".mappa-note-badge")) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			return this.setNotesFolded(node.children.filter((c) => c.isNote && c.deco.note === "folded"), false);
+		}
+		if (node?.isNote && target?.closest?.(".mappa-note-fold")) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			return this.setNotesFolded([node], true);
+		}
 		const fold = target?.closest?.(".mappa-fold");
 		if (fold && node) {
 			this.toggleFold(node);
@@ -1188,7 +1281,6 @@ export class MapEditor {
 		if (g.kind !== "drag") return;
 		const p = this.toStage(clientX, clientY);
 		this.canvas.setDrag(g.node.id, { x: p.x - g.grabX - g.startX, y: p.y - g.grabY - g.startY });
-		if (this.editing) this.placeInput();
 		this.setDrop(this.computeDrop(g.node, p.x, p.y, p.x - g.grabX, p.y - g.grabY));
 		const l = this.local(clientX, clientY);
 		const vw = this.viewport.clientWidth;
@@ -1216,9 +1308,11 @@ export class MapEditor {
 
 	/** куда ляжет карточка: px,py — палец; cx,cy — где окажется центр карточки */
 	private computeDrop(node: MapNode, px: number, py: number, cx: number, cy: number): Drop {
-		const skip = (n: MapNode) => n === node || node.isAncestorOf(n);
+		const skip = (n: MapNode) => n === node || node.isAncestorOf(n) || n.isNote;
 		// на другую карточку — станет её веткой
 		const target = this.canvas.nodeAt(px, py, 2 / this.scale, skip);
+		// пояснение переезжает только к другой карточке
+		if (node.isNote) return target && target !== node.parent ? { kind: "child", target, side: 1 } : { kind: "none" };
 		if (target) {
 			const tc = this.canvas.centerOf(target.id)!;
 			const side: 1 | -1 = target.isRoot ? (px < tc.x ? -1 : 1) : this.canvas.sideOf(target.id) === -1 ? -1 : 1;
@@ -1330,76 +1424,42 @@ export class MapEditor {
 
 	// ── клавиатура ──
 
-	private bindInput() {
-		const inp = this.input;
-		const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void) => {
-			inp.addEventListener(type, fn as EventListener);
-			this.cleanups.push(() => inp.removeEventListener(type, fn as EventListener));
-		};
-		on("input", () => {
-			if (inp.value.includes("\n")) {
-				// клавиатура вставила перенос вместо нажатия Return
-				inp.value = inp.value.replace(/\n/g, "");
-				this.onEnter();
-				return;
+	/** клавиши в правящейся карточке (Return — в onEnter) */
+	private onInputKey(k: KeyboardEvent) {
+		if (k.key === "Tab") {
+			k.preventDefault();
+			const node = this.editing;
+			if (!node) return;
+			this.commitEdit();
+			if (!node.parent) return this.startEdit(node);
+			const snapshot = this.doc.clone();
+			if (node.parent.isRoot || node.parent.parent?.isRoot) this.freezeRootSides();
+			if (k.shiftKey ? this.doc.outdent(node) : this.doc.indent(node)) {
+				if (node.parent?.isRoot) node.side = this.canvas.sideOf(node.id) === -1 ? -1 : 1;
+				this.pushHistory(snapshot);
+				this.rebuildKeeping(node);
+				this.changed();
 			}
-			this.syncEditText();
-		});
-		on("beforeinput", (e) => {
-			const ie = e as InputEvent;
-			if (ie.inputType === "insertLineBreak" || ie.inputType === "insertParagraph") {
-				e.preventDefault();
-				this.onEnter();
-			}
-		});
-		on("keydown", (e) => {
-			const k = e as KeyboardEvent;
-			if (k.isComposing) return;
-			if (k.key === "Enter" && !k.shiftKey) {
-				k.preventDefault();
-				this.onEnter();
-			} else if (k.key === "Tab") {
-				k.preventDefault();
-				const node = this.editing;
-				if (!node) return;
-				this.commitEdit();
-				if (!node.parent) return this.startEdit(node);
-				const snapshot = this.doc.clone();
-				if (node.parent.isRoot || node.parent.parent?.isRoot) this.freezeRootSides();
-				if (k.shiftKey ? this.doc.outdent(node) : this.doc.indent(node)) {
-					if (node.parent?.isRoot) node.side = this.canvas.sideOf(node.id) === -1 ? -1 : 1;
-					this.pushHistory(snapshot);
-					this.rebuildKeeping(node);
-					this.changed();
-				}
-				this.startEdit(node);
-			} else if (k.key === "Escape") {
-				k.preventDefault();
-				k.stopPropagation();
-				this.stopEditing();
-			} else if (k.key === "Backspace" && inp.value === "" && this.editing?.parent && this.editing.children.length === 0) {
-				k.preventDefault();
-				const node = this.editing;
-				const prevVisible = this.previousVisible(node);
-				const wasNew = this.editIsNew;
-				const snap = this.editSnapshot;
-				this.editing = null;
-				this.input.style.display = "none";
-				if (!wasNew) this.pushHistory(snap ?? this.doc.clone());
-				if (node.parent?.isRoot) this.freezeRootSides();
-				this.doc.remove(node);
-				this.rebuildKeeping(prevVisible);
-				if (!wasNew) this.changed();
-				this.startEdit(prevVisible);
-			}
-		});
-		on("blur", () => {
-			// клавиатуру спрятали или коснулись мимо — правка заканчивается
-			window.setTimeout(() => {
-				if (this.destroyed) return;
-				if (this.editing && this.el.ownerDocument.activeElement !== this.input) this.commitEdit();
-			}, 0);
-		});
+			this.startEdit(node);
+		} else if (k.key === "Escape") {
+			k.preventDefault();
+			k.stopPropagation();
+			this.stopEditing();
+		} else if (k.key === "Backspace" && this.input.value === "" && this.editing?.parent && this.editing.children.length === 0) {
+			k.preventDefault();
+			const node = this.editing;
+			const prevVisible = this.previousVisible(node);
+			const wasNew = this.editIsNew;
+			const snap = this.editSnapshot;
+			this.editing = null;
+			this.input.detach();
+			if (!wasNew) this.pushHistory(snap ?? this.doc.clone());
+			if (node.parent?.isRoot) this.freezeRootSides();
+			this.doc.remove(node);
+			this.rebuildKeeping(prevVisible);
+			if (!wasNew) this.changed();
+			this.startEdit(prevVisible);
+		}
 	}
 
 	private previousVisible(node: MapNode): MapNode {
@@ -1430,8 +1490,9 @@ export class MapEditor {
 	}
 
 	private onViewportKey(e: KeyboardEvent) {
-		// клавиши из поля правки сюда только всплывают — их уже обработали
-		if (this.editing || e.target === this.input) return;
+		// клавиши из правящейся карточки сюда только всплывают — их уже обработали
+		// (а Return на пустой новой мысли уже закончил правку — новой карточки не нужно)
+		if (this.editing || e.defaultPrevented || this.input.contains(e.target) || (e.target as Element | null)?.closest?.(".mappa-node")) return;
 		const sel = this.selected;
 		const mod = e.metaKey || e.ctrlKey;
 		if (mod && e.key.toLowerCase() === "z") {

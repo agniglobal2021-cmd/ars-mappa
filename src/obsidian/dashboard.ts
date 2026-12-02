@@ -54,6 +54,7 @@ export class MapsView extends TextFileView {
 			this.mappa.board = new MapsBoard(host, {
 				onOpen: (item, selectPath) => this.openItem(item, selectPath),
 				onNew: () => this.mappa.plugin.newMap({ openNote: false }),
+				onImport: () => this.mappa.plugin.pickImportFile(),
 				onMenu: (item, at) => this.showMenu(item, at),
 				doorOf: (item, target) => this.mappa.plugin.doorInfo(target, this.pathOf(item)),
 				linkExists: (item, target) => this.mappa.plugin.linkExists(target, this.pathOf(item)),

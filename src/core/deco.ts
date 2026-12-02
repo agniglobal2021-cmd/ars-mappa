@@ -1,0 +1,474 @@
+// Оформление карты в самой заметке — короткие скрытые пометки в конце строки мысли, в том же
+// комментарии `%%@…%%`, что и место карточки: `- Почему меч? %%@> стиль:Вопрос%%`.
+// Без плагина остаётся обычный список, в режиме чтения пометок не видно.
+//
+// Слова пометок:
+//   >  <  120,-40          — сторона ветки и место карточки (как в 0.2)
+//   стиль:Вопрос           — готовый стиль (стиль:«Мой стиль» — если в имени пробелы)
+//   цвет:охра              — цвет карточки из палитры; заливка:сплошная — залить целиком
+//   форма:овал|рамка|текст — форма карточки
+//   размер:мелко|крупно|заголовок, жирно, курсив
+//   значок:книга           — значок перед текстом
+//   линия:пунктир,толстая,киноварь — линия к этой ветке и всему, что на ней
+//   пояснение, пояснение:свёрнуто — мысль-наклейка без линии
+//   область:охра«Подпись»  — цветной фон под веткой с подписью
+// Незнакомые слова (от будущих версий) сохраняются как есть.
+//
+// Стили описываются один раз — блоком в начале карты, сразу под `%% карта %%`:
+//   %%стили
+//   Вопрос: цвет:киноварь форма:овал значок:вопрос линия:пунктир
+//   %%
+// Четыре стиля встроены («Раздел», «Вопрос», «Источник», «Идея»); блок нужен для своих и для правки встроенных.
+
+export type Tone = "red" | "orange" | "ochre" | "green" | "blue" | "purple" | "brown" | "gray";
+export type Shape = "frame" | "oval" | "text";
+export type Size = "small" | "big" | "title";
+export type LinePattern = "solid" | "dash" | "dot";
+export type LineWidth = "thin" | "thick";
+
+/** палитра под тему Ars Memoria: пигменты старых рукописей — цвет должен значить смысл */
+export const TONES: { id: Tone; name: string; aliases: string[] }[] = [
+	{ id: "red", name: "киноварь", aliases: ["красный"] },
+	{ id: "orange", name: "сурик", aliases: ["оранжевый"] },
+	{ id: "ochre", name: "охра", aliases: ["жёлтый", "желтый", "золото"] },
+	{ id: "green", name: "ярь", aliases: ["ярь-медянка", "зелёный", "зеленый"] },
+	{ id: "blue", name: "лазурь", aliases: ["лазурит", "синий"] },
+	{ id: "purple", name: "пурпур", aliases: ["фиолетовый"] },
+	{ id: "brown", name: "сепия", aliases: ["коричневый"] },
+	{ id: "gray", name: "сажа", aliases: ["серый", "чёрный", "черный"] },
+];
+
+export const SHAPES: { id: Shape; name: string }[] = [
+	{ id: "frame", name: "рамка" },
+	{ id: "oval", name: "овал" },
+	{ id: "text", name: "текст" },
+];
+
+export const SIZES: { id: Size; name: string }[] = [
+	{ id: "small", name: "мелко" },
+	{ id: "big", name: "крупно" },
+	{ id: "title", name: "заголовок" },
+];
+
+export const PATTERNS: { id: LinePattern; name: string }[] = [
+	{ id: "solid", name: "сплошная" },
+	{ id: "dash", name: "пунктир" },
+	{ id: "dot", name: "точки" },
+];
+
+export const WIDTHS: { id: LineWidth; name: string }[] = [
+	{ id: "thin", name: "тонкая" },
+	{ id: "thick", name: "толстая" },
+];
+
+/** значки: имя в заметке → подпись в панели */
+export const ICON_NAMES = [
+	"вопрос",
+	"важно",
+	"идея",
+	"книга",
+	"цитата",
+	"звезда",
+	"флаг",
+	"ключ",
+	"глаз",
+	"сердце",
+	"огонь",
+	"да",
+	"нет",
+	"время",
+	"человек",
+	"солнце",
+	"луна",
+] as const;
+
+/** как выглядит карточка: это задают и стиль, и сама мысль */
+export interface Look {
+	color?: Tone;
+	solid?: boolean;
+	shape?: Shape;
+	size?: Size;
+	bold?: boolean;
+	italic?: boolean;
+	icon?: string;
+	linePattern?: LinePattern;
+	lineWidth?: LineWidth;
+	lineColor?: Tone;
+}
+
+/** всё оформление мысли */
+export interface Deco extends Look {
+	style?: string;
+	/** мысль-наклейка: открыта или свёрнута в «i» */
+	note?: "open" | "folded";
+	/** цветная область под веткой */
+	area?: { color?: Tone; label?: string };
+	/** незнакомые слова — как были */
+	unknown?: string[];
+}
+
+export interface StyleDef {
+	name: string;
+	look: Look;
+	unknown?: string[];
+}
+
+export const LOOK_KEYS: (keyof Look)[] = ["color", "solid", "shape", "size", "bold", "italic", "icon", "linePattern", "lineWidth", "lineColor"];
+
+/** встроенные стили: их можно переопределить в карте */
+export const BUILTIN_STYLES: StyleDef[] = [
+	{ name: "Раздел", look: { color: "brown", solid: true, size: "big", bold: true, lineWidth: "thick" } },
+	{ name: "Вопрос", look: { color: "red", shape: "oval", icon: "вопрос", linePattern: "dash" } },
+	{ name: "Источник", look: { color: "blue", icon: "книга", linePattern: "dot" } },
+	{ name: "Идея", look: { color: "ochre", icon: "идея" } },
+];
+
+function norm(s: string): string {
+	return s.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ");
+}
+
+export function sameName(a: string, b: string): boolean {
+	return norm(a) === norm(b);
+}
+
+export function toneOf(word: string): Tone | undefined {
+	const w = norm(word);
+	for (const t of TONES) if (norm(t.name) === w || t.id === w || t.aliases.some((a) => norm(a) === w)) return t.id;
+	return undefined;
+}
+
+export function toneName(t: Tone): string {
+	return TONES.find((x) => x.id === t)?.name ?? t;
+}
+
+function byName<T extends { id: string; name: string }>(list: T[], word: string): T["id"] | undefined {
+	const w = norm(word);
+	return list.find((x) => norm(x.name) === w || x.id === w)?.id;
+}
+
+function nameOf<T extends { id: string; name: string }>(list: T[], id: string): string {
+	return list.find((x) => x.id === id)?.name ?? id;
+}
+
+export function iconOf(word: string): string | undefined {
+	const w = norm(word);
+	return (ICON_NAMES as readonly string[]).find((n) => norm(n) === w);
+}
+
+/** слова пометки: через пробел, «…» — одним словом вместе с пробелами */
+export function tokenize(src: string): string[] {
+	const out: string[] = [];
+	let cur = "";
+	let quote = false;
+	for (const ch of src) {
+		if (quote) {
+			cur += ch;
+			if (ch === "»") quote = false;
+			continue;
+		}
+		if (ch === "«") {
+			quote = true;
+			cur += ch;
+			continue;
+		}
+		if (/\s/.test(ch)) {
+			if (cur) out.push(cur);
+			cur = "";
+			continue;
+		}
+		cur += ch;
+	}
+	if (cur) out.push(cur);
+	return out;
+}
+
+function unquote(v: string): string {
+	return v.replace(/^«([\s\S]*)»$/, "$1");
+}
+
+/** имя или подпись: в кавычках, если там пробел или знаки, ломающие пометку */
+function quoteIfNeeded(v: string): string {
+	return /[\s«»:%,]/.test(v) || v === "" ? `«${v.replace(/[«»]/g, "")}»` : v;
+}
+
+/** одно слово пометки → поля оформления; false — слово незнакомое */
+function readToken(tok: string, d: Deco): boolean {
+	const lower = norm(tok);
+	if (lower === "жирно") return (d.bold = true);
+	if (lower === "курсив") return (d.italic = true);
+	if (lower === "пояснение") return !!(d.note = "open");
+	if (lower === "область") return !!(d.area = d.area ?? {});
+	const m = /^([^:«]+):([\s\S]*)$/.exec(tok);
+	if (!m) return false;
+	const key = norm(m[1]);
+	const value = m[2];
+	const v = norm(unquote(value));
+	switch (key) {
+		case "стиль": {
+			const name = unquote(value).trim();
+			if (!name) return false;
+			d.style = name;
+			return true;
+		}
+		case "цвет": {
+			const t = toneOf(v);
+			if (!t) return false;
+			d.color = t;
+			return true;
+		}
+		case "заливка":
+			if (v === "сплошная" || v === "сплошь") d.solid = true;
+			else if (v === "светлая" || v === "обычная") d.solid = false;
+			else return false;
+			return true;
+		case "форма": {
+			const s = byName(SHAPES, v);
+			if (!s) return false;
+			d.shape = s;
+			return true;
+		}
+		case "размер": {
+			const s = byName(SIZES, v);
+			if (!s) return false;
+			d.size = s;
+			return true;
+		}
+		case "значок": {
+			const i = iconOf(v);
+			if (!i) return false;
+			d.icon = i;
+			return true;
+		}
+		case "линия": {
+			let ok = false;
+			for (const part of value.split(",")) {
+				const p = norm(part);
+				if (!p) continue;
+				const pat = byName(PATTERNS, p);
+				const w = byName(WIDTHS, p);
+				const t = toneOf(p);
+				if (pat) d.linePattern = pat;
+				else if (w) d.lineWidth = w;
+				else if (t) d.lineColor = t;
+				else continue;
+				ok = true;
+			}
+			return ok;
+		}
+		case "пояснение":
+			d.note = v === "свёрнуто" || v === "свернуто" ? "folded" : "open";
+			return true;
+		case "область": {
+			const am = /^([^«]*)(?:«([\s\S]*)»)?$/.exec(value);
+			if (!am) return false;
+			const area: { color?: Tone; label?: string } = {};
+			if (am[1].trim()) {
+				const t = toneOf(am[1]);
+				if (!t) return false;
+				area.color = t;
+			}
+			if (am[2] !== undefined && am[2].trim()) area.label = am[2].trim();
+			d.area = area;
+			return true;
+		}
+	}
+	return false;
+}
+
+export interface ParsedMarks {
+	side: 1 | -1 | null;
+	pos: { x: number; y: number } | null;
+	deco: Deco;
+}
+
+/** содержимое комментария `%%@…%%` → место и оформление */
+export function parseMarks(src: string): ParsedMarks {
+	const out: ParsedMarks = { side: null, pos: null, deco: {} };
+	const unknown: string[] = [];
+	for (const tok of tokenize(src)) {
+		if (tok === ">" || tok === "<") {
+			out.side = tok === "<" ? -1 : 1;
+			continue;
+		}
+		const p = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(tok);
+		if (p) {
+			out.pos = { x: Math.round(parseFloat(p[1])), y: Math.round(parseFloat(p[2])) };
+			continue;
+		}
+		if (!readToken(tok, out.deco)) unknown.push(tok);
+	}
+	if (unknown.length) out.deco.unknown = unknown;
+	return out;
+}
+
+/** внешний вид → слова пометки (без места и стиля) */
+export function lookTokens(l: Look): string[] {
+	const out: string[] = [];
+	if (l.color) out.push(`цвет:${toneName(l.color)}`);
+	if (l.solid === true) out.push("заливка:сплошная");
+	else if (l.solid === false) out.push("заливка:светлая");
+	if (l.shape) out.push(`форма:${nameOf(SHAPES, l.shape)}`);
+	if (l.size) out.push(`размер:${nameOf(SIZES, l.size)}`);
+	if (l.bold) out.push("жирно");
+	if (l.italic) out.push("курсив");
+	if (l.icon) out.push(`значок:${l.icon}`);
+	const line: string[] = [];
+	if (l.linePattern) line.push(nameOf(PATTERNS, l.linePattern));
+	if (l.lineWidth) line.push(nameOf(WIDTHS, l.lineWidth));
+	if (l.lineColor) line.push(toneName(l.lineColor));
+	if (line.length) out.push(`линия:${line.join(",")}`);
+	return out;
+}
+
+/** оформление мысли → слова пометки (без места) */
+export function decoTokens(d: Deco): string[] {
+	const out: string[] = [];
+	if (d.style) out.push(`стиль:${quoteIfNeeded(d.style)}`);
+	out.push(...lookTokens(d));
+	if (d.note) out.push(d.note === "folded" ? "пояснение:свёрнуто" : "пояснение");
+	if (d.area) {
+		const c = d.area.color ? toneName(d.area.color) : "";
+		const l = d.area.label ? `«${d.area.label.replace(/[«»%]/g, "")}»` : "";
+		out.push(c || l ? `область:${c}${l}` : "область");
+	}
+	if (d.unknown) out.push(...d.unknown);
+	return out;
+}
+
+export function isEmptyDeco(d: Deco): boolean {
+	return decoTokens(d).length === 0;
+}
+
+export function cloneDeco(d: Deco): Deco {
+	const c: Deco = { ...d };
+	if (d.area) c.area = { ...d.area };
+	if (d.unknown) c.unknown = [...d.unknown];
+	return c;
+}
+
+export function lookOf(d: Deco): Look {
+	const l: Look = {};
+	for (const k of LOOK_KEYS) if (d[k] !== undefined) (l as Record<string, unknown>)[k] = d[k];
+	return l;
+}
+
+// ── блок стилей в начале карты ──
+
+export const STYLES_OPEN_RE = /^[ \t]{0,3}%%[ \t]*стили[ \t]*$/iu;
+export const STYLES_CLOSE_RE = /^[ \t]*%%[ \t]*$/;
+
+/** строки между `%%стили` и `%%` → стили */
+export function parseStyleLines(lines: string[]): StyleDef[] {
+	const out: StyleDef[] = [];
+	for (const raw of lines) {
+		const m = /^\s*([^:]+?)\s*:\s*(.*)$/.exec(raw);
+		if (!m) continue;
+		const name = unquote(m[1].trim()).trim();
+		if (!name) continue;
+		const { deco } = parseMarks(m[2]);
+		const look = lookOf(deco);
+		const def: StyleDef = { name, look };
+		const unknown = [...(deco.unknown ?? [])];
+		if (deco.style) unknown.push(`стиль:${quoteIfNeeded(deco.style)}`);
+		if (unknown.length) def.unknown = unknown;
+		const i = out.findIndex((s) => sameName(s.name, name));
+		if (i >= 0) out[i] = def;
+		else out.push(def);
+	}
+	return out;
+}
+
+export function styleLines(styles: StyleDef[]): string[] {
+	if (!styles.length) return [];
+	return ["%%стили", ...styles.map((s) => `${s.name.replace(/:/g, " ")}: ${[...lookTokens(s.look), ...(s.unknown ?? [])].join(" ")}`.trimEnd()), "%%"];
+}
+
+/** все стили карты: встроенные, поверх — описанные в карте */
+export function effectiveStyles(own: StyleDef[]): StyleDef[] {
+	const out = BUILTIN_STYLES.map((s) => ({ ...s, look: { ...s.look } }));
+	for (const s of own) {
+		const i = out.findIndex((b) => sameName(b.name, s.name));
+		if (i >= 0) out[i] = s;
+		else out.push(s);
+	}
+	return out;
+}
+
+export function findStyle(styles: StyleDef[], name: string): StyleDef | undefined {
+	return styles.find((s) => sameName(s.name, name));
+}
+
+export function isBuiltinStyle(name: string): boolean {
+	return BUILTIN_STYLES.some((s) => sameName(s.name, name));
+}
+
+/** стиль, поверх — своё у мысли */
+export function resolveLook(d: Deco, styles: StyleDef[]): Look {
+	const base = d.style ? findStyle(styles, d.style)?.look ?? {} : {};
+	return { ...base, ...lookOf(d) };
+}
+
+/** одинаково ли выглядят */
+export function sameLook(a: Look, b: Look): boolean {
+	return lookTokens(a).join(" ") === lookTokens(b).join(" ");
+}
+
+// ── **жирный**, _курсив_, ~~зачёркнутый~~, ==выделение== на весь текст мысли ──
+
+export type Wrap = "strong" | "em" | "del" | "mark";
+
+const WRAPS: { kind: Wrap; open: string[]; write: string }[] = [
+	{ kind: "strong", open: ["**", "__"], write: "**" },
+	{ kind: "del", open: ["~~"], write: "~~" },
+	{ kind: "mark", open: ["=="], write: "==" },
+	{ kind: "em", open: ["_", "*"], write: "_" },
+];
+
+/** снять обёртки, охватывающие весь текст: «**_мысль_**» → [strong, em] и «мысль» */
+export function peelWraps(text: string): { wraps: { kind: Wrap; m: string }[]; core: string } {
+	let core = text.trim();
+	const wraps: { kind: Wrap; m: string }[] = [];
+	const order: { kind: Wrap; m: string }[] = WRAPS.flatMap((w) => w.open.map((m) => ({ kind: w.kind, m })));
+	for (;;) {
+		const hit = order.find(({ m }) => {
+			if (core.length <= m.length * 2 || !core.startsWith(m) || !core.endsWith(m)) return false;
+			const inner = core.slice(m.length, -m.length);
+			// «*а* и *б*» — не обёртка целиком; пробелы у краёв Markdown не примет
+			return !inner.includes(m) && !/^\s|\s$/.test(inner);
+		});
+		if (!hit) break;
+		wraps.push(hit);
+		core = core.slice(hit.m.length, -hit.m.length);
+	}
+	return { wraps, core };
+}
+
+/** какие обёртки охватывают весь текст */
+export function wrapsOf(text: string): Set<Wrap> {
+	return new Set(peelWraps(text).wraps.map((w) => w.kind));
+}
+
+/** включить или выключить жирный (курсив, …) у всего текста мысли */
+export function toggleWrap(text: string, kind: Wrap): string {
+	const { wraps, core } = peelWraps(text);
+	const i = wraps.findIndex((w) => w.kind === kind);
+	if (i >= 0) wraps.splice(i, 1);
+	else {
+		const w = WRAPS.find((x) => x.kind === kind)!;
+		// внутри уже есть такое оформление кусками — снять его, чтобы не вышло «**а **б****»
+		let inner = core;
+		if (kind === "strong") inner = inner.replace(/\*\*(.+?)\*\*/g, "$1").replace(/__(.+?)__/g, "$1");
+		else if (kind === "del") inner = inner.replace(/~~(.+?)~~/g, "$1");
+		else if (kind === "mark") inner = inner.replace(/==(.+?)==/g, "$1");
+		if (!inner.trim()) return text;
+		const m = kind === "em" && wraps.some((x) => x.m === "_") ? "*" : w.write;
+		return rebuild([...wraps, { kind, m }], inner);
+	}
+	return rebuild(wraps, core);
+}
+
+function rebuild(wraps: { kind: Wrap; m: string }[], core: string): string {
+	let s = core;
+	for (let k = wraps.length - 1; k >= 0; k--) s = wraps[k].m + s + wraps[k].m;
+	return s;
+}
