@@ -11,17 +11,19 @@ import { MapTarget, recentWrites } from "./target";
 export const MAP_VIEW = "mappa-map";
 
 export class MapView extends TextFileView {
-	private session: MapSession<MapTarget> | null = null;
-	private untrack: (() => void) | null = null;
-	private updateKeyboard: (() => void) | null = null;
-	private pendingPath: number[] | null = null;
 
-	constructor(
-		leaf: WorkspaceLeaf,
-		private readonly plugin: MappaPlugin,
-	) {
+	/** всё своё — в одном поле: имена не должны совпасть со служебными свойствами вкладки Obsidian */
+	private readonly mappa: {
+		plugin: MappaPlugin;
+		session: MapSession<MapTarget> | null;
+		untrack: (() => void) | null;
+		updateKeyboard: (() => void) | null;
+		pendingPath: number[] | null;
+	};
+
+	constructor(leaf: WorkspaceLeaf, plugin: MappaPlugin) {
 		super(leaf);
-		this.navigation = true;
+		this.mappa = { plugin, session: null, untrack: null, updateKeyboard: null, pendingPath: null };
 	}
 
 	getViewType(): string {
@@ -43,22 +45,22 @@ export class MapView extends TextFileView {
 
 	async onClose() {
 		this.closeSession();
-		this.untrack?.();
-		this.untrack = null;
+		this.mappa.untrack?.();
+		this.mappa.untrack = null;
 		await super.onClose();
 	}
 
 	onResize(): void {
-		this.updateKeyboard?.();
+		this.mappa.updateKeyboard?.();
 	}
 
 	setViewData(data: string, clear: boolean): void {
 		const file = this.file;
 		const ours = !!file && recentWrites.get(file.path) === data;
 		this.data = data;
-		if (this.session && !clear) {
+		if (this.mappa.session && !clear) {
 			// своя запись — ничего не делать; чужая (синхронизация с iPhone) — перечитать
-			if (!ours) void this.session.reload();
+			if (!ours) void this.mappa.session.reload();
 			return;
 		}
 		this.build();
@@ -78,7 +80,7 @@ export class MapView extends TextFileView {
 					.setTitle("Открыть как заметку")
 					.setIcon("file-text")
 					.setSection("pane")
-					.onClick(() => void this.plugin.openMapNoteAsText(this.leaf, file)),
+					.onClick(() => void this.mappa.plugin.openMapNoteAsText(this.leaf, file)),
 			);
 		}
 		super.onPaneMenu(menu, source);
@@ -87,8 +89,8 @@ export class MapView extends TextFileView {
 	/** открыть на этой мысли (нашлась поиском на дашборде) */
 	showAt(path: number[] | null) {
 		if (!path) return;
-		if (this.session) void this.session.showAt(path);
-		else this.pendingPath = path;
+		if (this.mappa.session) void this.mappa.session.showAt(path);
+		else this.mappa.pendingPath = path;
 	}
 
 	private build() {
@@ -97,36 +99,36 @@ export class MapView extends TextFileView {
 		if (!file) return;
 		this.contentEl.empty();
 		try {
-			const doc = this.plugin.parseMap(file, 0, this.data);
+			const doc = this.mappa.plugin.parseMap(file, 0, this.data);
 			if (!doc) {
 				// карты в заметке нет — показать заметкой
-				window.setTimeout(() => void this.plugin.openMapNoteAsText(this.leaf, file), 0);
+				window.setTimeout(() => void this.mappa.plugin.openMapNoteAsText(this.leaf, file), 0);
 				return;
 			}
-			const session = new MapSession<MapTarget>(this.contentEl, new VaultStore(this.plugin, Promise.resolve(file)), {
+			const session = new MapSession<MapTarget>(this.contentEl, new VaultStore(this.mappa.plugin, Promise.resolve(file)), {
 				onDone: () => {},
 				onShowText: (ref) => {
-					if (ref.file) void this.plugin.openMapNoteAsText(this.leaf, ref.file, ref.index);
+					if (ref.file) void this.mappa.plugin.openMapNoteAsText(this.leaf, ref.file, ref.index);
 				},
-				onOpenLink: (href, internal, ref) => this.plugin.openLink(href, internal, ref.file?.path ?? ""),
-				onEditor: () => this.updateKeyboard?.(),
+				onOpenLink: (href, internal, ref) => this.mappa.plugin.openLink(href, internal, ref.file?.path ?? ""),
+				onEditor: () => this.mappa.updateKeyboard?.(),
 				onError: (m) => new Notice(`Mappa: ${m}`),
 			});
-			this.session = session;
-			this.plugin.sessions.add(session);
-			session.start(new MapTarget(this.app, file, 0), doc, { inTab: true, selectPath: this.pendingPath });
-			this.pendingPath = null;
-			this.updateKeyboard?.();
+			this.mappa.session = session;
+			this.mappa.plugin.sessions.add(session);
+			session.start(new MapTarget(this.app, file, 0), doc, { inTab: true, selectPath: this.mappa.pendingPath });
+			this.mappa.pendingPath = null;
+			this.mappa.updateKeyboard?.();
 		} catch (err) {
-			this.plugin.reportError("карта не открылась", err, this.contentEl);
+			this.mappa.plugin.reportError("карта не открылась", err, this.contentEl);
 		}
 	}
 
 	private closeSession() {
-		const s = this.session;
+		const s = this.mappa.session;
 		if (!s) return;
-		this.session = null;
-		this.plugin.sessions.delete(s);
+		this.mappa.session = null;
+		this.mappa.plugin.sessions.delete(s);
 		void s.close();
 	}
 
@@ -135,7 +137,7 @@ export class MapView extends TextFileView {
 		const vv = window.visualViewport;
 		if (!vv) return;
 		const update = () => {
-			const ed = this.session?.editor;
+			const ed = this.mappa.session?.editor;
 			if (!ed) return;
 			const r = this.contentEl.getBoundingClientRect();
 			const covered = Math.max(0, Math.round(r.bottom - (vv.offsetTop + vv.height)));
@@ -143,13 +145,13 @@ export class MapView extends TextFileView {
 			ed.el.toggleClass("is-keyboard", covered > 80 || window.innerHeight - vv.height > 120);
 			ed.onResize();
 		};
-		this.updateKeyboard = update;
+		this.mappa.updateKeyboard = update;
 		vv.addEventListener("resize", update);
 		vv.addEventListener("scroll", update);
-		this.untrack = () => {
+		this.mappa.untrack = () => {
 			vv.removeEventListener("resize", update);
 			vv.removeEventListener("scroll", update);
-			this.updateKeyboard = null;
+			this.mappa.updateKeyboard = null;
 		};
 	}
 }

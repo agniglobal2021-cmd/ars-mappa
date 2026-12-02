@@ -6,17 +6,16 @@ import { MapBlock, findMapBlocks, headingAbove, parseList, splitLines } from "..
 import type MappaPlugin from "../main";
 
 class FigureChild extends MarkdownRenderChild {
-	constructor(
-		el: HTMLElement,
-		private readonly fig: MapFigure,
-		private readonly plugin: MappaPlugin,
-	) {
+	/** своё — в одном поле: имена не должны совпасть со служебными у Obsidian */
+	private readonly mappa: { fig: MapFigure; plugin: MappaPlugin };
+	constructor(el: HTMLElement, fig: MapFigure, plugin: MappaPlugin) {
 		super(el);
+		this.mappa = { fig, plugin };
 		plugin.figures.add(fig);
 	}
 	onunload() {
-		this.plugin.figures.delete(this.fig);
-		this.fig.destroy();
+		this.mappa.plugin.figures.delete(this.mappa.fig);
+		this.mappa.fig.destroy();
 	}
 }
 

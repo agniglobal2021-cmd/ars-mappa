@@ -1,6 +1,11 @@
 // Стенд «как в Obsidian»: настоящий плагин (src/main.ts) на классах из ./obsidian.ts.
 import MappaPlugin from "../../../src/main";
-import { App } from "./obsidian";
+import { parseList } from "../../../src/core/parse";
+import { MapsView } from "../../../src/obsidian/dashboard";
+import { MapView } from "../../../src/obsidian/mapView";
+import { MapModal } from "../../../src/obsidian/modal";
+import { MapTarget } from "../../../src/obsidian/target";
+import { App, Modal, TextFileView, WorkspaceLeaf } from "./obsidian";
 
 declare global {
 	interface Window {
@@ -11,8 +16,33 @@ declare global {
 		command(id: string): void;
 		fileText(path: string): string | null;
 		filePaths(): string[];
+		ownFields(): Record<string, string[]>;
 	}
 }
+
+/** свои поля наших подклассов Obsidian сверх тех, что заводит сам Obsidian: должно быть только «mappa».
+ *  Любое другое имя может совпасть со служебным свойством в новой версии Obsidian и уронить окно или вкладку */
+window.ownFields = () => {
+	const app = window.app;
+	const plugin = window.plugin;
+	const leaf = new WorkspaceLeaf(app);
+	class BareText extends TextFileView {
+		getViewType() {
+			return "bare";
+		}
+		setViewData() {}
+		getViewData() {
+			return "";
+		}
+		clear() {}
+	}
+	const extra = (obj: object, base: object) => Object.keys(obj).filter((k) => !(k in base));
+	return {
+		MapModal: extra(new MapModal(plugin, parseList(["- x"]), new MapTarget(app as never, null, 0)), new Modal(app)),
+		MapView: extra(new MapView(leaf as never, plugin), new BareText(leaf)),
+		MapsView: extra(new MapsView(leaf as never, plugin), new BareText(leaf)),
+	};
+};
 
 window.boot = async (files) => {
 	const app = new App();

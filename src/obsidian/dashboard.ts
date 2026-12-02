@@ -15,17 +15,19 @@ export function baseBlock(folder: string): string {
 }
 
 export class MapsView extends TextFileView {
-	private board: MapsBoard | null = null;
-	private queued = false;
-	/** что пошло не так — показать на странице, а не оставить пустую вкладку */
-	lastError: string | null = null;
 
-	constructor(
-		leaf: WorkspaceLeaf,
-		private readonly plugin: MappaPlugin,
-	) {
+	/** всё своё — в одном поле: имена не должны совпасть со служебными свойствами вкладки Obsidian */
+	private readonly mappa: {
+		plugin: MappaPlugin;
+		board: MapsBoard | null;
+		queued: boolean;
+		/** что пошло не так — показать на странице, а не оставить пустую вкладку */
+		lastError: string | null;
+	};
+
+	constructor(leaf: WorkspaceLeaf, plugin: MappaPlugin) {
 		super(leaf);
-		this.navigation = true;
+		this.mappa = { plugin, board: null, queued: false, lastError: null };
 	}
 
 	getViewType(): string {
@@ -43,45 +45,45 @@ export class MapsView extends TextFileView {
 	/** доска на странице: построить, если её нет или её убрали со страницы */
 	ensureBoard(): MapsBoard | null {
 		const host = this.contentEl;
-		if (this.board && host.contains(this.board.el)) return this.board;
+		if (this.mappa.board && host.contains(this.mappa.board.el)) return this.mappa.board;
 		try {
-			this.board?.destroy();
-			this.board = null;
+			this.mappa.board?.destroy();
+			this.mappa.board = null;
 			host.addClass("mappa-maps-view");
 			host.querySelector(".mappa-maps-error")?.remove();
-			this.board = new MapsBoard(host, {
+			this.mappa.board = new MapsBoard(host, {
 				onOpen: (item, selectPath) => this.openItem(item, selectPath),
-				onNew: () => this.plugin.newMap({ openNote: false }),
+				onNew: () => this.mappa.plugin.newMap({ openNote: false }),
 				onMenu: (item, at) => this.showMenu(item, at),
-				doorOf: (item, target) => this.plugin.doorInfo(target, this.pathOf(item)),
-				linkExists: (item, target) => this.plugin.linkExists(target, this.pathOf(item)),
-				useTab: this.plugin.useTabs(),
+				doorOf: (item, target) => this.mappa.plugin.doorInfo(target, this.pathOf(item)),
+				linkExists: (item, target) => this.mappa.plugin.linkExists(target, this.pathOf(item)),
+				useTab: this.mappa.plugin.useTabs(),
 			});
 		} catch (err) {
 			this.fail(err);
 		}
-		return this.board;
+		return this.mappa.board;
 	}
 
 	private fail(err: unknown) {
 		console.error("Mappa: дашборд", err);
-		this.lastError = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+		this.mappa.lastError = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
 		const host = this.contentEl;
 		host.querySelector(".mappa-maps-error")?.remove();
 		const box = host.createDiv({ cls: "mappa-maps-error" });
 		box.createEl("p", { text: "Mappa: дашборд не открылся." });
-		box.createEl("p", { text: this.lastError });
+		box.createEl("p", { text: this.mappa.lastError });
 		box.createEl("p", { text: "Пришли снимок этого экрана." });
 	}
 
 	async onOpen() {
 		this.refresh();
-		void this.plugin.index.ready.then(() => this.refresh());
+		void this.mappa.plugin.index.ready.then(() => this.refresh());
 	}
 
 	async onClose() {
-		this.board?.destroy();
-		this.board = null;
+		this.mappa.board?.destroy();
+		this.mappa.board = null;
 		await super.onClose();
 	}
 
@@ -93,7 +95,7 @@ export class MapsView extends TextFileView {
 		this.data = data;
 		if (!data.trim()) {
 			// без плагина заметка покажет карты базой Obsidian
-			this.data = baseBlock(this.plugin.folderPath());
+			this.data = baseBlock(this.mappa.plugin.folderPath());
 			this.requestSave();
 		}
 		this.refresh();
@@ -111,7 +113,7 @@ export class MapsView extends TextFileView {
 				.setTitle("Открыть как заметку")
 				.setIcon("file-text")
 				.setSection("pane")
-				.onClick(() => this.plugin.openDashboardAsNote(this.leaf)),
+				.onClick(() => this.mappa.plugin.openDashboardAsNote(this.leaf)),
 		);
 		super.onPaneMenu(menu, source);
 	}
@@ -121,15 +123,15 @@ export class MapsView extends TextFileView {
 		const board = this.ensureBoard();
 		if (!board) return;
 		if (doors) board.refreshThumbs();
-		if (this.queued) return;
-		this.queued = true;
+		if (this.mappa.queued) return;
+		this.mappa.queued = true;
 		const run = () => {
-			if (!this.queued) return;
-			this.queued = false;
+			if (!this.mappa.queued) return;
+			this.mappa.queued = false;
 			const b = this.ensureBoard();
 			if (!b) return;
 			try {
-				b.setItems(this.plugin.boardItems(), this.plugin.index.isReady);
+				b.setItems(this.mappa.plugin.boardItems(), this.mappa.plugin.index.isReady);
 			} catch (err) {
 				this.fail(err);
 			}
@@ -142,12 +144,12 @@ export class MapsView extends TextFileView {
 	/** что видно на странице — для команды «Проверить дашборд» */
 	diagnose(): string {
 		const r = this.contentEl.getBoundingClientRect();
-		const b = this.board?.el.getBoundingClientRect();
+		const b = this.mappa.board?.el.getBoundingClientRect();
 		return [
 			`файл: ${this.file?.path ?? "нет"}`,
 			`страница: ${Math.round(r.width)}×${Math.round(r.height)}`,
-			`доска: ${this.board ? (this.contentEl.contains(this.board.el) ? `${Math.round(b!.width)}×${Math.round(b!.height)}` : "не на странице") : "нет"}`,
-			`ошибка: ${this.lastError ?? "нет"}`,
+			`доска: ${this.mappa.board ? (this.contentEl.contains(this.mappa.board.el) ? `${Math.round(b!.width)}×${Math.round(b!.height)}` : "не на странице") : "нет"}`,
+			`ошибка: ${this.mappa.lastError ?? "нет"}`,
 		].join("\n");
 	}
 
@@ -170,8 +172,8 @@ export class MapsView extends TextFileView {
 		const file = this.fileOf(item);
 		if (!file) return;
 		// отдельная карта — во вкладке, сразу картой; карта внутри заметки — правкой поверх
-		if (item.standalone) void this.plugin.openMapTab(file, selectPath);
-		else void this.plugin.openMap(file, this.indexOf(item), { selectPath });
+		if (item.standalone) void this.mappa.plugin.openMapTab(file, selectPath);
+		else void this.mappa.plugin.openMap(file, this.indexOf(item), { selectPath });
 	}
 
 	private showMenu(item: BoardItem, at: { x: number; y: number }) {
@@ -194,7 +196,7 @@ export class MapsView extends TextFileView {
 			i
 				.setTitle("Показать списком")
 				.setIcon("list")
-				.onClick(() => void this.plugin.revealSource(file, this.indexOf(item))),
+				.onClick(() => void this.mappa.plugin.revealSource(file, this.indexOf(item))),
 		);
 		m.showAtPosition(at);
 	}

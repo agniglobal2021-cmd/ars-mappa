@@ -72,21 +72,36 @@ export class VaultStore implements SessionStore<MapTarget> {
 	}
 }
 
-export class MapModal extends Modal {
-	private session: MapSession<MapTarget> | null = null;
-	private readonly fileReady: Promise<TFile | null>;
-	private untrack: (() => void) | null = null;
-	private closedBy: { kind: "done" | "link" } | { kind: "text"; ref: MapTarget } | null = null;
-	private updateViewport: (() => void) | null = null;
+/** всё своё у окна правки — в одном поле. Имена полей подкласса не должны совпасть со служебными
+ *  у окна Obsidian: в новых версиях у Modal есть свойства только для чтения, и присвоение им роняет окно */
+interface ModalState {
+	plugin: MappaPlugin;
+	doc: MapDoc;
+	target: MapTarget;
+	opts: MapModalOptions;
+	fileReady: Promise<TFile | null>;
+	session: MapSession<MapTarget> | null;
+	untrack: (() => void) | null;
+	closedBy: { kind: "done" | "link" } | { kind: "text"; ref: MapTarget } | null;
+	updateViewport: (() => void) | null;
+}
 
-	constructor(
-		private readonly plugin: MappaPlugin,
-		private readonly doc: MapDoc,
-		private readonly target: MapTarget,
-		private readonly opts: MapModalOptions = {},
-	) {
+export class MapModal extends Modal {
+	private readonly mappa: ModalState;
+
+	constructor(plugin: MappaPlugin, doc: MapDoc, target: MapTarget, opts: MapModalOptions = {}) {
 		super(plugin.app);
-		this.fileReady = opts.fileReady ?? Promise.resolve(target.file);
+		this.mappa = {
+			plugin,
+			doc,
+			target,
+			opts,
+			fileReady: opts.fileReady ?? Promise.resolve(target.file),
+			session: null,
+			untrack: null,
+			closedBy: null,
+			updateViewport: null,
+		};
 	}
 
 	onOpen() {
@@ -97,81 +112,85 @@ export class MapModal extends Modal {
 		try {
 			this.startSession();
 		} catch (err) {
-			this.plugin.reportError("правка не открылась", err);
-			this.session = null;
+			this.mappa.plugin.reportError("правка не открылась", err);
+			this.mappa.session = null;
 			this.close();
 		}
 	}
 
 	private startSession() {
-		const session = new MapSession<MapTarget>(this.contentEl, new VaultStore(this.plugin, this.fileReady), {
+		const m = this.mappa;
+		const session = new MapSession<MapTarget>(this.contentEl, new VaultStore(m.plugin, m.fileReady), {
 			onDone: () => {
-				this.closedBy = { kind: "done" };
+				m.closedBy = { kind: "done" };
 				this.close();
 			},
 			onShowText: (ref) => {
-				this.closedBy = { kind: "text", ref };
+				m.closedBy = { kind: "text", ref };
 				this.close();
 			},
 			onOpenLink: (href, internal, ref) => {
-				this.closedBy = { kind: "link" };
-				const saved = this.session?.close() ?? Promise.resolve();
+				m.closedBy = { kind: "link" };
+				const saved = m.session?.close() ?? Promise.resolve();
 				this.close();
-				void saved.then(() => this.plugin.openLink(href, internal, ref.file?.path ?? ""));
+				void saved.then(() => m.plugin.openLink(href, internal, ref.file?.path ?? ""));
 			},
-			onEditor: () => this.updateViewport?.(),
+			onEditor: () => m.updateViewport?.(),
 			onError: (message) => new Notice(`Mappa: ${message}`),
 		});
-		this.session = session;
-		const { isNew: _n, fileReady: _f, parents, afterClose: _a, ...editorOpts } = this.opts;
-		session.start(this.target, this.doc, editorOpts, parents ?? []);
+		m.session = session;
+		const { isNew: _n, fileReady: _f, parents, afterClose: _a, ...editorOpts } = m.opts;
+		session.start(m.target, m.doc, editorOpts, parents ?? []);
 		this.trackViewport();
-		this.plugin.sessions.add(session);
+		m.plugin.sessions.add(session);
 	}
 
 	/** клавиатура iPhone и iPad: окно занимает только видимую часть экрана */
 	private trackViewport() {
+		const m = this.mappa;
 		const vv = window.visualViewport;
 		if (!vv) return;
 		const update = () => {
 			this.modalEl.style.setProperty("--mappa-vh", `${Math.round(vv.height)}px`);
 			this.modalEl.style.setProperty("--mappa-vtop", `${Math.round(vv.offsetTop)}px`);
-			const ed = this.session?.editor;
+			const ed = m.session?.editor;
 			ed?.el.toggleClass("is-keyboard", window.innerHeight - vv.height > 120);
 			ed?.onResize();
 		};
-		this.updateViewport = update;
+		m.updateViewport = update;
 		vv.addEventListener("resize", update);
 		vv.addEventListener("scroll", update);
 		update();
-		this.untrack = () => {
+		m.untrack = () => {
 			vv.removeEventListener("resize", update);
 			vv.removeEventListener("scroll", update);
 		};
 	}
 
 	onClose() {
-		const session = this.session;
-		this.session = null;
-		this.untrack?.();
-		this.updateViewport = null;
+		const m = this.mappa;
+		const session = m.session;
+		m.session = null;
+		m.untrack?.();
+		m.untrack = null;
+		m.updateViewport = null;
 		if (!session) return;
-		this.plugin.sessions.delete(session);
+		m.plugin.sessions.delete(session);
 		const saved = session.close();
 		const first = session.firstResult();
 		const path = session.path;
 		this.contentEl.empty();
-		const by = this.closedBy;
+		const by = m.closedBy;
 		void saved.then(async () => {
-			const file = await this.fileReady;
+			const file = await m.fileReady;
 			try {
-				await this.opts.afterClose?.({ changed: first.changed, doc: first.doc ?? this.doc, file });
+				await m.opts.afterClose?.({ changed: first.changed, doc: first.doc ?? m.doc, file });
 			} catch (err) {
 				console.error("Mappa: после закрытия карты", err);
 			}
-			if (by?.kind === "text" && by.ref.file) await this.plugin.revealSource(by.ref.file, by.ref.index);
+			if (by?.kind === "text" && by.ref.file) await m.plugin.revealSource(by.ref.file, by.ref.index);
 			// карты, которые правили, — сразу в указатель (дашборд, двери)
-			for (const ref of path) if (ref.file) void this.plugin.index.update(ref.file);
+			for (const ref of path) if (ref.file) void m.plugin.index.update(ref.file);
 		});
 	}
 }

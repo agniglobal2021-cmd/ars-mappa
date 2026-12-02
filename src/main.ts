@@ -673,12 +673,11 @@ export default class MappaPlugin extends Plugin {
 }
 
 class FolderSuggest extends AbstractInputSuggest<TFolder> {
-	constructor(
-		app: App,
-		private readonly inputEl: HTMLInputElement,
-		private readonly onPick: (path: string) => void,
-	) {
-		super(app, inputEl);
+	/** своё — в одном поле: имена не должны совпасть со служебными у Obsidian */
+	private readonly mappa: { input: HTMLInputElement; onPick: (path: string) => void };
+	constructor(app: App, input: HTMLInputElement, onPick: (path: string) => void) {
+		super(app, input);
+		this.mappa = { input, onPick };
 	}
 
 	protected getSuggestions(query: string): TFolder[] {
@@ -695,18 +694,18 @@ class FolderSuggest extends AbstractInputSuggest<TFolder> {
 	}
 
 	selectSuggestion(folder: TFolder) {
-		this.inputEl.value = folder.path;
-		this.onPick(folder.path);
+		this.mappa.input.value = folder.path;
+		this.mappa.onPick(folder.path);
 		this.close();
 	}
 }
 
 class MappaSettingTab extends PluginSettingTab {
-	constructor(
-		app: App,
-		private readonly plugin: MappaPlugin,
-	) {
+	/** своё — в одном поле: имена не должны совпасть со служебными у Obsidian */
+	private readonly mappa: { plugin: MappaPlugin };
+	constructor(app: App, plugin: MappaPlugin) {
 		super(app, plugin);
+		this.mappa = { plugin };
 	}
 
 	display() {
@@ -717,14 +716,14 @@ class MappaSettingTab extends PluginSettingTab {
 			.setDesc("Сюда кладутся новые карты с левой панели и деревья, выращенные из веток. Нет папки — создам её сама. Пусто — корень хранилища.")
 			.addText((t) => {
 				t.setPlaceholder(DEFAULT_SETTINGS.folder)
-					.setValue(this.plugin.settings.folder)
+					.setValue(this.mappa.plugin.settings.folder)
 					.onChange(async (v) => {
-						this.plugin.settings.folder = v.trim();
-						await this.plugin.saveSettings();
+						this.mappa.plugin.settings.folder = v.trim();
+						await this.mappa.plugin.saveSettings();
 					});
 				new FolderSuggest(this.app, t.inputEl, async (path) => {
-					this.plugin.settings.folder = path;
-					await this.plugin.saveSettings();
+					this.mappa.plugin.settings.folder = path;
+					await this.mappa.plugin.saveSettings();
 				});
 			});
 
@@ -734,10 +733,10 @@ class MappaSettingTab extends PluginSettingTab {
 			.addText((t) =>
 				t
 					.setPlaceholder(DEFAULT_SETTINGS.dashboard)
-					.setValue(this.plugin.settings.dashboard)
+					.setValue(this.mappa.plugin.settings.dashboard)
 					.onChange(async (v) => {
-						this.plugin.settings.dashboard = v.trim();
-						await this.plugin.saveSettings();
+						this.mappa.plugin.settings.dashboard = v.trim();
+						await this.mappa.plugin.saveSettings();
 					}),
 			);
 

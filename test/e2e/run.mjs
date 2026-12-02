@@ -849,6 +849,7 @@ for (const [device, theme] of [
 	await page.goto(appUrl);
 	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
 	await page.evaluate((v) => window.boot(v), VAULT);
+	eq(await page.evaluate(() => window.ownFields()), { MapModal: ["mappa"], MapView: ["mappa"], MapsView: ["mappa"] }, "у окна и вкладок Mappa нет своих полей с именами, как у Obsidian");
 
 	// дашборд с левой панели
 	await page.evaluate(() => window.ribbon("Карты"));
