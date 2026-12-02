@@ -177,7 +177,8 @@ export class MapsBoard {
 						if (t) this.draw(t);
 					}
 				},
-				{ root: this.el, rootMargin: "300px 0px" },
+				// прокручивает вкладка Obsidian, а не сама доска — следим за экраном
+				{ rootMargin: "300px 0px" },
 			);
 		}
 		if (typeof ResizeObserver !== "undefined") {
@@ -353,8 +354,8 @@ export class MapsBoard {
 	private isVisible(el: HTMLElement): boolean {
 		if (!el.isConnected) return false;
 		const r = el.getBoundingClientRect();
-		const v = this.el.getBoundingClientRect();
-		return r.bottom > v.top - 300 && r.top < v.bottom + 300;
+		const h = el.ownerDocument.defaultView?.innerHeight ?? 1000;
+		return r.bottom > -300 && r.top < h + 300;
 	}
 
 	/** нарисовать миниатюру (или перерисовать, если карта поменялась) */

@@ -160,7 +160,7 @@ window.mountBoard = () => {
 	leaf.style.cssText = "position:fixed;inset:0;";
 	const content = document.createElement("div");
 	content.className = "view-content mappa-maps-view";
-	content.style.cssText = "position:absolute;inset:0;";
+	content.style.cssText = "position:absolute;inset:0;overflow-y:auto;";
 	leaf.appendChild(content);
 	root.appendChild(leaf);
 	const day = 86400000;

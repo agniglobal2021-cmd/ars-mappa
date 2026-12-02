@@ -759,16 +759,16 @@ body {
 
 /* ───────────── дашборд «Карты» ───────────── */
 
+/* дашборд — обычный поток страницы: прокручивает сама вкладка Obsidian */
 .workspace-leaf-content .view-content.mappa-maps-view {
-	position: relative;
 	padding: 0;
-	overflow: hidden;
+	overflow-y: auto;
+	background-color: var(--mappa-page);
 }
 .mappa-board {
-	position: absolute;
-	inset: 0;
-	overflow-y: auto;
-	-webkit-overflow-scrolling: touch;
+	position: relative;
+	min-height: 100%;
+	box-sizing: border-box;
 	color: var(--mappa-ink);
 	background-color: var(--mappa-page);
 	background-image: var(--mappa-grain);
@@ -965,3 +965,17 @@ body {
 .is-phone .mappa-tile-title { font-size: 1.1em; }
 .is-phone .mappa-tile-meta { letter-spacing: .03em; }
 .is-phone .mappa-board-new { padding: 0 10px; }
+
+.mappa-maps-error {
+	margin: 24px;
+	padding: 14px 16px;
+	font-family: var(--font-interface);
+	font-size: 14px;
+	line-height: 1.5;
+	color: var(--mappa-ink);
+	background-color: var(--mappa-well);
+	border: 2px solid var(--mappa-accent);
+	-webkit-user-select: text;
+	user-select: text;
+}
+.mappa-maps-error p { margin: 0 0 .4em; }

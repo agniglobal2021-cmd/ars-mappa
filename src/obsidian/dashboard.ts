@@ -17,6 +17,8 @@ export function baseBlock(folder: string): string {
 export class MapsView extends TextFileView {
 	private board: MapsBoard | null = null;
 	private queued = false;
+	/** что пошло не так — показать на странице, а не оставить пустую вкладку */
+	lastError: string | null = null;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -38,16 +40,41 @@ export class MapsView extends TextFileView {
 		return this.file?.basename ?? "Карты";
 	}
 
+	/** доска на странице: построить, если её нет или её убрали со страницы */
+	ensureBoard(): MapsBoard | null {
+		const host = this.contentEl;
+		if (this.board && host.contains(this.board.el)) return this.board;
+		try {
+			this.board?.destroy();
+			this.board = null;
+			host.addClass("mappa-maps-view");
+			host.querySelector(".mappa-maps-error")?.remove();
+			this.board = new MapsBoard(host, {
+				onOpen: (item, selectPath) => this.open(item, selectPath),
+				onNew: () => this.plugin.newMap({ openNote: false }),
+				onMenu: (item, at) => this.menu(item, at),
+				doorOf: (item, target) => this.plugin.doorInfo(target, this.pathOf(item)),
+				linkExists: (item, target) => this.plugin.linkExists(target, this.pathOf(item)),
+				useTab: this.plugin.useTabs(),
+			});
+		} catch (err) {
+			this.fail(err);
+		}
+		return this.board;
+	}
+
+	private fail(err: unknown) {
+		console.error("Mappa: дашборд", err);
+		this.lastError = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+		const host = this.contentEl;
+		host.querySelector(".mappa-maps-error")?.remove();
+		const box = host.createDiv({ cls: "mappa-maps-error" });
+		box.createEl("p", { text: "Mappa: дашборд не открылся." });
+		box.createEl("p", { text: this.lastError });
+		box.createEl("p", { text: "Пришли снимок этого экрана." });
+	}
+
 	async onOpen() {
-		this.contentEl.addClass("mappa-maps-view");
-		this.board = new MapsBoard(this.contentEl, {
-			onOpen: (item, selectPath) => this.open(item, selectPath),
-			onNew: () => this.plugin.newMap({ openNote: false }),
-			onMenu: (item, at) => this.menu(item, at),
-			doorOf: (item, target) => this.plugin.doorInfo(target, this.pathOf(item)),
-			linkExists: (item, target) => this.plugin.linkExists(target, this.pathOf(item)),
-			useTab: this.plugin.useTabs(),
-		});
 		this.refresh();
 		void this.plugin.index.ready.then(() => this.refresh());
 	}
@@ -55,6 +82,11 @@ export class MapsView extends TextFileView {
 	async onClose() {
 		this.board?.destroy();
 		this.board = null;
+		await super.onClose();
+	}
+
+	onResize(): void {
+		this.ensureBoard();
 	}
 
 	setViewData(data: string, _clear: boolean): void {
@@ -86,15 +118,37 @@ export class MapsView extends TextFileView {
 
 	/** указатель поменялся — обновить миниатюры (не чаще раза за кадр) */
 	refresh(doors = false) {
-		if (!this.board) return;
-		if (doors) this.board.refreshThumbs();
+		const board = this.ensureBoard();
+		if (!board) return;
+		if (doors) board.refreshThumbs();
 		if (this.queued) return;
 		this.queued = true;
-		window.requestAnimationFrame(() => {
+		const run = () => {
+			if (!this.queued) return;
 			this.queued = false;
-			if (!this.board) return;
-			this.board.setItems(this.plugin.boardItems(), this.plugin.index.isReady);
-		});
+			const b = this.ensureBoard();
+			if (!b) return;
+			try {
+				b.setItems(this.plugin.boardItems(), this.plugin.index.isReady);
+			} catch (err) {
+				this.fail(err);
+			}
+		};
+		// в фоне iPad кадры не рисуются — тогда по таймеру
+		window.requestAnimationFrame(run);
+		window.setTimeout(run, 120);
+	}
+
+	/** что видно на странице — для команды «Проверить дашборд» */
+	diagnose(): string {
+		const r = this.contentEl.getBoundingClientRect();
+		const b = this.board?.el.getBoundingClientRect();
+		return [
+			`файл: ${this.file?.path ?? "нет"}`,
+			`страница: ${Math.round(r.width)}×${Math.round(r.height)}`,
+			`доска: ${this.board ? (this.contentEl.contains(this.board.el) ? `${Math.round(b!.width)}×${Math.round(b!.height)}` : "не на странице") : "нет"}`,
+			`ошибка: ${this.lastError ?? "нет"}`,
+		].join("\n");
 	}
 
 	private pathOf(item: BoardItem): string {

@@ -91,6 +91,7 @@ export default class MappaPlugin extends Plugin {
 
 		this.addCommand({ id: "new-map", name: "Новая карта", icon: "mappa", callback: () => this.newMap() });
 		this.addCommand({ id: "open-maps", name: "Открыть карты", icon: "mappa-maps", callback: () => void this.openDashboard() });
+		this.addCommand({ id: "check-dashboard", name: "Проверить дашборд карт", icon: "mappa-maps", callback: () => this.checkDashboard() });
 		this.addCommand({
 			id: "insert-map",
 			name: "Вставить карту в заметку",
@@ -170,6 +171,10 @@ export default class MappaPlugin extends Plugin {
 					void leaf.setViewState({ ...st, type: MAPS_VIEW });
 				}
 			});
+			// дашборд, восстановленный с прошлого раза, — загрузить, если его видно
+			for (const leaf of this.dashboardLeaves()) {
+				if ((leaf as unknown as { isVisible?: () => boolean }).isVisible?.()) void this.wakeDashboard(leaf);
+			}
 			// читать хранилище чуть позже: Obsidian на iPad сначала открывает заметки
 			window.setTimeout(() => this.index.start(), 1200);
 		});
@@ -363,12 +368,25 @@ export default class MappaPlugin extends Plugin {
 		return out;
 	}
 
+	/** вкладки, где открыт дашборд (и ещё не загруженные — Obsidian загружает их, когда их видно) */
+	private dashboardLeaves(): WorkspaceLeaf[] {
+		const path = this.dashboardPath();
+		return this.app.workspace.getLeavesOfType(MAPS_VIEW).filter((l) => l.getViewState().state?.file === path);
+	}
+
+	/** вкладка не загружена или дашборд на ней пустой — загрузить и построить */
+	private async wakeDashboard(leaf: WorkspaceLeaf) {
+		await (leaf as unknown as { loadIfDeferred?: () => Promise<void> }).loadIfDeferred?.();
+		if (leaf.view instanceof MapsView) leaf.view.refresh();
+	}
+
 	/** открыть дашборд; нет заметки — создать (с базой Obsidian для жизни без плагина) */
 	async openDashboard() {
 		const path = this.dashboardPath();
-		const open = this.app.workspace.getLeavesOfType(MAPS_VIEW).find((l) => (l.view as MapsView).file?.path === path);
+		const open = this.dashboardLeaves()[0];
 		if (open) {
 			this.app.workspace.setActiveLeaf(open, { focus: true });
+			await this.wakeDashboard(open);
 			return;
 		}
 		let file = this.app.vault.getAbstractFileByPath(path);
@@ -388,6 +406,24 @@ export default class MappaPlugin extends Plugin {
 		this.noteMode.delete(leaf);
 		await leaf.openFile(file);
 		this.app.workspace.setActiveLeaf(leaf, { focus: true });
+		await this.wakeDashboard(leaf);
+	}
+
+	/** «Проверить дашборд»: что на вкладке — чтобы понять, почему она пустая */
+	private checkDashboard() {
+		const leaves = this.dashboardLeaves();
+		const lines = [`Mappa ${this.manifest.version} · дашборд «${this.dashboardPath()}»`];
+		lines.push(`указатель: ${this.index.isReady ? `готов, карт ${this.index.all().length}` : "ещё читает заметки"}`);
+		if (!leaves.length) lines.push("вкладок с дашбордом нет");
+		for (const leaf of leaves) {
+			const v = leaf.view;
+			if (v instanceof MapsView) lines.push(v.diagnose());
+			else {
+				lines.push(`вкладка не загружена (${v?.getViewType() ?? "?"}) — загружаю`);
+				void this.wakeDashboard(leaf);
+			}
+		}
+		new Notice(lines.join("\n"), 20000);
 	}
 
 	/** «Открыть как заметку»: дашборд в этой вкладке — обычной заметкой */
