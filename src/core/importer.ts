@@ -523,7 +523,12 @@ function freemind(text: string, parse: XmlParser, skips: Skips): Topic[] {
 
 // ── темы → карта Mappa ──
 
-function toDoc(root: Topic, useTab: boolean): { doc: MapDoc; count: number } {
+/** тема без текста, ссылки, заметки и веток — пустая карточка ничего не несёт */
+function isBlankTopic(t: Topic): boolean {
+	return !t.title.trim() && !t.href && !t.note?.trim() && !t.callouts.length && !t.children.length;
+}
+
+function toDoc(root: Topic, useTab: boolean, fallback: string, skips: Skips): { doc: MapDoc; count: number } {
 	let count = 0;
 	const make = (t: Topic): MapNode => {
 		count++;
@@ -545,7 +550,9 @@ function toDoc(root: Topic, useTab: boolean): { doc: MapDoc; count: number } {
 		};
 		if (t.note) addNote(t.note, t.note.length > 140 || t.note.includes("\n"));
 		for (const c of t.callouts) addNote(c, false);
-		const children = t.children.map(make);
+		const kept = t.children.filter((c) => !isBlankTopic(c));
+		if (kept.length < t.children.length) skips.add("пустые темы без текста", t.children.length - kept.length);
+		const children = kept.map(make);
 		for (const c of [...notes, ...children]) {
 			c.parent = n;
 			n.children.push(c);
@@ -553,7 +560,8 @@ function toDoc(root: Topic, useTab: boolean): { doc: MapDoc; count: number } {
 		return n;
 	};
 	const rootNode = make(root);
-	if (!rootNode.text) rootNode.text = "Карта";
+	// центр без названия — по имени файла: «Карта» ничего не говорит
+	if (!rootNode.text) rootNode.text = escapeText(fallback) || "Карта";
 	// сторона — только у веток первого уровня
 	for (const n of walk(rootNode)) if (n.parent !== rootNode) n.side = null;
 	const doc = new MapDoc(rootNode, false, "", { useTab, spaceUnit: 4, baseIndent: "" });
@@ -565,8 +573,8 @@ function* walk(n: MapNode): Generator<MapNode> {
 	for (const c of n.children) yield* walk(c);
 }
 
-function plainTitle(t: Topic): string {
-	return t.title.replace(/[~*_]/g, "").trim() || "Карта";
+function plainTitle(t: Topic, fallback: string): string {
+	return t.title.replace(/[~*_]/g, "").trim() || fallback || "Карта";
 }
 
 /** какой это файл: по содержимому, имя — подсказка */
@@ -637,9 +645,9 @@ export function importMap(name: string, data: Uint8Array, opts: { parseXml: XmlP
 	if (!topics.length) throw new ImportError("в файле не нашлось ни одной карты");
 	let count = 0;
 	const maps = topics.map((t) => {
-		const r = toDoc(t, opts.useTab ?? true);
+		const r = toDoc(t, opts.useTab ?? true, fileTitle, skips);
 		count += r.count;
-		return { title: plainTitle(t), doc: r.doc };
+		return { title: plainTitle(t, fileTitle), doc: r.doc };
 	});
 	return { format, maps, count, skipped: skips.lines() };
 }

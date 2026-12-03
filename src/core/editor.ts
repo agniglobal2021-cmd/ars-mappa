@@ -214,6 +214,11 @@ export class MapEditor {
 		this.input = new CardInput({
 			onInput: () => this.syncEditText(),
 			onEnter: () => this.onEnter(),
+			onFinish: () => {
+				const node = this.editing;
+				this.commitEdit();
+				if (node && this.doc.find(node.id) === node) this.select(node);
+			},
 			onKey: (e) => this.onInputKey(e),
 			onBlur: () => {
 				// клавиатуру спрятали или коснулись мимо — правка заканчивается
@@ -252,7 +257,7 @@ export class MapEditor {
 			doc: () => this.doc,
 			lookOf: (n) => this.canvas.lookOf(n),
 			styles: () => effectiveStyles(this.doc.styles),
-			change: (fn) => this.applyFormat(fn),
+			change: (fn, target) => this.applyFormat(fn, target),
 			addNote: () => this.addNote(),
 		});
 
@@ -346,11 +351,12 @@ export class MapEditor {
 			const title = door ? "Войти в древо за этой дверью" : "Вырастить в отдельное древо";
 			tree.setAttribute("aria-label", title);
 			tree.title = title;
-			tree.disabled = !sel || sel.isRoot || (door ? !this.host.onOpenDoor : !this.host.onGrow || !plainText(sel.text)) || this.growing;
+			// пояснение — наклейка, не ветка: в отдельное древо оно не растёт
+			tree.disabled = !sel || sel.isRoot || sel.isNote || (door ? !this.host.onOpenDoor : !this.host.onGrow || !plainText(sel.text)) || this.growing;
 		}
 		let hint = "";
 		if (this.gesture.kind === "drag") hint = "На карточку — станет её веткой · в колонку — встанет по порядку · в пустое место — останется там";
-		else if (this.editing) hint = "";
+		else if (this.editing) hint = this.editing.isNote ? "Return — новая строка, Return на пустой строке — готово" : "";
 		else if (!sel) hint = "Коснись карточки — выберешь, ещё раз — правка. Двойное касание пустого места — новая карточка";
 		else if (sel.isRoot) hint = "«+» по бокам — новая ветка. Карточки тяни пальцем";
 		else if (sel.isNote) hint = "Пояснение: ещё касание — правка, «i» снизу — свернуть. Тяни на другую карточку — переедет";
@@ -402,9 +408,79 @@ export class MapEditor {
 			h.b.style.setProperty("--mappa-branch", branch);
 			h.b.style.width = h.b.style.height = `${size}px`;
 			h.b.style.fontSize = `${Math.round(size * 0.68)}px`;
-			h.b.style.left = `${h.side > 0 ? r.x + r.w + gap : r.x - gap}px`;
-			h.b.style.top = `${r.y + r.h / 2}px`;
+			const c = this.handleSpot(sel, r, h.side, size, gap);
+			h.b.style.transform = "translate(-50%, -50%)";
+			h.b.style.left = `${c.x}px`;
+			h.b.style.top = `${c.y}px`;
 		}
+	}
+
+	/** где стоит «+» относительно карточки (в точках экрана) — пока не сдвинули масштаб и раскладку */
+	private spots = new Map<string, { dx: number; dy: number }>();
+
+	/** где встать «+»: сбоку посередине; если до соседа сбоку тесно — посередине просвета;
+	 *  если и там сосед — наискосок сбоку, под или над карточкой. На iPhone карта мелкая,
+	 *  и сбоку «+» ложился прямо на ветку или соседа: касание соседа создавало новую мысль */
+	private handleSpot(sel: MapNode, r: Rect, side: 1 | -1, size: number, gap: number): { x: number; y: number } {
+		const lr = this.canvas.rectOf(sel.id);
+		const key = lr ? `${sel.id}|${side}|${this.scale.toFixed(4)}|${lr.x},${lr.y},${lr.w},${lr.h}|${this.canvas.width}x${this.canvas.height}` : "";
+		let spot = key ? this.spots.get(key) : undefined;
+		if (!spot) {
+			// препятствия — другие карточки и значки на самой выбранной (свернуть, «i», колода)
+			const obstacles: Rect[] = [];
+			for (const n of this.canvas.visibleNodes()) {
+				if (n === sel) continue;
+				const o = this.screenRect(n);
+				if (o) obstacles.push(o);
+			}
+			const vr = this.viewport.getBoundingClientRect();
+			this.canvas.elementOf(sel.id)?.querySelectorAll(".mappa-fold, .mappa-note-badge, .mappa-door").forEach((x) => {
+				const b = x.getBoundingClientRect();
+				if (b.width && b.height) obstacles.push({ x: b.left - vr.left, y: b.top - vr.top, w: b.width, h: b.height });
+			});
+			const outer = side > 0 ? r.x + r.w : r.x;
+			const midY = r.y + r.h / 2;
+			const m = 4;
+			// просвет сбоку: до ближайшей карточки на высоте «+»
+			let room = Infinity;
+			for (const o of obstacles) {
+				if (o.y > midY + size / 2 + m || o.y + o.h < midY - size / 2 - m) continue;
+				const dist = side > 0 ? o.x - outer : outer - (o.x + o.w);
+				if (dist >= -1) room = Math.min(room, dist);
+			}
+			const cands: { x: number; y: number }[] = [];
+			if (room >= gap + size + m) cands.push({ x: outer + side * (gap + size / 2), y: midY });
+			else if (room >= size + 2 * m) cands.push({ x: outer + side * (room / 2), y: midY });
+			const bx = outer + side * (gap + size / 2);
+			const ix = outer - side * (size / 2);
+			const below = r.y + r.h + gap + size / 2;
+			const above = r.y - gap - size / 2;
+			cands.push({ x: bx, y: below }, { x: bx, y: above }, { x: ix, y: below + 4 }, { x: ix, y: above }, { x: bx, y: midY });
+			const half = size / 2 + m;
+			const cost = (c: { x: number; y: number }) => {
+				let sum = 0;
+				for (const o of obstacles) {
+					const w = Math.min(c.x + half, o.x + o.w) - Math.max(c.x - half, o.x);
+					const h = Math.min(c.y + half, o.y + o.h) - Math.max(c.y - half, o.y);
+					if (w > 0 && h > 0) sum += w * h;
+				}
+				return sum;
+			};
+			let best = cands[cands.length - 1];
+			let bestCost = Infinity;
+			for (const c of cands) {
+				const k = cost(c);
+				if (k < bestCost - 0.5) {
+					best = c;
+					bestCost = k;
+				}
+				if (k === 0) break;
+			}
+			spot = { dx: best.x - r.x, dy: best.y - r.y };
+			if (this.spots.size > 16) this.spots.clear();
+			if (key) this.spots.set(key, spot);
+		}
+		return { x: r.x + spot.dx, y: r.y + spot.dy };
 	}
 
 	/** «+» мельче, когда карта мельче: иначе на iPhone он ложится на соседние карточки */
@@ -600,7 +676,7 @@ export class MapEditor {
 
 	/** «Вырастить в отдельное древо»: ветка уходит в свою заметку, карточка становится дверью */
 	private async grow(node: MapNode) {
-		if (!this.host.onGrow || this.growing || !plainText(node.text)) return;
+		if (!this.host.onGrow || this.growing || !plainText(node.text) || node.isNote) return;
 		this.growing = true;
 		this.updateChrome();
 		const snapshot = this.doc.clone();
@@ -626,6 +702,8 @@ export class MapEditor {
 		node.extra = [];
 		node.tail = [];
 		node.collapsed = false;
+		// область — у всей ветки, а ветка ушла в новое древо (там она под центром)
+		delete node.deco.area;
 		this.pushHistory(snapshot, res.token);
 		this.rebuildKeeping(node);
 		this.select(node);
@@ -741,16 +819,18 @@ export class MapEditor {
 	}
 
 	/** оформить выбранную карточку (или стили карты): одним шагом отмены */
-	private applyFormat(fn: (doc: MapDoc, node: MapNode) => boolean | void) {
+	private applyFormat(fn: (doc: MapDoc, node: MapNode) => boolean | void, target?: MapNode) {
 		if (this.editing) this.commitEdit();
-		const node = this.selected;
+		// target — карточка, у которой начали набирать подпись, а потом коснулись другой
+		const node = target && this.doc.find(target.id) === target ? target : this.selected;
 		if (!node || (node.isRoot && this.doc.virtual)) return;
 		const snapshot = this.doc.clone();
 		if (fn(this.doc, node) === false) return;
 		this.pushHistory(snapshot);
-		this.rebuildKeeping(node);
-		this.select(node);
-		this.ensureVisible(node);
+		const sel = this.selected;
+		this.rebuildKeeping(sel ?? node);
+		this.select(sel ?? node);
+		if (sel === node) this.ensureVisible(node);
 		this.changed();
 	}
 
@@ -927,6 +1007,8 @@ export class MapEditor {
 	private keep(anchor: MapNode | null, fn: () => void) {
 		const before = anchor ? this.anchorPoint(anchor) : null;
 		fn();
+		// карточки могли сдвинуться — место «+» искать заново
+		this.spots.clear();
 		if (anchor) this.holdAt(anchor, before);
 		this.applyTransform();
 	}
@@ -949,7 +1031,7 @@ export class MapEditor {
 		this.placeHandles();
 	}
 
-	/** вся карта на экране; first — при открытии: не мельче половины, центр карты посередине */
+	/** вся карта на экране; first — при открытии: не мельче читаемого, центр карты посередине */
 	fit(first: boolean) {
 		const vw = this.viewport.clientWidth;
 		const vh = this.viewport.clientHeight;
@@ -972,7 +1054,8 @@ export class MapEditor {
 			if (side <= 0) x0 = Math.min(x0, sr.x - out);
 			s = scaleFor(x1 - x0);
 		}
-		this.scale = first ? Math.max(0.5, s) : Math.max(MIN_SCALE, s);
+		// при открытии — не мельче читаемого: на iPhone остальное досмотрят, сдвинув карту пальцем
+		this.scale = first ? Math.max(vw < 560 ? 0.8 : 0.5, s) : Math.max(MIN_SCALE, s);
 		const bw = x1 - x0;
 		if (bw * this.scale <= vw && h * this.scale <= vh) {
 			this.tx = (vw - bw * this.scale) / 2 - x0 * this.scale;

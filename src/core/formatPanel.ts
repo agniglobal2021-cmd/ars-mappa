@@ -17,6 +17,7 @@ import {
 	findStyle,
 	isBuiltinStyle,
 	lookOf,
+	plainLook,
 	sameName,
 	toggleWrap,
 	wrapsOf,
@@ -32,8 +33,8 @@ export interface FormatHost {
 	lookOf(node: MapNode): Look;
 	/** стили карты: встроенные и свои */
 	styles(): StyleDef[];
-	/** поменять карту; fn вернула false — ничего не поменялось */
-	change(fn: (doc: MapDoc, node: MapNode) => boolean | void): void;
+	/** поменять карту у выбранной (или у target); fn вернула false — ничего не поменялось */
+	change(fn: (doc: MapDoc, node: MapNode) => boolean | void, target?: MapNode): void;
 	/** новое пояснение у выбранной карточки, сразу в правке */
 	addNote(): void;
 }
@@ -41,6 +42,9 @@ export interface FormatHost {
 /** когда ряд последний раз нажали касанием. Ряд после касания перерисовывается, и «щелчок», который
  *  браузер шлёт следом за касанием, попал бы в новую кнопку на том же месте — второе действие */
 let lastTap = 0;
+
+/** «Скопировать оформление»: стиль и вид карточки — живёт, пока открыт Obsidian, и между картами */
+let copied: { style?: string; look: Look; full: Look } | null = null;
 
 /** касание кнопки ряда; ряд при этом листается пальцем — касание с протяжкой кнопку не нажимает */
 function bindOpt(b: HTMLButtonElement, action: () => void) {
@@ -104,8 +108,10 @@ export class FormatPanel {
 	private cat: Cat = "style";
 	/** ряд показывает список того, что можно оформить */
 	private picking = false;
-	/** ряд показывает поле ввода (имя стиля, подпись области) */
-	private asking: { label: string; value: string; done: (v: string) => void } | null = null;
+	/** ряд показывает поле ввода (имя стиля, подпись области): для какой карточки и что уже набрано */
+	private asking: { label: string; value: string; node: MapNode | null; done: (v: string, node: MapNode) => void } | null = null;
+	/** ряд спрашивает «да или нет» (стиль с таким именем уже есть) */
+	private confirming: { text: string; yes: string; no: string; onYes: () => void; onNo: () => void } | null = null;
 	visible = false;
 
 	constructor(
@@ -125,6 +131,7 @@ export class FormatPanel {
 		bindOpt(this.catBtn, () => {
 			this.picking = !this.picking;
 			this.asking = null;
+			this.confirming = null;
 			this.refresh();
 		});
 		this.opts = d.createElement("div");
@@ -139,6 +146,7 @@ export class FormatPanel {
 		this.visible = on;
 		this.el.style.display = on ? "" : "none";
 		this.asking = null;
+		this.confirming = null;
 		this.picking = false;
 		if (on) this.refresh();
 	}
@@ -154,9 +162,18 @@ export class FormatPanel {
 		const label = this.picking ? "Что оформить" : CATS.find((c) => c.id === this.cat)!.label;
 		this.catBtn.textContent = `${label} ▾`;
 		this.catBtn.setAttribute("aria-label", this.picking ? "Выбрать, что оформить" : `Оформить: ${label}. Сменить`);
+		// пока набирали подпись или имя, коснулись другой карточки — набранное сохраняется у той, где начали
+		if (this.asking && this.asking.node !== node) {
+			const a = this.asking;
+			this.asking = null;
+			const v = a.value.trim();
+			if (a.node && v) a.done(v, a.node);
+		}
+		if (this.confirming && !node) this.confirming = null;
 		const scroll = this.opts.scrollLeft;
 		while (this.opts.firstChild) this.opts.removeChild(this.opts.firstChild);
 		if (this.asking) return this.renderAsk();
+		if (this.confirming) return this.renderConfirm();
 		if (this.picking) {
 			for (const c of CATS) this.opt(c.label, c.id === this.cat, () => {
 				this.cat = c.id;
@@ -203,10 +220,11 @@ export class FormatPanel {
 					return true;
 				}), false, `shape-${s.id}`);
 				this.sep();
-				this.opt("Обычно", !look.size, () => this.set((n) => {
-					if (this.styleLook(n).size) return false;
-					delete n.deco.size;
-					return true;
+				// «Обычно» поверх стиля, который делает крупно, пишет отмену: иначе кнопка молчала
+				this.opt("Обычно", !look.size || look.size === "normal", () => this.set((n) => {
+					const st = this.styleLook(n).size;
+					if (st && st !== "normal") n.deco.size = "normal";
+					else delete n.deco.size;
 				}));
 				for (const s of SIZES) this.opt(cap(s.name), look.size === s.id, () => this.set((n) => (n.deco.size = s.id)), false, `size-${s.id}`);
 				break;
@@ -232,9 +250,8 @@ export class FormatPanel {
 			}
 			case "icon":
 				this.opt("Без значка", !look.icon, () => this.set((n) => {
-					if (this.styleLook(n).icon) return false;
-					delete n.deco.icon;
-					return true;
+					if (this.styleLook(n).icon) n.deco.icon = "";
+					else delete n.deco.icon;
 				}));
 				for (const name of ICON_NAMES) {
 					const b = this.opt("", look.icon === name, () => this.set((n) => (n.deco.icon = name)), false, "icon");
@@ -251,13 +268,22 @@ export class FormatPanel {
 					return true;
 				}), false, `line-${p.id}`);
 				this.sep();
-				this.opt("Тоньше", look.lineWidth === "thin", () => this.set((n) => (n.deco.lineWidth = look.lineWidth === "thin" && !this.styleLook(n).lineWidth ? undefined : "thin")));
-				this.opt("Толще", look.lineWidth === "thick", () => this.set((n) => (n.deco.lineWidth = look.lineWidth === "thick" && !this.styleLook(n).lineWidth ? undefined : "thick")));
+				for (const w of ["thin", "thick"] as const) {
+					// второе касание возвращает обычную; если толщину дал стиль — пишется отмена
+					this.opt(w === "thin" ? "Тоньше" : "Толще", look.lineWidth === w, () => this.set((n, l) => {
+						if (l.lineWidth !== w) n.deco.lineWidth = w;
+						else {
+							const st = this.styleLook(n).lineWidth;
+							if (st && st !== "normal") n.deco.lineWidth = "normal";
+							else delete n.deco.lineWidth;
+						}
+					}));
+				}
 				this.sep();
-				this.swatch(null, !look.lineColor, "Цвет ветки", () => this.set((n) => {
-					if (this.styleLook(n).lineColor) return false;
-					delete n.deco.lineColor;
-					return true;
+				this.swatch(null, !look.lineColor || look.lineColor === "branch", "Цвет ветки", () => this.set((n) => {
+					const st = this.styleLook(n).lineColor;
+					if (st && st !== "branch") n.deco.lineColor = "branch";
+					else delete n.deco.lineColor;
 				}));
 				for (const t of TONES) this.swatch(t.id, look.lineColor === t.id, `Линия: ${t.name}`, () => this.set((n) => (n.deco.lineColor = t.id)));
 				break;
@@ -277,12 +303,14 @@ export class FormatPanel {
 				this.swatch(null, !!area && !area.color, "Область цветом ветки", () => this.set((n) => (n.deco.area = { ...(n.deco.area ?? {}), color: undefined })), "branch");
 				for (const t of TONES) this.swatch(t.id, area?.color === t.id, `Область: ${t.name}`, () => this.set((n) => (n.deco.area = { ...(n.deco.area ?? {}), color: t.id })));
 				this.sep();
-				this.opt(area?.label ? `Подпись: ${area.label}` : "Подпись…", false, () => this.ask("Подпись области", area?.label ?? "", (v) => this.set((n) => {
-					const a = { ...(n.deco.area ?? {}) };
+				this.opt(area?.label ? `Подпись: ${area.label}` : "Подпись…", false, () => this.ask("Подпись области", area?.label ?? "", (v, target) => this.set((n) => {
+					if (!n.deco.area) return false;
+					const a = { ...n.deco.area };
 					if (v) a.label = v;
 					else delete a.label;
 					n.deco.area = a;
-				})), !area);
+					return true;
+				}, target)), !area);
 				break;
 			}
 		}
@@ -323,7 +351,7 @@ export class FormatPanel {
 		if (cur && Object.keys(own).length) {
 			this.opt(`Обновить «${cur.name}»`, false, () => this.set((n, _l, dd) => {
 				// стиль берёт вид этой карточки — перекрасятся все карточки с ним
-				const next: StyleDef = { name: cur.name, look: { ...cur.look, ...lookOf(n.deco) } };
+				const next: StyleDef = { name: cur.name, look: plainLook({ ...cur.look, ...lookOf(n.deco) }) };
 				const i = dd.styles.findIndex((x) => sameName(x.name, cur.name));
 				if (i >= 0) dd.styles[i] = { ...dd.styles[i], look: next.look };
 				else dd.styles.push(next);
@@ -335,17 +363,69 @@ export class FormatPanel {
 				dd.styles = dd.styles.filter((x) => !sameName(x.name, cur.name));
 			}));
 		}
-		this.opt("＋ Новый стиль", false, () => this.ask("Название стиля", "", (name) => this.set((n, l, dd) => {
+		this.opt("＋ Новый стиль", false, () => this.askStyleName(""));
+		this.sep();
+		// вид одной карточки — на другую, без нового стиля
+		this.opt("Скопировать оформление", false, () => {
+			copied = { style: node.deco.style, look: lookOf(node.deco), full: plainLook(this.host.lookOf(node)) };
+			this.refresh();
+		});
+		this.opt("Вставить оформление", false, () => {
+			const c = copied;
+			if (!c) return;
+			this.set((n) => {
+				clearLook(n);
+				// стиль есть в этой карте — со стилем; нет (скопировали в другой карте) — просто вид
+				if (c.style && findStyle(this.host.styles(), c.style)) {
+					n.deco.style = c.style;
+					Object.assign(n.deco, c.look);
+				} else {
+					delete n.deco.style;
+					Object.assign(n.deco, c.full);
+				}
+			});
+		}, !copied);
+		// свои стили карты: переименовать и убрать
+		const mine = doc.styles.filter((x) => !isBuiltinStyle(x.name));
+		if (cur && mine.some((x) => sameName(x.name, cur.name))) {
+			this.opt(`Переименовать «${cur.name}»`, false, () => this.askStyleName(cur.name, cur.name));
+			this.opt(`Удалить «${cur.name}»`, false, () => this.confirm(`Удалить стиль «${cur.name}»? Карточки с ним станут без стиля`, "Удалить", () => this.set((_n, _l, dd) => {
+				dd.styles = dd.styles.filter((x) => !sameName(x.name, cur.name));
+				for (const m of walk(dd.root)) if (m.deco.style && sameName(m.deco.style, cur.name)) delete m.deco.style;
+			})));
+		}
+	}
+
+	/** имя для нового стиля (или новое имя своего стиля — rename) */
+	private askStyleName(value: string, rename?: string) {
+		this.ask(rename ? "Новое имя стиля" : "Название стиля", value, (name, target) => {
 			const clean = name.replace(/[:«»%]/g, " ").replace(/\s+/g, " ").trim();
-			if (!clean) return false;
-			const look = { ...l };
-			const i = dd.styles.findIndex((x) => sameName(x.name, clean));
-			if (i >= 0) dd.styles[i] = { name: dd.styles[i].name, look };
-			else dd.styles.push({ name: clean, look });
-			n.deco.style = i >= 0 ? dd.styles[i].name : clean;
-			clearLook(n);
-			return true;
-		})));
+			if (!clean || (rename && sameName(clean, rename) && clean === rename)) return;
+			const apply = () => this.set((n, l, dd) => {
+				const i = dd.styles.findIndex((x) => sameName(x.name, clean));
+				if (rename) {
+					const from = dd.styles.findIndex((x) => sameName(x.name, rename));
+					if (from < 0) return false;
+					dd.styles[from] = { ...dd.styles[from], name: clean };
+					if (i >= 0 && i !== from) dd.styles.splice(i, 1);
+					for (const m of walk(dd.root)) if (m.deco.style && sameName(m.deco.style, rename)) m.deco.style = clean;
+					return true;
+				}
+				const look = plainLook(l);
+				if (i >= 0) dd.styles[i] = { name: dd.styles[i].name, look };
+				else dd.styles.push({ name: clean, look });
+				n.deco.style = i >= 0 ? dd.styles[i].name : clean;
+				clearLook(n);
+				return true;
+			}, target);
+			// имя занято (встроенным или своим стилем) — спросить, а не заменять молча
+			const taken = this.host.styles().find((x) => sameName(x.name, clean));
+			if (taken && !(rename && sameName(taken.name, rename))) {
+				this.confirm(`Стиль «${taken.name}» уже есть. Заменить его?`, "Заменить", apply, () => this.askStyleName(clean, rename));
+				return;
+			}
+			apply();
+		});
 	}
 
 	/** что даёт карточке её стиль */
@@ -355,7 +435,7 @@ export class FormatPanel {
 
 	// ── кирпичики ряда ──
 
-	private set(fn: (n: MapNode, look: Look, doc: MapDoc) => unknown) {
+	private set(fn: (n: MapNode, look: Look, doc: MapDoc) => unknown, target?: MapNode) {
 		this.host.change((doc, n) => {
 			const before = JSON.stringify([n.text, n.deco, doc.styles]);
 			const r = fn(n, this.host.lookOf(n), doc);
@@ -364,7 +444,7 @@ export class FormatPanel {
 			for (const k of Object.keys(n.deco) as (keyof typeof n.deco)[]) if (n.deco[k] === undefined) delete n.deco[k];
 			if (n.deco.area) for (const k of Object.keys(n.deco.area) as ("color" | "label")[]) if (n.deco.area[k] === undefined) delete n.deco.area[k];
 			return !same(before, JSON.stringify([n.text, n.deco, doc.styles]));
-		});
+		}, target);
 	}
 
 	private opt(label: string, on: boolean, action: () => void, disabled = false, kind = ""): HTMLButtonElement {
@@ -394,9 +474,33 @@ export class FormatPanel {
 	}
 
 	/** поле ввода прямо в ряду: имя стиля, подпись области */
-	private ask(label: string, value: string, done: (v: string) => void) {
-		this.asking = { label, value, done };
+	private ask(label: string, value: string, done: (v: string, node: MapNode) => void) {
+		this.confirming = null;
+		this.asking = { label, value, node: this.host.selected(), done };
 		this.refresh();
+	}
+
+	/** вопрос «да или нет» прямо в ряду */
+	private confirm(text: string, yes: string, onYes: () => void, onNo: () => void = () => {}) {
+		this.asking = null;
+		this.confirming = { text, yes, no: "Отмена", onYes, onNo };
+		this.refresh();
+	}
+
+	private renderConfirm() {
+		const c = this.confirming!;
+		const hint = this.opts.ownerDocument.createElement("span");
+		hint.className = "mappa-fmt-hint mappa-fmt-question";
+		hint.textContent = c.text;
+		this.opts.appendChild(hint);
+		const close = (yes: boolean) => {
+			this.confirming = null;
+			if (yes) c.onYes();
+			else c.onNo();
+			this.refresh();
+		};
+		this.opt(c.yes, false, () => close(true));
+		this.opt(c.no, false, () => close(false));
 	}
 
 	private renderAsk() {
@@ -409,10 +513,12 @@ export class FormatPanel {
 		input.value = a.value;
 		input.setAttribute("aria-label", a.label);
 		input.setAttribute("enterkeyhint", "done");
+		input.addEventListener("input", () => (a.value = input.value));
 		const finish = (ok: boolean) => {
 			const v = input.value.trim();
 			this.asking = null;
-			if (ok) a.done(v);
+			const node = a.node && this.host.doc().find(a.node.id) === a.node ? a.node : this.host.selected();
+			if (ok && node) a.done(v, node);
 			this.refresh();
 		};
 		input.addEventListener("keydown", (e) => {
@@ -427,10 +533,16 @@ export class FormatPanel {
 			}
 		});
 		this.opts.appendChild(input);
-		this.opt("Готово", false, () => finish(true));
+		// не «Готово»: наверху уже есть «Готово», которое закрывает карту
+		this.opt("Сохранить", false, () => finish(true));
 		this.opt("Отмена", false, () => finish(false));
 		input.focus({ preventScroll: true });
 	}
+}
+
+function* walk(n: MapNode): Generator<MapNode> {
+	yield n;
+	for (const c of n.children) yield* walk(c);
 }
 
 function cap(s: string): string {

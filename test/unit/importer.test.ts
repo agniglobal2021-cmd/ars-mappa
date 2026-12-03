@@ -183,3 +183,13 @@ describe("OPML и FreeMind", () => {
 		expect(() => run("карта.opml", strToU8("<opml><body><outline text='a'></body>"))).toThrow(ImportError);
 	});
 });
+
+describe("0.4.1: пустые темы и центр без названия", () => {
+	it("центр без названия — по имени файла, пустые темы не переносятся и попадают в отчёт", () => {
+		const src = `<?xml version="1.0"?><opml version="2.0"><body><outline text=""><outline text="   "/><outline text="Один"/><outline text=""><outline text="внутри"/></outline></outline></body></opml>`;
+		const r = run("Мой план.opml", strToU8(src));
+		expect(r.maps[0].title).toBe("Мой план");
+		expect(lines(r)).toEqual(["- Мой план", "\t- Один", "\t- ", "\t\t- внутри"]);
+		expect(r.skipped).toContain("пустые темы без текста — 1");
+	});
+});

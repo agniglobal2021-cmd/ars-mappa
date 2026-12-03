@@ -82,10 +82,10 @@ export class MapNode {
 		return false;
 	}
 
-	/** число всех потомков */
+	/** число мыслей под карточкой — пояснения не считаются: «+N» у свёрнутой ветки про мысли */
 	countDescendants(): number {
 		let c = 0;
-		for (const ch of this.children) c += 1 + ch.countDescendants();
+		for (const ch of this.children) if (!ch.isNote) c += 1 + ch.countDescendants();
 		return c;
 	}
 }

@@ -8,6 +8,8 @@ export interface CardInputHandlers {
 	onInput(): void;
 	/** Return (в многострочной — не бывает: там Return переносит строку) */
 	onEnter(): void;
+	/** многострочная: Return на пустой последней строке — правка закончена */
+	onFinish?(): void;
 	/** остальные клавиши: Tab, Escape, Backspace в пустой */
 	onKey(e: KeyboardEvent): void;
 	/** фокус ушёл из карточки */
@@ -87,7 +89,7 @@ export class CardInput {
 			const t = (e as InputEvent).inputType;
 			if (t === "insertParagraph" || t === "insertLineBreak") {
 				e.preventDefault();
-				if (this.multiline) this.insert("\n");
+				if (this.multiline) this.newline();
 				else this.h.onEnter();
 			}
 		});
@@ -112,7 +114,8 @@ export class CardInput {
 			}
 			if (e.key === "Enter" && this.multiline) {
 				e.preventDefault();
-				this.insert("\n");
+				if (e.shiftKey) this.insert("\n");
+				else this.newline();
 				return;
 			}
 			this.h.onKey(e);
@@ -142,6 +145,7 @@ export class CardInput {
 		el.removeAttribute("enterkeyhint");
 		el.removeAttribute("autocapitalize");
 		el.classList.remove("mappa-input", "is-blank");
+		el.style.minWidth = "";
 		delete el.dataset.placeholder;
 	}
 
@@ -221,11 +225,61 @@ export class CardInput {
 	}
 
 	/** пустая — показать подсказку; лишний <br> от браузера убрать */
+	/** Return в пояснении — новая строка; второй Return подряд в конце — конец правки
+	 *  (на iPhone нет Esc, а коснуться мимо карточки не всегда удобно) */
+	private newline() {
+		const v = this.value;
+		if (this.h.onFinish && this.caretAtEnd() && (v === "" || v.endsWith("\n"))) {
+			if (v.endsWith("\n")) {
+				this.value = v.replace(/\n+$/, "");
+				this.caretToEnd();
+			}
+			this.h.onFinish();
+			return;
+		}
+		this.insert("\n");
+	}
+
+	private caretAtEnd(): boolean {
+		const el = this.el;
+		const sel = el?.ownerDocument.getSelection();
+		if (!el || !sel || !sel.rangeCount) return false;
+		const r = sel.getRangeAt(0);
+		if (!r.collapsed || !el.contains(r.endContainer)) return false;
+		const tail = el.ownerDocument.createRange();
+		tail.selectNodeContents(el);
+		tail.setStart(r.endContainer, r.endOffset);
+		return tail.toString().replace(/\n/g, "") === "";
+	}
+
 	private markBlank() {
 		const el = this.el;
 		if (!el) return;
 		const blank = this.value === "";
 		if (blank && el.childNodes.length && !this.multiline) el.textContent = "";
 		el.classList.toggle("is-blank", blank);
+		this.fitPlaceholder(blank);
 	}
+
+	/** пустая карточка шириной с подсказку: «Тема карты» готическим шрифтом не влезала в 3 буквы */
+	private fitPlaceholder(blank: boolean) {
+		const el = this.el;
+		if (!el) return;
+		if (!blank) {
+			el.style.minWidth = "";
+			return;
+		}
+		const ph = el.dataset.placeholder ?? "";
+		const view = el.ownerDocument.defaultView;
+		const c = (CardInput.measure ??= el.ownerDocument.createElement("canvas")).getContext("2d");
+		if (!ph || !view || !c) return;
+		const cs = view.getComputedStyle(el, "::before");
+		c.font = cs.font || `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+		let w = c.measureText(ph).width;
+		const ls = parseFloat(cs.letterSpacing);
+		if (isFinite(ls)) w += ls * [...ph].length;
+		el.style.minWidth = `${Math.ceil(w) + 2}px`;
+	}
+
+	private static measure: HTMLCanvasElement | null = null;
 }

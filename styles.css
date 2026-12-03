@@ -197,6 +197,8 @@ body {
 	--mappa-t-gray: var(--ars-soot, #4b4642);
 	--mappa-tint: 17%;
 	--mappa-area-tint: 10%;
+	/* текст на залитой карточке: светлый пергамент — на тёмных пигментах лист был слишком тёмным */
+	--mappa-on-tone: #f2e9d4;
 }
 .theme-dark {
 	--mappa-t-red: var(--ars-cinnabar, #cf6a52);
@@ -209,6 +211,7 @@ body {
 	--mappa-t-gray: var(--ars-soot, #b8afa8);
 	--mappa-tint: 22%;
 	--mappa-area-tint: 13%;
+	--mappa-on-tone: #1f1915;
 }
 
 /* цвет карточки: светлая заливка этим цветом и рамка; кромка ветки остаётся цветом ветки */
@@ -225,10 +228,10 @@ body {
 	background-color: color-mix(in srgb, var(--mappa-tone) var(--mappa-tint), var(--mappa-page));
 	box-shadow: 3px 3px 0 var(--mappa-shadow), inset 0 0 0 3px color-mix(in srgb, var(--mappa-tone) var(--mappa-tint), var(--mappa-page)), inset 0 0 0 4px var(--mappa-tone-frame);
 }
-/* залить целиком: текст цветом листа */
+/* залить целиком: светлый текст на тёмном пигменте (в тёмной теме — наоборот) */
 .mappa-stage .mappa-node.has-tone.is-solid {
 	background-color: var(--mappa-tone);
-	color: var(--mappa-page);
+	color: var(--mappa-on-tone);
 	border-top-color: var(--mappa-tone);
 	border-bottom-color: var(--mappa-tone);
 }
@@ -250,7 +253,8 @@ body {
 }
 .mappa-stage .mappa-node.has-tone.is-solid[data-shape="oval"] { border-color: var(--mappa-tone); }
 /* форма: просто текст — без рамки, подчёркнут цветом ветки; линия приходит к подчёркиванию */
-.mappa-stage .mappa-node[data-shape="text"]:is(.is-l1, .is-deep, .is-root) {
+/* дверь в другое древо остаётся карточкой с колодой: надписью её не отличить от простой мысли */
+.mappa-stage .mappa-node[data-shape="text"]:is(.is-l1, .is-deep, .is-root):not(.is-door) {
 	background: none;
 	border: 0;
 	border-bottom: 2px solid var(--mappa-tone, var(--mappa-branch));
@@ -298,7 +302,7 @@ body {
 	border-radius: 0;
 	box-shadow: 1px 1px 0 var(--mappa-shadow);
 }
-.mappa-stage .mappa-node.is-note.is-solid { color: var(--mappa-page); background-color: var(--mappa-tone); }
+.mappa-stage .mappa-node.is-note.is-solid { color: var(--mappa-on-tone); background-color: var(--mappa-tone); }
 .mappa-node.is-note .mappa-icon { align-self: flex-start; margin-top: .1em; }
 /* свёрнутые пояснения — «i» в верхнем углу карточки со стороны родителя: с другой стороны стоит «+» */
 .mappa-note-badge {
@@ -659,10 +663,11 @@ body {
 	user-select: none;
 }
 .mappa-handle[data-side="left"] { transform: translate(-100%, -50%); }
+/* зона касания чуть шире кнопки, но не до соседней карточки (место «+» выбирается с таким запасом) */
 .mappa-handle::before {
 	content: "";
 	position: absolute;
-	inset: -8px;
+	inset: -5px;
 }
 .mappa-handle.is-pressed {
 	border-color: var(--mappa-btn-sh) var(--mappa-btn-hi) var(--mappa-btn-hi) var(--mappa-btn-sh);
@@ -779,6 +784,8 @@ body {
 	box-shadow: 1px 0 0 var(--mappa-face-hi);
 }
 .mappa-fmt-hint { color: var(--mappa-muted); font-size: 12px; padding: 0 4px; }
+/* вопрос в ряду («Стиль уже есть. Заменить?») — тёмным, чтобы его прочли */
+.mappa-fmt-question { color: var(--mappa-ink); white-space: nowrap; }
 
 /* цвет — квадратик пигмента */
 .mappa-fmt-swatch { width: 38px; padding: 0; }
@@ -821,7 +828,7 @@ body {
 	background-color: color-mix(in srgb, var(--mappa-tone) var(--mappa-tint), var(--mappa-card));
 	border-color: color-mix(in srgb, var(--mappa-tone) 72%, var(--mappa-frame));
 }
-.mappa-fmt-style-chip.has-tone.is-solid { background-color: var(--mappa-tone); color: var(--mappa-page); border-color: var(--mappa-tone); }
+.mappa-fmt-style-chip.has-tone.is-solid { background-color: var(--mappa-tone); color: var(--mappa-on-tone); border-color: var(--mappa-tone); }
 .mappa-fmt-style-chip[data-shape="oval"] { border-radius: 999px; }
 .mappa-fmt-style-chip[data-shape="text"] { background: none; border: 0; border-bottom: 2px solid var(--mappa-tone, var(--mappa-ink)); }
 .mappa-fmt-style-chip.is-bold { font-weight: 700; }
@@ -1299,6 +1306,8 @@ body {
 .mappa-import-report ul { margin: 0 0 1em; padding-left: 1.3em; }
 .mappa-import-report li { margin-bottom: .3em; }
 .mappa-import-report .mappa-import-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 1em; }
+.mappa-import-report .mappa-import-maps { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin: 0 0 1em; }
+.mappa-import-report .mappa-import-map { justify-content: flex-start; text-align: left; white-space: normal; height: auto; min-height: 36px; }
 
 .mappa-maps-error {
 	margin: 24px;

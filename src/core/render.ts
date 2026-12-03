@@ -140,8 +140,11 @@ export class MapCanvas {
 			const el = this.stage.ownerDocument.createElement("div");
 			this.stage.appendChild(el);
 			const look = this.lookOf(node);
-			// цвет и узор линии — у ветки и всего, что на ней, пока глубже не задали свои
-			const branch = look.lineColor ? toneVar(look.lineColor) : inherited.branch || branchColor(node);
+			// цвет и узор линии — у ветки и всего, что на ней, пока глубже не задали свои.
+			// Цвет карточки первого уровня красит и её ветку: красная карточка на охристой ветке пестрит
+			const own = look.lineColor && look.lineColor !== "branch" ? toneVar(look.lineColor) : "";
+			const firstTone = node.depth === 1 && look.color && !node.isNote ? toneVar(look.color) : "";
+			const branch = own || firstTone || inherited.branch || branchColor(node);
 			const line = { pattern: look.linePattern ?? inherited.line.pattern, width: look.lineWidth ?? inherited.line.width };
 			const ln: LNode = {
 				id: node.id,
@@ -162,7 +165,7 @@ export class MapCanvas {
 			this.entries.set(node.id, entry);
 			this.fill(el, node);
 			// у центра цвет ветки свой у каждой ветки первого уровня, если центр не задал общий
-			const next = { branch: node.isRoot ? (look.lineColor ? toneVar(look.lineColor) : "") : branch, line };
+			const next = { branch: node.isRoot ? own : branch, line };
 			// пояснения висят под карточкой; свёрнутые — значком «i»
 			const notes = node.children.filter((c) => c.isNote && c.deco.note !== "folded");
 			if (notes.length) ln.notes = notes.map((c) => build(c, next));
@@ -284,7 +287,7 @@ export class MapCanvas {
 		if (look.color && look.solid) el.classList.add("is-solid");
 		if (look.shape && look.shape !== "frame") el.dataset.shape = look.shape;
 		else delete el.dataset.shape;
-		if (look.size) {
+		if (look.size && look.size !== "normal") {
 			el.dataset.size = look.size;
 			el.style.setProperty("--mappa-scale", String(SIZE_SCALE[look.size] ?? 1));
 		} else {

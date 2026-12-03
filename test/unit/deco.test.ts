@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { effectiveStyles, parseMarks, resolveLook, toggleWrap, tokenize, wrapsOf } from "../../src/core/deco";
+import { effectiveStyles, parseMarks, plainLook, resolveLook, toggleWrap, tokenize, wrapsOf } from "../../src/core/deco";
 import { editText, splitNote } from "../../src/core/model";
 import { findMapBlocks, parseList, parseMapAt, replaceMapBlock, serializeDoc } from "../../src/core/parse";
 
@@ -126,5 +126,37 @@ describe("многострочные пояснения", () => {
 		const again = parseList(lines).root.children[0].children[0];
 		expect(again.children.length).toBe(0);
 		expect(editText(again, true)).toBe("Первая\n\nвторая\n- не пункт");
+	});
+});
+
+describe("0.4.1: отмены поверх стиля и прощённые ошибки записи", () => {
+	it("«обычно», «пусто», «обычная», «ветки» читаются и пишутся обратно", () => {
+		const m = parseMarks("стиль:Раздел размер:обычно значок:пусто линия:обычная,ветки");
+		expect(m.deco).toMatchObject({ style: "Раздел", size: "normal", icon: "", lineWidth: "normal", lineColor: "branch" });
+		expect(m.deco.unknown).toBeUndefined();
+		const doc = parseList(["- Центр", "\t- мысль %%@стиль:Раздел размер:обычно значок:пусто линия:обычная,ветки%%"]);
+		expect(serializeDoc(doc)[1]).toBe("\t- мысль %%@стиль:Раздел размер:обычно значок:пусто линия:обычная,ветки%%");
+	});
+
+	it("отмена побеждает стиль, а в новый стиль не попадает", () => {
+		const styles = effectiveStyles([]);
+		const look = resolveLook(parseMarks("стиль:Вопрос значок:пусто").deco, styles);
+		expect(look.icon).toBe("");
+		expect(look.shape).toBe("oval");
+		expect(plainLook({ ...look, size: "normal", lineColor: "branch", solid: false, shape: "frame" })).toEqual({ color: "red", linePattern: "dash" });
+	});
+
+	it("значок «нет» — это значок, а не отмена", () => {
+		expect(parseMarks("значок:нет").deco.icon).toBe("нет");
+	});
+
+	it("область с лишним двоеточием перед подписью рисуется", () => {
+		expect(parseMarks("область:охра:«Утро»").deco.area).toEqual({ color: "ochre", label: "Утро" });
+		expect(parseMarks("область:охра«Утро»").deco.area).toEqual({ color: "ochre", label: "Утро" });
+	});
+
+	it("«+N» у свёрнутой ветки — без пояснений", () => {
+		const doc = parseList(["- Центр", "\t- мысль", "\t\t- пояснение %%@пояснение%%", "\t\t- ветка", "\t\t\t- лист"]);
+		expect(doc.root.children[0].countDescendants()).toBe(2);
 	});
 });

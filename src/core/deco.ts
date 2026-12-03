@@ -10,6 +10,7 @@
 //   размер:мелко|крупно|заголовок, жирно, курсив
 //   значок:книга           — значок перед текстом
 //   линия:пунктир,толстая,киноварь — линия к этой ветке и всему, что на ней
+//   размер:обычно, значок:пусто, линия:обычная,ветки — отменить то, что дал стиль
 //   пояснение, пояснение:свёрнуто — мысль-наклейка без линии
 //   область:охра«Подпись»  — цветной фон под веткой с подписью
 // Незнакомые слова (от будущих версий) сохраняются как есть.
@@ -22,9 +23,13 @@
 
 export type Tone = "red" | "orange" | "ochre" | "green" | "blue" | "purple" | "brown" | "gray";
 export type Shape = "frame" | "oval" | "text";
-export type Size = "small" | "big" | "title";
+/** normal — «Обычно» поверх стиля, который делает крупно или мелко */
+export type Size = "small" | "big" | "title" | "normal";
 export type LinePattern = "solid" | "dash" | "dot";
-export type LineWidth = "thin" | "thick";
+/** normal — обычная толщина поверх стиля или толстой ветки выше */
+export type LineWidth = "thin" | "thick" | "normal";
+/** branch — «Цвет ветки» поверх стиля, который красит линию */
+export type LineColor = Tone | "branch";
 
 /** палитра под тему Ars Memoria: пигменты старых рукописей — цвет должен значить смысл */
 export const TONES: { id: Tone; name: string; aliases: string[] }[] = [
@@ -44,7 +49,7 @@ export const SHAPES: { id: Shape; name: string }[] = [
 	{ id: "text", name: "текст" },
 ];
 
-export const SIZES: { id: Size; name: string }[] = [
+export const SIZES: { id: Exclude<Size, "normal">; name: string }[] = [
 	{ id: "small", name: "мелко" },
 	{ id: "big", name: "крупно" },
 	{ id: "title", name: "заголовок" },
@@ -59,6 +64,7 @@ export const PATTERNS: { id: LinePattern; name: string }[] = [
 export const WIDTHS: { id: LineWidth; name: string }[] = [
 	{ id: "thin", name: "тонкая" },
 	{ id: "thick", name: "толстая" },
+	{ id: "normal", name: "обычная" },
 ];
 
 /** значки: имя в заметке → подпись в панели */
@@ -90,10 +96,11 @@ export interface Look {
 	size?: Size;
 	bold?: boolean;
 	italic?: boolean;
+	/** "" — без значка поверх стиля со значком */
 	icon?: string;
 	linePattern?: LinePattern;
 	lineWidth?: LineWidth;
-	lineColor?: Tone;
+	lineColor?: LineColor;
 }
 
 /** всё оформление мысли */
@@ -228,14 +235,14 @@ function readToken(tok: string, d: Deco): boolean {
 			return true;
 		}
 		case "размер": {
-			const s = byName(SIZES, v);
+			const s = v === "обычно" || v === "обычный" ? "normal" : byName(SIZES, v);
 			if (!s) return false;
 			d.size = s;
 			return true;
 		}
 		case "значок": {
-			const i = iconOf(v);
-			if (!i) return false;
+			const i = v === "пусто" || v === "без" ? "" : iconOf(v);
+			if (i === undefined) return false;
 			d.icon = i;
 			return true;
 		}
@@ -246,7 +253,7 @@ function readToken(tok: string, d: Deco): boolean {
 				if (!p) continue;
 				const pat = byName(PATTERNS, p);
 				const w = byName(WIDTHS, p);
-				const t = toneOf(p);
+				const t: LineColor | undefined = p === "ветки" || p === "ветка" ? "branch" : toneOf(p);
 				if (pat) d.linePattern = pat;
 				else if (w) d.lineWidth = w;
 				else if (t) d.lineColor = t;
@@ -262,8 +269,10 @@ function readToken(tok: string, d: Deco): boolean {
 			const am = /^([^«]*)(?:«([\s\S]*)»)?$/.exec(value);
 			if (!am) return false;
 			const area: { color?: Tone; label?: string } = {};
-			if (am[1].trim()) {
-				const t = toneOf(am[1]);
+			// «область:охра:«Подпись»» — лишнее двоеточие перед подписью прощается
+			const colorWord = am[1].replace(/:\s*$/, "").trim();
+			if (colorWord) {
+				const t = toneOf(colorWord);
 				if (!t) return false;
 				area.color = t;
 			}
@@ -308,14 +317,15 @@ export function lookTokens(l: Look): string[] {
 	if (l.solid === true) out.push("заливка:сплошная");
 	else if (l.solid === false) out.push("заливка:светлая");
 	if (l.shape) out.push(`форма:${nameOf(SHAPES, l.shape)}`);
-	if (l.size) out.push(`размер:${nameOf(SIZES, l.size)}`);
+	if (l.size) out.push(`размер:${l.size === "normal" ? "обычно" : nameOf(SIZES, l.size)}`);
 	if (l.bold) out.push("жирно");
 	if (l.italic) out.push("курсив");
 	if (l.icon) out.push(`значок:${l.icon}`);
+	else if (l.icon === "") out.push("значок:пусто");
 	const line: string[] = [];
 	if (l.linePattern) line.push(nameOf(PATTERNS, l.linePattern));
 	if (l.lineWidth) line.push(nameOf(WIDTHS, l.lineWidth));
-	if (l.lineColor) line.push(toneName(l.lineColor));
+	if (l.lineColor) line.push(l.lineColor === "branch" ? "ветки" : toneName(l.lineColor));
 	if (line.length) out.push(`линия:${line.join(",")}`);
 	return out;
 }
@@ -400,6 +410,20 @@ export function findStyle(styles: StyleDef[], name: string): StyleDef | undefine
 
 export function isBuiltinStyle(name: string): boolean {
 	return BUILTIN_STYLES.some((s) => sameName(s.name, name));
+}
+
+/** вид без отмен: «обычно», «пусто», «ветки», светлая заливка и рамка — это «ничего».
+ *  Нужен, когда вид карточки становится стилем */
+export function plainLook(l: Look): Look {
+	const out: Look = { ...l };
+	if (out.size === "normal") delete out.size;
+	if (out.icon === "") delete out.icon;
+	if (out.lineColor === "branch") delete out.lineColor;
+	if (out.lineWidth === "normal") delete out.lineWidth;
+	if (out.solid === false) delete out.solid;
+	if (out.shape === "frame") delete out.shape;
+	if (out.linePattern === "solid") delete out.linePattern;
+	return out;
 }
 
 /** стиль, поверх — своё у мысли */
