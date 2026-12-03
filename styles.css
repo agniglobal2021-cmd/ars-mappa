@@ -1673,6 +1673,9 @@ body.ars-no-grain .mappa-grain { display: none; }
 .mappa-sheet-add { flex: none; }
 .mappa-sheet-item { width: 100%; text-align: left; }
 .mappa-sheet-note { font-size: 13px; line-height: 1.4; color: var(--mappa-muted); }
+/* «Влить» (0.6.2): почему нельзя — заметно, но без крика; подтверждение — две равные кнопки */
+.mappa-sheet-note.is-warn { color: var(--mappa-ink); padding-left: 8px; border-left: 3px solid var(--mappa-accent); }
+.mappa-sheet-confirm .mappa-btn { flex: 1 1 0; }
 .mappa-sheet-tasks { display: flex; flex-direction: column; gap: 4px; }
 .mappa-sheet-task { display: flex; align-items: stretch; gap: 8px; min-height: 44px; }
 .mappa-sheet-task.is-done { opacity: .45; }
@@ -1779,6 +1782,14 @@ body.ars-no-grain .mappa-grain { display: none; }
 .mappa-picker-name { font-weight: 700; }
 .mappa-picker-rest { color: var(--text-muted); }
 .mappa-picker-item.is-recent .mappa-picker-name::before { content: "↺ "; color: var(--text-faint); font-weight: 400; }
+
+/* окно «Как соединить?» (0.6.2): «Дверью» и «Влить» — крупно, под каждой — что будет */
+.modal.mappa-join .modal-content { display: flex; flex-direction: column; gap: 6px; }
+.mappa-join-lead { margin: 0 0 6px; font-size: 15px; line-height: 1.4; }
+.mappa-join button { width: 100%; min-height: 44px; }
+.mappa-join button:disabled { opacity: .5; }
+.mappa-join-hint { margin: 0 0 8px; font-size: 13px; line-height: 1.4; color: var(--text-muted); }
+.mappa-join-hint.is-warn { color: var(--text-normal); padding-left: 8px; border-left: 3px solid var(--text-accent); }
 
 /* долгое касание карточки не вызывает меню iOS */
 .mappa-viewport { -webkit-touch-callout: none; }

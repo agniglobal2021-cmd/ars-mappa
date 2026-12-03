@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { linkDisplay, parseInline, plainText, renderInline, sanitizeFileName } from "../../src/core/inline";
+import { linkDisplay, parseInline, plainText, renderInline, rewriteWikilinks, sanitizeFileName } from "../../src/core/inline";
 
 describe("parseInline", () => {
 	it("жирный, курсив, зачёркнутый, выделение, код", () => {
@@ -66,5 +66,30 @@ describe("renderInline", () => {
 		expect(a.dataset.href).toBe("Заметка");
 		expect(a.classList.contains("is-unresolved")).toBe(true);
 		expect(el.querySelector("strong")!.textContent).toBe("жирный");
+	});
+});
+
+describe("rewriteWikilinks", () => {
+	it("переписывает ссылки на нужную заметку, остальные и вставки не трогает", () => {
+		const text = "см. [[Старая]] и [[Старая|подпись]], ![[Старая]], [[Другая]] и [[Старая#Раздел]]";
+		const res = rewriteWikilinks(text, (l) => (l.embed || l.target !== "Старая" ? null : `[[Новая#^id1|${l.alias ?? l.target}]]`));
+		expect(res.count).toBe(2);
+		expect(res.text).toBe("см. [[Новая#^id1|Старая]] и [[Новая#^id1|подпись]], ![[Старая]], [[Другая]] и [[Старая#Раздел]]");
+	});
+
+	it("код, блоки кода и защищённые скобки ссылками не считаются", () => {
+		const text = "`[[Старая]]` и \\[[Старая]] и\n```\n[[Старая]]\n```\nа вот [[Старая]]";
+		const seen: string[] = [];
+		const res = rewriteWikilinks(text, (l) => {
+			seen.push(l.raw);
+			return "[[Х]]";
+		});
+		expect(seen).toEqual(["[[Старая]]"]);
+		expect(res.text.endsWith("а вот [[Х]]")).toBe(true);
+		expect(res.text.startsWith("`[[Старая]]` и \\[[Старая]]")).toBe(true);
+	});
+
+	it("без ссылок текст возвращается как есть", () => {
+		expect(rewriteWikilinks("просто текст", () => "x")).toEqual({ text: "просто текст", count: 0 });
 	});
 });

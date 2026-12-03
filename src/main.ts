@@ -38,6 +38,7 @@ import { pillField, refreshPills, registerPills } from "./obsidian/pills";
 import { revealInView, mapField } from "./obsidian/livePreview";
 import { MapIndex } from "./obsidian/mapIndex";
 import { MAP_VIEW, MapView } from "./obsidian/mapView";
+import { Merger } from "./obsidian/merge";
 import { MapModal, freePath } from "./obsidian/modal";
 import { registerReading } from "./obsidian/reading";
 import { ImportReport } from "./obsidian/importReport";
@@ -84,6 +85,8 @@ export default class MappaPlugin extends Plugin {
 	readonly index = new MapIndex(this);
 	/** привязка строк и заметок к узлам карт (0.6.0) */
 	readonly binder = new Binder(this);
+	/** «Влить» (0.6.2): древо за дверью становится частью карты */
+	readonly merger = new Merger(this);
 	/** открытые правки во весь экран — им говорят, что двери и входы поменялись */
 	readonly sessions = new Set<MapSession<MapTarget>>();
 	/** вклейки на экране — перерисовать, когда двери поменялись */
@@ -470,7 +473,7 @@ export default class MappaPlugin extends Plugin {
 	}
 
 	/** заметки-деревья, в которые можно попасть из этой дверями (с ней самой) — к ним прикрепить нельзя: вышел бы круг */
-	private treesBelow(path: string): Set<string> {
+	treesBelow(path: string): Set<string> {
 		const out = new Set<string>([path]);
 		const queue = [path];
 		while (queue.length) {
@@ -488,7 +491,8 @@ export default class MappaPlugin extends Plugin {
 		return out;
 	}
 
-	/** «Частью древа…»: под выбранной мыслью другого древа — дверь в это древо. Вернуть подпись той мысли */
+	/** «Частью древа…»: под выбранной мыслью другого древа — дверь в это древо (или древо вливается туда).
+	 *  Вернуть подпись той мысли */
 	attachTree(file: TFile, doc: MapDoc): Promise<string | null> {
 		const below = this.treesBelow(file.path);
 		return new Promise((resolve) => {
@@ -496,7 +500,7 @@ export default class MappaPlugin extends Plugin {
 				this,
 				async (hit) => {
 					try {
-						resolve(await this.addDoor(hit, file, doc));
+						resolve(await this.attachAt(hit, file, doc));
 					} catch (err) {
 						this.reportError("не удалось прикрепить древо", err);
 						resolve(null);
@@ -507,7 +511,43 @@ export default class MappaPlugin extends Plugin {
 		});
 	}
 
-	private async addDoor(hit: NodeHit, file: TFile, doc: MapDoc): Promise<string | null> {
+	/** мысль выбрана: спросить, как соединить — дверью или влить, и сделать */
+	private async attachAt(hit: NodeHit, file: TFile, doc: MapDoc): Promise<string | null> {
+		const dest = this.app.vault.getAbstractFileByPath(hit.map.path);
+		if (!(dest instanceof TFile)) return null;
+		const name = hit.node.chain[hit.node.chain.length - 1] ?? "";
+		const label = plainText(doc.rootLabel()) || file.basename;
+		const how = await this.merger.askHow(label, name || hit.map.title, this.merger.checkAttach(file, dest.path));
+		if (how === null) return null;
+		if (how === "door") return (await this.addDoor(hit, file, doc))?.name ?? null;
+		return this.attachByMerge(hit, file, doc);
+	}
+
+	/** дверь под выбранной мыслью, а за ней — влить: открыть ту карту на новой двери и вливать так же, как из листа карточки */
+	private async attachByMerge(hit: NodeHit, file: TFile, doc: MapDoc): Promise<string | null> {
+		const door = await this.addDoor(hit, file, doc, true);
+		if (!door) return null;
+		const match = (r: MapTarget) => r.file?.path === hit.map.path && r.index === hit.map.index;
+		await this.binder.openNode({ map: hit.map, node: { ...hit.node, path: door.path } });
+		const session = await this.sessionShowing(match);
+		const ok = session ? await session.mergeAt(door.path) : false;
+		if (!ok) {
+			new Notice(`Mappa: дверь в «${file.basename}» поставлена, но влить не вышло. Влить можно позже: коснись двери → «Влить древо сюда»`, 9000);
+		}
+		return door.name;
+	}
+
+	/** сессия, в которой сейчас открыта эта карта (она только что открывалась — подождать, пока встанет) */
+	private async sessionShowing(match: (r: MapTarget) => boolean): Promise<MapSession<MapTarget> | null> {
+		for (let i = 0; i < 60; i++) {
+			for (const s of this.sessions) if (s.shows(match)) return s;
+			await new Promise((r) => window.setTimeout(r, 50));
+		}
+		return null;
+	}
+
+	/** дверь в это древо — последней веткой выбранной мысли; вернуть подпись мысли и путь двери */
+	private async addDoor(hit: NodeHit, file: TFile, doc: MapDoc, quiet = false): Promise<{ name: string; path: number[] } | null> {
 		const dest = this.app.vault.getAbstractFileByPath(hit.map.path);
 		if (!(dest instanceof TFile)) return null;
 		const label = plainText(doc.rootLabel()).replace(/[|[\]]/g, " ").replace(/\s+/g, " ").trim();
@@ -515,9 +555,9 @@ export default class MappaPlugin extends Plugin {
 		const link = !label || linktext === label ? `[[${linktext}]]` : `[[${linktext}|${label}]]`;
 		const name = hit.node.chain[hit.node.chain.length - 1] ?? "";
 		const match = (r: MapTarget) => r.file?.path === dest.path && r.index === hit.map.index;
-		let done = false;
-		for (const s of this.sessions) if (!done && s.appendChild(match, hit.node.path, link)) done = true;
-		if (!done) {
+		let path: number[] | null = null;
+		for (const s of this.sessions) if (!path) path = s.appendChild(match, hit.node.path, link);
+		if (!path) {
 			const target = new MapTarget(this.app, dest, hit.map.index);
 			const text = await target.read();
 			const parsed = text !== null ? parseMapAt(text, hit.map.index, { fallbackTitle: dest.basename, defaultUseTab: this.useTabs() }) : null;
@@ -526,12 +566,14 @@ export default class MappaPlugin extends Plugin {
 				new Notice("Mappa: мысль не нашлась — карту поменяли. Попробуй ещё раз.");
 				return null;
 			}
-			parsed.doc.addChild(node).text = link;
+			const added = parsed.doc.addChild(node);
+			added.text = link;
+			path = parsed.doc.pathOf(added);
 			if (!(await target.write(serializeDoc(parsed.doc)))) return null;
 		}
 		await this.index.update(dest);
-		new Notice(`«${label || file.basename}» — теперь ветвь «${name}» (${hit.map.title})`);
-		return name;
+		if (!quiet) new Notice(`«${label || file.basename}» — теперь ветвь «${name}» (${hit.map.title})`);
+		return { name, path };
 	}
 
 	/** связь мысли с узлом другого древа: первая ссылка [[Карта#^id]] в её тексте */

@@ -5,6 +5,7 @@
 
 import { BranchTask } from "./binding";
 import { EditorOptions, MapEditor, TrailItem } from "./editor";
+import { GraftResult } from "./graft";
 import { plainText } from "./inline";
 import { MapDoc, MapNode } from "./model";
 import { DoorInfo } from "./render";
@@ -20,7 +21,8 @@ export interface Entrance<R> {
 
 export interface SessionStore<R> {
 	load(ref: R): Promise<MapDoc | null>;
-	save(ref: R, doc: MapDoc): Promise<void>;
+	/** false — карта не записалась (молчание, как и void, значит «записалась») */
+	save(ref: R, doc: MapDoc): Promise<boolean | void>;
 	same(a: R, b: R): boolean;
 	/** куда ведёт дверь; null — ссылка не на древо */
 	door(target: string, from: R): R | null;
@@ -43,6 +45,15 @@ export interface SessionStore<R> {
 	attach?(from: R, doc: MapDoc): Promise<string | null>;
 	/** связь мысли с узлом другого древа */
 	nodeLink?(from: R, node: MapNode): { label: string; ref: R; path: number[] } | null;
+	// ── «Влить» (0.6.2) ──
+	/** почему древо за дверью влить нельзя (одной фразой); null — можно */
+	mergeCheck?(from: R, target: string, node: MapNode, doc: MapDoc): string | null;
+	/** свежее древо за дверью — из хранилища; error — отказ; token — для отмены */
+	mergePrepare?(from: R, target: string, node: MapNode, doc: MapDoc): Promise<{ doc: MapDoc; token: string } | { error: string }>;
+	/** карта с влитым древом уже записана: ссылки — на новое место, вложенная заметка — в корзину; false — не всё вышло */
+	merged?(from: R, token: string, result: GraftResult, doorBid: string | null, doorPath: number[]): Promise<boolean>;
+	/** «Влить» отменили: вернуть заметку и ссылки */
+	unMerge?(token: string): void;
 }
 
 export interface SessionHost<R> {
@@ -108,6 +119,8 @@ export class MapSession<R> {
 	private saving: Promise<void> = Promise.resolve();
 	private busy = false;
 	private closed = false;
+	/** открыто во вкладке: «Готово» не нужно — и после перехода между деревьями тоже */
+	private inTab = false;
 
 	constructor(
 		private readonly parent: HTMLElement,
@@ -118,6 +131,7 @@ export class MapSession<R> {
 	/** первое древо — сразу, в том же касании: так iOS покажет клавиатуру.
 	 *  parents — деревья, через которые сюда пришли (дверь во вклейке) */
 	start(ref: R, doc: MapDoc, opts: EditorOptions = {}, parents: ParentFrame<R>[] = []) {
+		this.inTab = !!opts.inTab;
 		const frames = parents.map((p) => {
 			const f = this.frame(p.ref, p.doc);
 			f.selectPath = p.selectPath;
@@ -200,8 +214,8 @@ export class MapSession<R> {
 	}
 
 	/** мысль под узлом открытого древа (дверь из «Частью древа…»): в заметку ляжет со своей записью */
-	appendChild(match: (ref: R) => boolean, path: number[], text: string): boolean {
-		if (!this.shows(match) || this.busy) return false;
+	appendChild(match: (ref: R) => boolean, path: number[], text: string): number[] | null {
+		if (!this.shows(match) || this.busy) return null;
 		return this.editor!.appendChildText(path, text);
 	}
 
@@ -238,11 +252,24 @@ export class MapSession<R> {
 				onUp: () => void this.up(),
 				onAttach: store.attach
 					? async () => {
+							// карта должна лежать в заметке уже со всем, что в ней есть: «Влить» читает и меняет заметки
+							await this.saveNow();
 							const where = await store.attach!(ref, ed.map);
 							if (where) this.renderEntrances();
 							return where;
 						}
 					: undefined,
+				mergeCheck: store.mergeCheck ? (t, node, d) => store.mergeCheck!(ref, t, node, d) : undefined,
+				onMergePrepare: store.mergePrepare ? (t, node, d) => store.mergePrepare!(ref, t, node, d) : undefined,
+				onMerged: store.merged
+					? async (token, res, bid, path) => {
+							const ok = await store.merged!(ref, token, res, bid, path);
+							this.renderEntrances();
+							return ok;
+						}
+					: undefined,
+				onUndoMerge: store.unMerge ? (token) => store.unMerge!(token) : undefined,
+				saveNow: () => this.saveNow(),
 				linkOf: store.nodeLink
 					? (node) => {
 							const l = store.nodeLink!(ref, node);
@@ -272,7 +299,7 @@ export class MapSession<R> {
 		}
 		if (this.dirty) {
 			this.dirty = false;
-			this.write(frame.ref, frame.doc);
+			void this.write(frame.ref, frame.doc);
 		}
 	}
 
@@ -319,7 +346,7 @@ export class MapSession<R> {
 			this.frames = next;
 			ed.destroy();
 			this.editor = null;
-			this.mount(target, doc, { selectPath, arrive });
+			this.mount(target, doc, { selectPath, arrive, inTab: this.inTab });
 		} catch (err) {
 			console.error("Mappa: переход между деревьями", err);
 			this.host.onError?.("не удалось открыть древо");
@@ -398,16 +425,51 @@ export class MapSession<R> {
 			const cur = this.current;
 			if (!this.dirty || !cur || !this.editor) return;
 			this.dirty = false;
-			this.write(cur.ref, this.editor.committedDoc());
+			void this.write(cur.ref, this.editor.committedDoc());
 		}, SAVE_DELAY);
 	}
 
-	private write(ref: R, doc: MapDoc) {
-		this.saving = this.saving
-			.then(() => this.store.save(ref, doc))
-			.catch((err) => {
+	/** записать сейчас и вернуть, получилось ли; записи идут друг за другом, в том порядке, в каком их попросили */
+	private write(ref: R, doc: MapDoc): Promise<boolean> {
+		const run = this.saving.then(async () => {
+			try {
+				return (await this.store.save(ref, doc)) !== false;
+			} catch (err) {
 				console.error("Mappa: запись карты", err);
 				this.host.onError?.("не удалось записать карту");
-			});
+				return false;
+			}
+		});
+		this.saving = run.then(() => undefined);
+		return run;
+	}
+
+	/** записать карту прямо сейчас и дождаться записи; false — не записалась (или карты уже нет на экране) */
+	saveNow(): Promise<boolean> {
+		const cur = this.current;
+		const ed = this.editor;
+		if (this.closed || !cur || !ed) return Promise.resolve(false);
+		ed.flush();
+		if (this.timer !== null) {
+			window.clearTimeout(this.timer);
+			this.timer = null;
+		}
+		this.dirty = false;
+		return this.write(cur.ref, ed.committedDoc());
+	}
+
+	/** влить древо за дверью, что на этом пути открытой карты (дверь только что добавили из «Частью древа…») */
+	async mergeAt(path: number[]): Promise<boolean> {
+		// пока идёт переход между деревьями, редактор меняется: подождать, пока осядет
+		for (let i = 0; i < 40 && this.busy && !this.closed; i++) await new Promise((r) => window.setTimeout(r, 50));
+		if (this.closed || this.busy || !this.editor) return false;
+		return this.editor.mergeAt(path);
+	}
+
+	/** древа, которое открыто сейчас, больше нет (влили в другое): пришли через дверь — назад в то древо, иначе закрыть окно
+	 *  (вкладку, где древо было единственным, закрывает тот, кто его убрал) */
+	dismiss() {
+		if (this.frames.length > 1) void this.up();
+		else this.host.onDone();
 	}
 }

@@ -6,10 +6,12 @@
 // Этот модуль не знает про Obsidian: всё внешнее приходит через EditorHost.
 
 import { BranchTask, carryIds } from "./binding";
+import { plural } from "./board";
 import { CardInput } from "./cardInput";
 import { Dir, effectiveStyles } from "./deco";
 import { mapImage } from "./exportImage";
 import { FormatPanel } from "./formatPanel";
+import { GraftResult, graftAt } from "./graft";
 import { plainText } from "./inline";
 import { BACK, colIndent, gapV, gapX } from "./layout";
 import { MapDoc, MapNode, editText, sameExtra, splitNote } from "./model";
@@ -64,6 +66,17 @@ export interface EditorHost {
 	onAttach?(): Promise<string | null>;
 	/** связь мысли с узлом другого древа (ссылка [[Карта#^id]] в её тексте): подпись и переход */
 	linkOf?(node: MapNode): { label: string; go: () => void } | null;
+	// ── «Влить» (0.6.2): древо за дверью становится частью этой карты ──
+	/** почему древо за дверью влить нельзя (одной фразой); null — можно */
+	mergeCheck?(target: string, node: MapNode, doc: MapDoc): string | null;
+	/** свежее древо за дверью — из хранилища, чтобы влить именно его; error — отказ; token — для отмены */
+	onMergePrepare?(target: string, node: MapNode, doc: MapDoc): Promise<{ doc: MapDoc; token: string } | { error: string }>;
+	/** карта с влитым древом записана: перенаправить ссылки, убрать вложенную заметку; false — не всё вышло */
+	onMerged?(token: string, result: GraftResult, doorBid: string | null, doorPath: number[]): Promise<boolean>;
+	/** отменили «Влить» — вернуть заметку и ссылки */
+	onUndoMerge?(token: string): void;
+	/** записать карту прямо сейчас и дождаться записи; false — не записалась */
+	saveNow?(): Promise<boolean>;
 }
 
 /** звено пути над картой: прошлое древо или мысль в нём */
@@ -90,6 +103,8 @@ interface HistoryEntry {
 	doc: MapDoc;
 	/** этим шагом ветку вырастили в заметку — при отмене её убирают */
 	grown?: string;
+	/** этим шагом древо влили в карту — при отмене заметку возвращают; ids — id, что при этом уходят обратно во вложенное древо */
+	merged?: { token: string; ids: Set<string> };
 }
 
 type Gesture =
@@ -185,6 +200,7 @@ export class MapEditor {
 	private editSnapshot: MapDoc | null = null;
 	private history: HistoryEntry[] = [];
 	private growing = false;
+	private merging = false;
 	private tx = 0;
 	private ty = 0;
 	private scale = 1;
@@ -420,7 +436,7 @@ export class MapEditor {
 	// ── привязка: «Задача отсюда», задачи ветки, ссылка на узел (0.6.0) ──
 
 	private sheetEl: HTMLElement | null = null;
-	private sheetFor: { node: MapNode; mode: "menu" | "tasks" } | null = null;
+	private sheetFor: { node: MapNode; mode: "menu" | "tasks" | "merge" } | null = null;
 	/** что напечатано в поле «Что сделать» — не теряется, пока лист открыт */
 	private taskDraft = "";
 
@@ -441,16 +457,16 @@ export class MapEditor {
 	}
 
 	/** новая мысль под узлом по пути (дверь из «Частью древа…», пока карта открыта) */
-	appendChildText(path: number[], text: string): boolean {
+	appendChildText(path: number[], text: string): number[] | null {
 		const node = this.doc.byPath(path);
-		if (!node || node.isNote) return false;
+		if (!node || node.isNote) return null;
 		const snapshot = this.doc.clone();
 		const n = this.doc.addChild(node);
 		n.text = text;
 		this.pushHistory(snapshot);
 		this.rebuildKeeping(node);
 		this.changed();
-		return true;
+		return this.doc.pathOf(n);
 	}
 
 	/** id узлу по пути (привязали из заметки, пока карта открыта); вернуть id */
@@ -464,7 +480,7 @@ export class MapEditor {
 	}
 
 	/** лист узла: «Задача отсюда», «Задачи ветки», «Скопировать ссылку» */
-	openSheet(mode: "menu" | "tasks", node: MapNode | null = this.selected) {
+	openSheet(mode: "menu" | "tasks" | "merge", node: MapNode | null = this.selected) {
 		if (!node || !this.canBind(node)) return;
 		if (this.editing) this.commitEdit();
 		if (this.format?.visible) this.toggleFormat();
@@ -498,13 +514,13 @@ export class MapEditor {
 		const node = st.node;
 		const label = plainText(node.text) || "…";
 		const head = el(d, "div", "mappa-sheet-head");
-		if (st.mode === "tasks") {
+		if (st.mode !== "menu") {
 			const back = el(d, "button", "mappa-btn mappa-sheet-back", "← Узел");
 			back.type = "button";
 			bindTap(back, () => this.openSheet("menu", node));
 			head.appendChild(back);
 		}
-		head.appendChild(el(d, "div", "mappa-sheet-title", st.mode === "tasks" ? `Задачи · ${label}` : label));
+		head.appendChild(el(d, "div", "mappa-sheet-title", st.mode === "tasks" ? `Задачи · ${label}` : st.mode === "merge" ? `Влить древо · ${label}` : label));
 		const close = el(d, "button", "mappa-btn mappa-sheet-close", "✕");
 		close.type = "button";
 		close.setAttribute("aria-label", "Закрыть");
@@ -544,9 +560,20 @@ export class MapEditor {
 			bindTap(copy, () => void this.copyLink(node));
 			if (this.host.branchTasks) box.appendChild(list);
 			if (this.host.onCopyLink) box.appendChild(copy);
+			if (this.canMerge(node)) {
+				const why = this.mergeWhy(node);
+				const merge = el(d, "button", "mappa-btn mappa-sheet-item mappa-sheet-merge", "Влить древо сюда");
+				merge.type = "button";
+				merge.title = "Ветки древа за этой дверью станут обычными ветками этой карты";
+				merge.disabled = !!why;
+				bindTap(merge, () => this.openSheet("merge", node));
+				box.appendChild(merge);
+				if (why) box.appendChild(el(d, "div", "mappa-sheet-note is-warn", why));
+			}
 			box.appendChild(el(d, "div", "mappa-sheet-note", "Задача ляжет в сегодняшнюю ежедневную заметку со ссылкой на этот узел. Карта не меняется: задачи — строки в заметках."));
 			return;
 		}
+		if (st.mode === "merge") return this.renderMergePane(box, node);
 		const tasks = this.host.branchTasks?.(node, this.doc) ?? [];
 		if (!tasks.length) {
 			box.appendChild(el(d, "div", "mappa-sheet-note", "В этой ветке открытых задач нет. «← Узел» → «Задача отсюда» — новая."));
@@ -597,6 +624,112 @@ export class MapEditor {
 		this.flash(link ? `Скопировано: ${link}` : "Скопировать не вышло", 4000);
 	}
 
+	// ── «Влить» (0.6.2) ──
+
+	/** у карточки — дверь, а хост умеет вливать */
+	canMerge(node: MapNode | null = this.selected): boolean {
+		return !!node && !node.isNote && !!this.host.onMergePrepare && !!this.host.onMerged && !!this.doorTarget(node);
+	}
+
+	/** почему влить нельзя (одной фразой); null — можно */
+	mergeWhy(node: MapNode): string | null {
+		const target = this.doorTarget(node);
+		if (!target) return "Это не дверь";
+		if (this.merging) return "Уже вливается…";
+		return this.host.mergeCheck?.(target, node, this.doc) ?? null;
+	}
+
+	private renderMergePane(box: HTMLElement, node: MapNode) {
+		const d = this.el.ownerDocument;
+		const target = this.doorTarget(node);
+		const why = this.mergeWhy(node);
+		if (!target || why) {
+			box.appendChild(el(d, "div", "mappa-sheet-note is-warn", why ?? "Это не дверь"));
+			return;
+		}
+		const info = this.host.doorOf?.(target);
+		const name = info?.title || plainText(node.text) || "…";
+		const count = info ? ` (${info.count} ${plural(info.count, ["мысль", "мысли", "мыслей"])})` : "";
+		box.appendChild(
+			el(
+				d,
+				"div",
+				"mappa-sheet-note",
+				`Ветки древа «${name}»${count} станут обычными ветками этой карты. Заметка с этим древом уйдёт в корзину Obsidian. «Отменить» вернёт всё как было.`,
+			),
+		);
+		const row = el(d, "div", "mappa-sheet-row mappa-sheet-confirm");
+		const go = el(d, "button", "mappa-btn mod-cta mappa-sheet-add", "Влить");
+		go.type = "button";
+		bindTap(go, () => void this.mergeDoor(node));
+		const cancel = el(d, "button", "mappa-btn mappa-sheet-cancel", "Отмена");
+		cancel.type = "button";
+		bindTap(cancel, () => this.openSheet("menu", node));
+		row.append(go, cancel);
+		box.appendChild(row);
+	}
+
+	/** влить древо за дверью, что на этом пути (например, дверь только что добавили из «Частью древа…») */
+	async mergeAt(path: number[]): Promise<boolean> {
+		const node = this.doc.byPath(path);
+		if (!node) return false;
+		if (this.selected !== node) this.select(node);
+		return this.mergeDoor(node);
+	}
+
+	/** «Влить древо сюда»: ветки древа за дверью — обычные ветки этой карточки, заметка древа — в корзину.
+	 *  Порядок такой, чтобы при любом сбое ничего не пропало: сначала карта записывается уже со всем влитым, и только потом уходит старое */
+	async mergeDoor(node: MapNode): Promise<boolean> {
+		const target = this.doorTarget(node);
+		const { onMergePrepare, onMerged } = this.host;
+		if (!target || !onMergePrepare || !onMerged || this.merging || this.flying || node.isNote || this.destroyed) return false;
+		if (this.editing) this.commitEdit();
+		this.closeSheet();
+		this.merging = true;
+		this.updateChrome();
+		const doc = this.doc;
+		try {
+			let prep: { doc: MapDoc; token: string } | { error: string };
+			try {
+				prep = await onMergePrepare(target, node, doc);
+			} catch (err) {
+				console.error("Mappa: влить древо", err);
+				prep = { error: "не удалось прочитать древо" };
+			}
+			if (this.destroyed) return false;
+			if ("error" in prep) {
+				this.flash(prep.error, 7000);
+				return false;
+			}
+			// пока читали заметку, карту поменяли (отмена, правка двери) — вливать в другое состояние нельзя
+			if (this.doc !== doc || !doc.find(node.id) || this.doorTarget(node) !== target) {
+				this.flash("Пока читалось древо, карта поменялась — попробуй ещё раз", 5000);
+				return false;
+			}
+			const label = plainText(node.text) || "древо";
+			// приоткрытое убираем сразу: его карточки сейчас станут настоящими ветками
+			if (this.peek.isOpen()) this.holdWhile(node, () => this.peek.drop(), null);
+			const snapshot = doc.clone();
+			const res = graftAt(doc, node, prep.doc, target);
+			this.pushHistory(snapshot, undefined, { token: prep.token, ids: new Set([...res.moved, ...res.renamed.keys()]) });
+			this.rebuildKeeping(node);
+			this.select(node);
+			this.ensureVisible(node);
+			this.changed();
+			const saved = (await this.host.saveNow?.()) ?? false;
+			if (!saved) {
+				if (!this.destroyed) this.flash(`Карта не записалась — заметка «${label}» осталась на месте`, 7000);
+				return false;
+			}
+			const ok = await onMerged(prep.token, res, node.bid, doc.pathOf(node));
+			if (!this.destroyed) this.flash(ok ? `«${label}» влито: ветки теперь здесь. Отменить можно` : `«${label}» влито, но не всё вышло — подробности в окошке сверху`, ok ? 5000 : 8000);
+			return ok;
+		} finally {
+			this.merging = false;
+			if (!this.destroyed) this.updateChrome();
+		}
+	}
+
 	/** задачи в заметках поменялись — счётчики и открытый список */
 	refreshTasks() {
 		if (this.destroyed || this.editing || this.gesture.kind !== "none") return;
@@ -617,10 +750,10 @@ export class MapEditor {
 		return !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 	}
 
-	/** приоткрытое можно показывать: не правим текст, не тянем карточку, не летим. Щипок его не трогает:
+	/** приоткрытое можно показывать: не правим текст, не тянем карточку, не летим, не рисуем картинку. Щипок его не трогает:
 	 *  карта в это время едет за пальцами, а раздвигание спорило бы с ними */
 	private peekAllowed(): boolean {
-		return !this.destroyed && !this.editing && !this.flying && this.gesture.kind !== "drag";
+		return !this.destroyed && !this.editing && !this.flying && !this.exporting && this.gesture.kind !== "drag";
 	}
 
 	/** поставить силуэт древа за дверью рядом с ней; false — древа нет или оно пустое */
@@ -778,6 +911,12 @@ export class MapEditor {
 		if (!save || this.exporting) return;
 		if (this.editing) this.stopEditing();
 		this.exporting = true;
+		// приоткрытое — только на экране: в картинку оно не попадает, а раздвинутая карта вышла бы шире настоящей
+		if (this.peek.isOpen()) {
+			const sel = this.selected;
+			if (sel) this.holdWhile(sel, () => this.peek.drop(), null);
+			else this.peek.drop();
+		}
 		const btn = this.buttons.image;
 		if (btn) {
 			btn.disabled = true;
@@ -802,13 +941,15 @@ export class MapEditor {
 				btn.disabled = false;
 				btn.removeAttribute("aria-busy");
 			}
+			// пока рисовали, приоткрытое было убрано; выбрана дверь — оно возвращается
+			if (!this.destroyed) this.peek.sync();
 		}
 	}
 
 	private updateChrome() {
 		const sel = this.selected;
 		this.titleEl.textContent = plainText(this.doc.rootLabel()) || "Карта";
-		this.buttons.undo.disabled = this.history.length === 0;
+		this.buttons.undo.disabled = this.history.length === 0 || this.merging;
 		if (this.buttons.up) this.buttons.up.disabled = !this.host.canUp?.() || this.flying;
 		this.buttons.edit.disabled = !sel || (sel.isRoot && this.doc.virtual);
 		// у пояснения своих веток не бывает
@@ -1564,12 +1705,14 @@ export class MapEditor {
 		this.flash("Выровнено: ветки поровну, вся карта на экране");
 	}
 
-	private pushHistory(snapshot: MapDoc, grown?: string) {
-		this.history.push({ doc: snapshot, grown });
+	private pushHistory(snapshot: MapDoc, grown?: string, merged?: HistoryEntry["merged"]) {
+		this.history.push({ doc: snapshot, grown, merged });
 		if (this.history.length > HISTORY_LIMIT) this.history.shift();
 	}
 
 	private undo() {
+		// пока древо вливается, отменять нечего: запись и уборка идут по порядку
+		if (this.merging) return;
 		const node = this.editing;
 		if (node) {
 			const wasNew = this.editIsNew;
@@ -1589,10 +1732,11 @@ export class MapEditor {
 		}
 		const prev = this.history.pop();
 		if (!prev) return this.updateChrome();
-		// id, раз поставленный, отмена не снимает: на него уже ведут ссылки
-		carryIds(this.doc, prev.doc);
+		// id, раз поставленный, отмена не снимает: на него уже ведут ссылки. Кроме тех, что вернутся во вложенное древо
+		carryIds(this.doc, prev.doc, prev.merged?.ids);
 		this.restore(prev.doc, true);
 		if (prev.grown) this.host.onUndoGrow?.(prev.grown);
+		if (prev.merged) this.host.onUndoMerge?.(prev.merged.token);
 	}
 
 	private restore(snapshot: MapDoc, wasWritten: boolean) {

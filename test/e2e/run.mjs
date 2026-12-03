@@ -2380,6 +2380,7 @@ for (const [device, theme] of [
 	await page.waitForTimeout(900);
 	st = await tabState(page);
 	eq([st.title, st.up, st.trail], ["Патристика", true, ["Magnum Opus", "Spiritus"]], "«Войти»: камера влетела в «Патристику», путь сверху ведёт назад");
+	eq(await page.evaluate(() => [...document.querySelectorAll(".mappa-map-view .mappa-btn")].some((b) => b.textContent === "Готово")), false, "во вкладке после «Войти» кнопки «Готово» нет — в ней она ничего не делает");
 	await page.screenshot({ path: path.join(out, `20-inside-${device}-${theme}.png`) });
 	await tapButton(page, "На древо выше");
 	await page.waitForTimeout(900);
@@ -2439,6 +2440,10 @@ for (const [device, theme] of [
 	await page.fill(".mappa-picker .prompt-input", "micro");
 	await page.waitForTimeout(50);
 	await page.click(".mappa-picker .suggestion-item");
+	// 0.6.2: после выбора мысли спрашивают, как соединить; здесь — дверью (заметка остаётся отдельной)
+	await page.waitForSelector(".mappa-join button");
+	eq(await page.evaluate(() => [...document.querySelectorAll(".mappa-join button")].map((b) => b.textContent)), ["Дверью", "Влить", "Отмена"], "после выбора мысли — «Как соединить?»: дверью, влить или отмена");
+	await page.click(".mappa-join-door");
 	await page.waitForTimeout(700);
 	eq(await page.evaluate(() => window.fileText("03 Resources/Карты/Мой путь.md")), "%% карта %%\n- Мой путь\n\t- Microcosmus\n\t\t- [[Magnum Opus]]\n\t- Macrocosmus\n\t\t- [[Работа]]\n", "под «Microcosmus» в «Мой путь» — дверь в Magnum Opus");
 	st = await tabState(page);
@@ -2898,6 +2903,80 @@ const peekOpen = async (browserCtx, device, theme, vault = PEEK_VAULT) => {
 }
 
 {
+	console.log("22. 0.6.2: «Картинкой» при приоткрытой двери — в картинке приоткрытого нет, потом оно возвращается (iPad, светлая)");
+	const { page, ctx, errors } = await peekOpen({}, "ipad", "light");
+	await fitTabView(page);
+	const text0 = await peekFileText(page);
+	const pngOf = () =>
+		page.evaluate(() => {
+			const k = [...window.app.vault.binary.keys()].find((p) => p.endsWith(".png"));
+			const b = k ? window.app.vault.binary.get(k) : null;
+			if (!b) return null;
+			const dv = new DataView(b.buffer, b.byteOffset);
+			let s = "";
+			for (const x of b) s += String.fromCharCode(x);
+			return { w: dv.getUint32(16), h: dv.getUint32(20), b64: btoa(s) };
+		});
+	/** сколько точек двух картинок заметно различаются (шум сглаживания в пару тонов не в счёт) */
+	const pngDiff = (a, b) =>
+		page.evaluate(
+			async ([x, y]) => {
+				const load = async (b64) => {
+					const bin = atob(b64);
+					const u = new Uint8Array(bin.length);
+					for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+					const bmp = await createImageBitmap(new Blob([u], { type: "image/png" }));
+					const cv = document.createElement("canvas");
+					cv.width = bmp.width;
+					cv.height = bmp.height;
+					const ctx = cv.getContext("2d");
+					ctx.drawImage(bmp, 0, 0);
+					return ctx.getImageData(0, 0, cv.width, cv.height).data;
+				};
+				const [p, q] = await Promise.all([load(x), load(y)]);
+				let n = 0;
+				for (let i = 0; i < p.length; i += 4) if (Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2]) > 24) n++;
+				return n;
+			},
+			[a.b64, b.b64],
+		);
+	/** «Картинкой» и назад на карту: сохранённая картинка открывается во вкладке и забирает на себя экран */
+	const exportMap = async () => {
+		await tapButton(page, "Сохранить картинкой (PNG)");
+		await page.waitForFunction(() => window.app.workspace.activeLeaf.view.getViewType() === "image", null, { timeout: 15000 });
+		await page.waitForTimeout(300);
+		const png = await pngOf();
+		await page.evaluate(() => window.app.workspace.setActiveLeaf(window.app.workspace.getLeavesOfType("mappa-map")[0]));
+		await page.waitForTimeout(1000);
+		return png;
+	};
+	await peekTap(page, "Практики");
+	eq((await peekRead(page)).names, [], "выбрана «Практики»: приоткрытого нет");
+	const base = await exportMap();
+	check(!!base && base.w > 1000 && base.h > 100, `картинка без приоткрытого: ${JSON.stringify(base && { w: base.w, h: base.h })}`);
+
+	await peekTap(page, "Школы");
+	let ps = await peekRead(page);
+	eq([ps.solid, ps.names.length], [false, 7], "выбрана «Школы»: рядом бледные контуры");
+	const ghost = await exportMap();
+	eq([ghost.w, ghost.h, await pngDiff(base, ghost)], [base.w, base.h, 0], "с бледными контурами рядом картинка та же, что без них: размер и каждая точка");
+	ps = await peekRead(page);
+	eq([ps.solid, ps.level, ps.names.length], [false, 0.55, 7], "после «Картинкой» контуры на месте");
+
+	await peekTap(page, "Патристика");
+	ps = await peekRead(page);
+	eq([ps.solid, ps.names.length, ps.peeking], [true, 7, true], "выбрана дверь: рядом её настоящие карточки, карта раздвинута");
+	const solid = await exportMap();
+	eq([solid.w, solid.h, await pngDiff(base, solid)], [base.w, base.h, 0], "с раскрытой дверью картинка та же: карта не раздвинута, карточек древа за дверью в ней нет");
+	ps = await peekRead(page);
+	eq([ps.solid, ps.names.length, ps.peeking, ps.selected], [true, 7, true, "Патристика"], "после «Картинкой» дверь снова раскрыта");
+	eq(await peekOverlaps(page), [], "и ничего не налезает");
+	eq(await peekFileText(page), text0, "заметка не тронута");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+{
 	console.log("22. 0.6.2: «Уменьшение движения» — приоткрытое сразу, без плавности (iPad, светлая)");
 	const { page, ctx, errors } = await peekOpen({ reducedMotion: "reduce" }, "ipad", "light");
 	await fitTabView(page);
@@ -2929,6 +3008,390 @@ const peekOpen = async (browserCtx, device, theme, vault = PEEK_VAULT) => {
 	await page.touchscreen.tap(tapAt.x, tapAt.y);
 	await page.waitForTimeout(1000);
 	eq((await tabState(page)).title, "Патристика", "касание по приоткрытой ветке — вошёл в древо");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 23. 0.6.2: «Влить» — древо за дверью становится частью карты ──
+// Дверь ведёт в отдельное древо. «Влить древо сюда» убирает разделённость: ветки древа — обычные ветки этой карты,
+// заметка древа уходит в корзину, ссылки на неё и на её узлы ведут на новое место, «Отменить» возвращает всё как было.
+const MERGE_FILE = "03 Resources/Карты/Путь.md";
+const MERGE_NESTED = "03 Resources/Карты/Добродетели.md";
+const MERGE_ETHICS = "Этика.md";
+const MERGE_PATH_TEXT = ["%% карта %%", "- Путь", "\t- Микрокосм", "\t- Макрокосм", "\t\t- [[Добродетели|Кардинальные добродетели]]", "\t\t- Вера", ""].join("\n");
+const MERGE_NESTED_TEXT = ["%% карта %%", "- Кардинальные добродетели ^dobr01", "\t- Мудрость ^mudr01", "\t- Справедливость", "\t\t- Равенство", "\t- Мужество", "\t- Умеренность", ""].join("\n");
+const MERGE_ETHICS_TEXT = "# Этика\n\nЧетыре добродетели: [[Добродетели]] и [[Добродетели|вот они]].\nПро мудрость: [[Добродетели#^mudr01|Мудрость]].\nА это про [[Путь]].\n";
+const MERGE_VAULT = { [MERGE_FILE]: MERGE_PATH_TEXT, [MERGE_NESTED]: MERGE_NESTED_TEXT, [MERGE_ETHICS]: MERGE_ETHICS_TEXT };
+const MERGED_PATH_TEXT = [
+	"%% карта %%",
+	"- Путь",
+	"\t- Микрокосм",
+	"\t- Макрокосм",
+	"\t\t- Кардинальные добродетели ^dobr01",
+	"\t\t\t- Мудрость ^mudr01",
+	"\t\t\t- Справедливость",
+	"\t\t\t\t- Равенство",
+	"\t\t\t- Мужество",
+	"\t\t\t- Умеренность",
+	"\t\t- Вера",
+	"",
+].join("\n");
+const MERGED_ETHICS_TEXT = "# Этика\n\nЧетыре добродетели: [[Путь#^dobr01|Добродетели]] и [[Путь#^dobr01|вот они]].\nПро мудрость: [[Путь#^mudr01|Мудрость]].\nА это про [[Путь]].\n";
+const DOOR_NAME = "Кардинальные добродетели";
+const BRANCHES = ["Мудрость", "Справедливость", "Равенство", "Мужество", "Умеренность"];
+
+const mergeOpen = async (device, theme, vault, file) => {
+	const d = devices[device];
+	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true });
+	const page = await ctx.newPage();
+	const errors = [];
+	page.on("pageerror", (e) => errors.push(String(e)));
+	page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+	await page.goto(appUrl);
+	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
+	await page.evaluate((v) => window.boot(v), vault);
+	if (file) {
+		await page.evaluate(async (f) => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath(f)), file);
+		await page.waitForSelector(".mappa-map-view .mappa-editor .mappa-node", { timeout: 3000 });
+		await page.waitForTimeout(300);
+		await fitTabView(page);
+	}
+	return { page, ctx, errors };
+};
+const mergeFiles = (page) => page.evaluate(([a, b, c]) => ({ path: window.fileText(a), nested: window.fileText(b), ethics: window.fileText(c) }), [MERGE_FILE, MERGE_NESTED, MERGE_ETHICS]);
+/** настоящие карточки карты (не приоткрытые) в активной вкладке */
+const realCards = (page) =>
+	page.evaluate(() => [...window.app.workspace.activeLeaf.containerEl.querySelectorAll(".mappa-viewport > .mappa-stage > .mappa-node:not(.is-peek) .mappa-text")].map((n) => n.textContent));
+const openDoorSheet = async (page) => {
+	await tapButton(page, "Задачи");
+	await page.waitForSelector(".mappa-sheet");
+};
+const sheetInfo = (page) =>
+	page.evaluate(() => {
+		const m = document.querySelector(".mappa-sheet .mappa-sheet-merge");
+		return { merge: m ? { text: m.textContent, disabled: m.disabled } : null, warn: document.querySelector(".mappa-sheet-note.is-warn")?.textContent ?? null };
+	});
+const hintText = (page) => page.evaluate(() => document.querySelector(".mappa-hint")?.textContent ?? "");
+const waitNestedGone = (page, file = MERGE_NESTED) => page.waitForFunction((p) => window.fileText(p) === null, file, { timeout: 6000 });
+
+{
+	console.log("23. 0.6.2: «Влить» из листа двери — ветки становятся ветками карты, заметка в корзину, ссылки за ветками, «Отменить» возвращает всё (iPad, светлая)");
+	const { page, ctx, errors } = await mergeOpen("ipad", "light", MERGE_VAULT, MERGE_FILE);
+	await tapTab(page, DOOR_NAME);
+	await page.waitForTimeout(700);
+	eq((await peekRead(page)).names.length > 0, true, "до слияния: у выбранной двери приоткрыто её древо");
+	await page.screenshot({ path: path.join(out, "23-before-ipad-light.png") });
+	await openDoorSheet(page);
+	eq(await sheetInfo(page), { merge: { text: "Влить древо сюда", disabled: false }, warn: null }, "в листе двери есть «Влить древо сюда», и его можно коснуться");
+	await tapSel(page, ".mappa-sheet-merge");
+	const pane = await page.evaluate(() => ({
+		title: document.querySelector(".mappa-sheet-title")?.textContent,
+		note: document.querySelector(".mappa-sheet .mappa-sheet-note")?.textContent ?? "",
+		buttons: [...document.querySelectorAll(".mappa-sheet .mappa-btn")].map((b) => b.textContent),
+		tall: [...document.querySelectorAll(".mappa-sheet .mappa-btn")].every((b) => b.getBoundingClientRect().height >= 44),
+	}));
+	eq(pane.title, `Влить древо · ${DOOR_NAME}`, "лист подтверждения: что вливается");
+	check(/станут обычными ветками этой карты/.test(pane.note) && /корзину/.test(pane.note) && /Отменить/.test(pane.note) && /\(6 мыслей\)/.test(pane.note), `лист объясняет, что будет (${pane.note})`);
+	eq([pane.buttons, pane.tall], [["← Узел", "✕", "Влить", "Отмена"], true], "в листе подтверждения: «Влить» и «Отмена», кнопки крупные");
+	await page.screenshot({ path: path.join(out, "23-confirm-ipad-light.png") });
+	// «Отмена» — назад к листу узла, ничего не тронуто
+	await tapText(page, ".mappa-sheet .mappa-btn", "Отмена");
+	eq((await sheetInfo(page)).merge?.text, "Влить древо сюда", "«Отмена» — назад к листу узла");
+	check((await mergeFiles(page)).nested === MERGE_NESTED_TEXT, "после «Отмена» заметка древа на месте");
+	await tapSel(page, ".mappa-sheet-merge");
+	await tapText(page, ".mappa-sheet .mappa-btn", "Влить");
+	await waitNestedGone(page);
+	await page.waitForTimeout(900);
+
+	let f = await mergeFiles(page);
+	eq(f.path, MERGED_PATH_TEXT, "в заметке карты: центр древа — на месте двери, его ветки — обычные ветки, ссылки [[…]] нет");
+	eq(f.nested, null, "заметки древа больше нет (в корзине Obsidian)");
+	eq(f.ethics, MERGED_ETHICS_TEXT, "ссылки в других заметках идут за ветками: на древо — на карточку, на узел — на узел в новом месте; чужая ссылка не тронута");
+	const note = await page.evaluate(() => window.notices[window.notices.length - 1]);
+	check(/влито в карту/.test(note) && /ссылок перенаправлено: 3/.test(note) && /Отменить/.test(note), `сказано, что случилось (${note})`);
+	await page.waitForTimeout(300);
+	const cards = await realCards(page);
+	eq(BRANCHES.every((b) => cards.includes(b)) && cards.includes(DOOR_NAME), true, "на экране ветки — настоящие карточки той же карты");
+	eq([(await peekRead(page)).names, (await tabState(page)).selected], [[], DOOR_NAME], "приоткрытого больше нет, выбрана карточка бывшей двери");
+	eq(await page.evaluate(() => !!document.querySelector(".mappa-viewport .mappa-node[data-door]")), false, "дверей на карте больше нет");
+	check(/влито/.test(await hintText(page)), `внизу сказано, что влито (${await hintText(page)})`);
+	await fitTabView(page);
+	await page.waitForTimeout(300);
+	await page.screenshot({ path: path.join(out, "23-merged-ipad-light.png") });
+
+	// «Отменить»: заметка древа возвращается как была, ссылки — слово в слово, дверь — на месте
+	await tapButton(page, "Отменить");
+	await page.waitForFunction((p) => window.fileText(p) !== null, MERGE_NESTED, { timeout: 6000 });
+	await page.waitForTimeout(900);
+	f = await mergeFiles(page);
+	eq([f.path, f.nested, f.ethics], [MERGE_PATH_TEXT, MERGE_NESTED_TEXT, MERGE_ETHICS_TEXT], "«Отменить»: карта, заметка древа и ссылки — точно как были");
+	await page.waitForTimeout(300);
+	eq(await page.evaluate(() => !!document.querySelector(".mappa-viewport .mappa-node[data-door]")), true, "на карте снова дверь");
+	eq(await page.evaluate(() => document.querySelector('.mappa-top-btn[aria-label="Отменить"]').disabled), true, "и отменять больше нечего");
+	await page.screenshot({ path: path.join(out, "23-undone-ipad-light.png") });
+
+	// после отмены влить можно снова — тем же путём
+	await tapTab(page, DOOR_NAME);
+	await page.waitForTimeout(400);
+	await openDoorSheet(page);
+	await tapSel(page, ".mappa-sheet-merge");
+	await tapText(page, ".mappa-sheet .mappa-btn", "Влить");
+	await waitNestedGone(page);
+	await page.waitForTimeout(900);
+	f = await mergeFiles(page);
+	eq([f.path, f.nested, f.ethics], [MERGED_PATH_TEXT, null, MERGED_ETHICS_TEXT], "после отмены влилось снова так же");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+{
+	console.log("23. 0.6.2: «Влить» — отказы: другой текст в заметке, другие двери, круг; у «Влить» всегда сказано почему (iPad, светлая)");
+	const vault = {
+		"03 Resources/Карты/Путь.md": [
+			"%% карта %%",
+			"- Путь",
+			"\t- [[Смесь]]",
+			"\t- Две двери",
+			"\t\t- [[Добродетели|Первая]]",
+			"\t\t- [[Добродетели|Вторая]]",
+			"\t- [[Круг]]",
+			"\t- [[Общая]]",
+			"\t- [[Пусто]]",
+			"",
+		].join("\n"),
+		"03 Resources/Карты/Добродетели.md": "%% карта %%\n- Добродетели\n\t- Мудрость\n",
+		"Смесь.md": "# Смесь\n\nТут ещё и обычный текст.\n\n%% карта %%\n- Смесь\n\t- Часть\n",
+		"03 Resources/Карты/Круг.md": "%% карта %%\n- Круг\n\t- Назад [[Путь]]\n",
+		"03 Resources/Карты/Общая.md": "%% карта %%\n- Общая\n\t- Ветка\n",
+		"03 Resources/Карты/Сосед.md": "%% карта %%\n- Сосед\n\t- К общей [[Общая]]\n",
+		"03 Resources/Карты/Пусто.md": "%% карта %%\n- Пусто\n",
+	};
+	const { page, ctx, errors } = await mergeOpen("ipad", "light", vault, "03 Resources/Карты/Путь.md");
+	const before = await page.evaluate(() => window.filePaths().map((p) => [p, window.fileText(p)]));
+	for (const [door, re, what] of [
+		["Смесь", /В заметке «Смесь» кроме карты есть другой текст — влить нельзя, чтобы его не потерять/, "в заметке кроме карты есть другой текст"],
+		["Первая", /В древо «Добродетели» ведут и другие двери — из этой же карты \(ещё 1\)\. Сперва уберите их/, "две двери в одно древо в этой карте"],
+		["Круг", /Древо «Круг» само ведёт дверью в эту карту — влить нельзя: вышел бы круг/, "древо ведёт обратно сюда: вышел бы круг"],
+		["Общая", /В древо «Общая» ведут и другие двери — из «Сосед»/, "дверь в то же древо из другой карты"],
+	]) {
+		await tapTab(page, door);
+		await page.waitForTimeout(300);
+		await openDoorSheet(page);
+		const si = await sheetInfo(page);
+		eq([si.merge?.text, si.merge?.disabled], ["Влить древо сюда", true], `«${door}»: «Влить древо сюда» неактивна (${what})`);
+		check(!!si.warn && re.test(si.warn), `«${door}»: сказано почему — ${si.warn}`);
+		if (door === "Смесь") await page.screenshot({ path: path.join(out, "23-refuse-ipad-light.png") });
+		await tapSel(page, ".mappa-sheet-close");
+	}
+	// «Пусто» — древо без веток вливается: дверь просто становится центром древа
+	await tapTab(page, "Пусто");
+	await page.waitForTimeout(300);
+	await openDoorSheet(page);
+	eq((await sheetInfo(page)).merge?.disabled, false, "«Пусто»: древо из одного центра влить можно");
+	await tapSel(page, ".mappa-sheet-close");
+	// ничего из отказов не записалось
+	const after = await page.evaluate(() => window.filePaths().map((p) => [p, window.fileText(p)]));
+	eq(after, before, "отказы ничего не меняют ни в одной заметке");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+{
+	console.log("23. 0.6.2: «Частью древа…» → «Влить» — из самого древа: карта, куда влили, открывается с ветками внутри, вкладка древа закрыта (iPad, светлая)");
+	const vault = {
+		"03 Resources/Карты/Путь.md": ["%% карта %%", "- Путь", "\t- Микрокосм", "\t- Макрокосм", "\t\t- Вера", ""].join("\n"),
+		[MERGE_NESTED]: MERGE_NESTED_TEXT,
+		[MERGE_ETHICS]: MERGE_ETHICS_TEXT,
+		"03 Resources/Карты/Чужая.md": "%% карта %%\n- Чужая\n\t- Дверь сюда [[Добродетели]]\n",
+	};
+	const { page, ctx, errors } = await mergeOpen("ipad", "light", vault, MERGE_NESTED);
+	const pickPlace = async (name) => {
+		if ((await tabState(page)).selected !== DOOR_NAME) await tapTab(page, DOOR_NAME);
+		await tapButton(page, "Сделать это древо ветвью мысли в другом древе");
+		await page.waitForSelector(".mappa-picker .suggestion-item");
+		await page.locator(".mappa-picker .suggestion-item").filter({ has: page.locator(".mappa-picker-name", { hasText: new RegExp(`^${name}$`) }) }).first().click();
+		await page.waitForSelector(".mappa-join button");
+	};
+	const join = () =>
+		page.evaluate(() => ({
+			title: document.querySelector(".mappa-join .modal-title")?.textContent ?? null,
+			lead: document.querySelector(".mappa-join-lead")?.textContent ?? null,
+			buttons: [...document.querySelectorAll(".mappa-join button")].map((b) => [b.textContent, b.disabled]),
+			hints: [...document.querySelectorAll(".mappa-join-hint")].map((h) => [h.textContent, h.classList.contains("is-warn")]),
+		}));
+
+	// сначала у древа ещё есть чужая дверь — «Влить» неактивна, сказано почему; «Дверью» работает
+	await pickPlace("Макрокосм");
+	let j = await join();
+	eq(j.title, "Как соединить?", "окно называется «Как соединить?»");
+	eq(j.lead, `«${DOOR_NAME}» станет частью «Макрокосм».`, "сказано, что с чем соединяется");
+	eq(j.buttons, [["Дверью", false], ["Влить", true], ["Отмена", false]], "«Влить» неактивна");
+	check(j.hints[1][1] && /В древо «Добродетели» ведут и другие двери — из «Чужая»/.test(j.hints[1][0]), `под «Влить» сказано почему (${j.hints[1][0]})`);
+	await page.screenshot({ path: path.join(out, "23-join-refused-ipad-light.png") });
+	await tapText(page, ".mappa-join button", "Отмена");
+	await page.waitForTimeout(300);
+	eq(await page.evaluate(() => window.fileText("03 Resources/Карты/Путь.md")), ["%% карта %%", "- Путь", "\t- Микрокосм", "\t- Макрокосм", "\t\t- Вера", ""].join("\n"), "«Отмена» — карта «Путь» не тронута");
+
+	// чужую дверь убрали — «Влить» доступна
+	await page.evaluate(async () => {
+		const f = window.app.vault.getAbstractFileByPath("03 Resources/Карты/Чужая.md");
+		await window.app.vault.modify(f, "%% карта %%\n- Чужая\n\t- Без двери\n");
+	});
+	await page.waitForTimeout(800);
+	await pickPlace("Макрокосм");
+	j = await join();
+	eq(j.buttons, [["Дверью", false], ["Влить", false], ["Отмена", false]], "чужой двери нет — «Влить» доступна");
+	check(!j.hints[1][1] && /станут обычными ветками «Макрокосм»/.test(j.hints[1][0]) && /корзину/.test(j.hints[1][0]), `под «Влить» сказано, что будет (${j.hints[1][0]})`);
+	await page.screenshot({ path: path.join(out, "23-join-ipad-light.png") });
+	await tapText(page, ".mappa-join button", "Влить");
+	await waitNestedGone(page);
+	await page.waitForTimeout(1500);
+
+	const f = await mergeFiles(page);
+	const into = await page.evaluate(() => window.fileText("03 Resources/Карты/Путь.md"));
+	eq(
+		into,
+		["%% карта %%", "- Путь", "\t- Микрокосм", "\t- Макрокосм", "\t\t- Вера", "\t\t- Кардинальные добродетели ^dobr01", "\t\t\t- Мудрость ^mudr01", "\t\t\t- Справедливость", "\t\t\t\t- Равенство", "\t\t\t- Мужество", "\t\t\t- Умеренность", ""].join("\n"),
+		"древо влилось в «Макрокосм» последней веткой, со всеми ветками",
+	);
+	eq(f.nested, null, "заметки древа больше нет");
+	eq(f.ethics, MERGED_ETHICS_TEXT, "ссылки из «Этика» ведут в «Путь»");
+	const tabs = await page.evaluate(() => window.app.workspace.getLeavesOfType("mappa-map").map((l) => l.view.file.path));
+	eq(tabs, ["03 Resources/Карты/Путь.md"], "вкладка древа закрыта, открыта карта «Путь»");
+	const st = await tabState(page);
+	eq([st.title, st.selected], ["Путь", DOOR_NAME], "«Путь» открыта на влитой карточке");
+	eq(await page.evaluate(() => [...document.querySelectorAll(".mappa-map-view .mappa-btn")].some((b) => b.textContent === "Готово")), false, "во вкладке кнопки «Готово» нет");
+	await fitTabView(page);
+	await page.waitForTimeout(400);
+	const cards = await realCards(page);
+	check(BRANCHES.every((b) => cards.includes(b)), `ветки влитого древа — на карте (${cards.join(", ")})`);
+	await page.screenshot({ path: path.join(out, "23-attached-ipad-light.png") });
+
+	// «Отменить» в «Пути»: древо возвращается отдельной заметкой, дверь под «Макрокосмом» остаётся
+	await tapButton(page, "Отменить");
+	await page.waitForFunction((p) => window.fileText(p) !== null, MERGE_NESTED, { timeout: 6000 });
+	await page.waitForTimeout(1000);
+	const back = await mergeFiles(page);
+	eq(
+		[back.path, back.nested, back.ethics],
+		[
+			["%% карта %%", "- Путь", "\t- Микрокосм", "\t- Макрокосм", "\t\t- Вера", "\t\t- [[Добродетели|Кардинальные добродетели]]", ""].join("\n"),
+			MERGE_NESTED_TEXT,
+			MERGE_ETHICS_TEXT,
+		],
+		"«Отменить»: древо — отдельной заметкой, ссылки как были, под «Макрокосмом» — дверь в него",
+	);
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+{
+	console.log("23. 0.6.2: «Влить» в карту внутри заметки с текстом (правка поверх) — всё вокруг карты остаётся (iPad, светлая)");
+	const NOTE = "Заметка про путь.md";
+	const text = ["# Заметка про путь", "", "Вступление до карты.", "", "%% карта %%", "- Центр", "\t- [[Добродетели|Кардинальные добродетели]]", "\t- Вера", "", "Заключение после карты.", ""].join("\n");
+	const vault = { [NOTE]: text, [MERGE_NESTED]: MERGE_NESTED_TEXT, [MERGE_ETHICS]: MERGE_ETHICS_TEXT };
+	const { page, ctx, errors } = await mergeOpen("ipad", "light", vault, null);
+	await page.evaluate(async (f) => window.plugin.openMap(window.app.vault.getAbstractFileByPath(f), 0), NOTE);
+	await page.waitForSelector(".mappa-modal .mappa-editor .mappa-node", { timeout: 3000 });
+	await page.waitForTimeout(400);
+	await page.evaluate(() => [...window.plugin.sessions][0]?.editor?.fit(false));
+	await tapNode(page, DOOR_NAME);
+	await page.waitForTimeout(500);
+	await tapButton(page, "Задачи");
+	await page.waitForSelector(".mappa-sheet");
+	eq((await sheetInfo(page)).merge?.disabled, false, "у двери в карте внутри заметки «Влить древо сюда» доступна");
+	await tapSel(page, ".mappa-sheet-merge");
+	await tapText(page, ".mappa-sheet .mappa-btn", "Влить");
+	await waitNestedGone(page);
+	await page.waitForTimeout(900);
+	const got = await page.evaluate(([n]) => window.fileText(n), [NOTE]);
+	eq(
+		got,
+		[
+			"# Заметка про путь",
+			"",
+			"Вступление до карты.",
+			"",
+			"%% карта %%",
+			"- Центр",
+			"\t- Кардинальные добродетели ^dobr01",
+			"\t\t- Мудрость ^mudr01",
+			"\t\t- Справедливость",
+			"\t\t\t- Равенство",
+			"\t\t- Мужество",
+			"\t\t- Умеренность",
+			"\t- Вера",
+			"",
+			"Заключение после карты.",
+			"",
+		].join("\n"),
+		"текст до и после карты на месте, ветки — внутри карты",
+	);
+	eq((await mergeFiles(page)).ethics, MERGED_ETHICS_TEXT.replaceAll("[[Путь#", "[[Заметка про путь#"), "ссылки ведут в заметку, где теперь карта");
+	await page.screenshot({ path: path.join(out, "23-merged-note-ipad-light.png") });
+	await tapButton(page, "Отменить");
+	await page.waitForFunction((p) => window.fileText(p) !== null, MERGE_NESTED, { timeout: 6000 });
+	await page.waitForTimeout(900);
+	eq([await page.evaluate((n) => window.fileText(n), NOTE), (await mergeFiles(page)).nested, (await mergeFiles(page)).ethics], [text, MERGE_NESTED_TEXT, MERGE_ETHICS_TEXT], "«Отменить»: заметка, древо и ссылки — как были");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+{
+	console.log("23. 0.6.2: «Влить» на iPhone (тёмная) — лист и подтверждение помещаются, кнопки крупные");
+	const { page, ctx, errors } = await mergeOpen("iphone", "dark", MERGE_VAULT, MERGE_FILE);
+	await tapTab(page, DOOR_NAME);
+	await page.waitForTimeout(500);
+	await tapSel(page, ".mappa-map-view .mappa-tasks-btn");
+	await page.waitForSelector(".mappa-sheet");
+	const fit = () =>
+		page.evaluate(() => {
+			const sh = document.querySelector(".mappa-sheet").getBoundingClientRect();
+			const vp = document.querySelector(".mappa-map-view .mappa-editor").getBoundingClientRect();
+			const btns = [...document.querySelectorAll(".mappa-sheet .mappa-btn")];
+			return { inside: sh.left >= vp.left && sh.right <= vp.right && sh.top >= vp.top && sh.bottom <= vp.bottom, big: btns.every((b) => b.getBoundingClientRect().height >= 44), noClip: btns.every((b) => b.scrollWidth <= b.clientWidth + 1) };
+		});
+	eq(await fit(), { inside: true, big: true, noClip: true }, "лист двери на iPhone: внутри экрана, кнопки крупные, подписи не обрезаны");
+	await tapSel(page, ".mappa-sheet-merge");
+	eq(await fit(), { inside: true, big: true, noClip: true }, "лист подтверждения на iPhone: то же");
+	await page.screenshot({ path: path.join(out, "23-confirm-iphone-dark.png") });
+	await tapText(page, ".mappa-sheet .mappa-btn", "Влить");
+	await waitNestedGone(page);
+	await page.waitForTimeout(900);
+	const f = await mergeFiles(page);
+	eq([f.path, f.nested, f.ethics], [MERGED_PATH_TEXT, null, MERGED_ETHICS_TEXT], "на iPhone влилось так же");
+	await page.screenshot({ path: path.join(out, "23-merged-iphone-dark.png") });
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+{
+	console.log("23. 0.6.2: «Влить», когда древо открыто в другой вкладке — не записанная секунду назад правка не теряется, вкладка древа закрывается (iPad, светлая)");
+	const { page, ctx, errors } = await mergeOpen("ipad", "light", MERGE_VAULT, MERGE_NESTED);
+	await page.evaluate(async (f) => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath(f)), MERGE_FILE);
+	await page.waitForFunction(() => window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-editor .mappa-node"), null, { timeout: 3000 });
+	await page.waitForTimeout(300);
+	eq(await page.evaluate(() => window.app.workspace.getLeavesOfType("mappa-map").map((l) => l.view.file.path)), [MERGE_NESTED, MERGE_FILE], "открыты две вкладки: древо и карта с дверью в него");
+	const res = await page.evaluate(
+		async ([nested, file]) => {
+			const tabOf = (p) => window.app.workspace.getLeavesOfType("mappa-map").find((l) => l.view.file.path === p).view.mappa.session;
+			// правка в древе — и сразу слияние из карты: автосохранение (⅓ секунды) ещё не успело
+			tabOf(nested).editor.appendChildText([], "Новая мысль");
+			const ok = await tabOf(file).mergeAt([1, 0]);
+			return { ok, saved: window.fileText(file) };
+		},
+		[MERGE_NESTED, MERGE_FILE],
+	);
+	await waitNestedGone(page);
+	await page.waitForTimeout(900);
+	eq(res.ok, true, "слияние состоялось");
+	eq(
+		await page.evaluate((f) => window.fileText(f), MERGE_FILE),
+		MERGED_PATH_TEXT.replace("\t\t\t- Умеренность\n", "\t\t\t- Умеренность\n\t\t\t- Новая мысль\n"),
+		"«Новая мысль», напечатанная в древе за мгновение до слияния, — в карте",
+	);
+	eq(await page.evaluate(() => window.app.workspace.getLeavesOfType("mappa-map").map((l) => l.view.file.path)), [MERGE_FILE], "вкладка древа закрыта");
+	eq(await page.evaluate(() => [...window.plugin.sessions].filter((s) => s.editor).length), 1, "и сеанс правки у неё закрыт");
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }

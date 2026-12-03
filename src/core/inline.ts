@@ -311,6 +311,70 @@ export function renderInline(el: HTMLElement, src: string, ctx: InlineContext = 
 	build(el, parseInline(src), ctx);
 }
 
+export interface WikilinkAt {
+	/** куда ведёт, без пробелов по краям (с #раздел или #^id, если они есть) */
+	target: string;
+	/** подпись после | (или null) */
+	alias: string | null;
+	/** ![[вставка]] */
+	embed: boolean;
+	/** ссылка так, как она написана */
+	raw: string;
+}
+
+/** переписать ссылки [[…]] в тексте: fn получает каждую и возвращает новый текст ссылки (null — не трогать).
+ *  Код, ``` и защищённые знаки (\[[…) ссылками не считаются — как в разборе разметки */
+export function rewriteWikilinks(src: string, fn: (l: WikilinkAt) => string | null): { text: string; count: number } {
+	if (!src.includes("[[")) return { text: src, count: 0 };
+	let out = "";
+	let count = 0;
+	let i = 0;
+	let from = 0;
+	const cut = (to: number) => {
+		out += src.slice(from, to);
+		from = to;
+	};
+	while (i < src.length) {
+		const ch = src[i];
+		if (ch === "\\" && i + 1 < src.length && ESCAPABLE.includes(src[i + 1])) {
+			i += 2;
+			continue;
+		}
+		if (ch === "`") {
+			const run = /^`+/.exec(src.slice(i))![0];
+			const end = src.indexOf(run, i + run.length);
+			i = end > 0 ? end + run.length : i + run.length;
+			continue;
+		}
+		const embed = src.startsWith("![[", i);
+		if (embed || src.startsWith("[[", i)) {
+			const start = i + (embed ? 3 : 2);
+			const end = src.indexOf("]]", start);
+			if (end > start) {
+				const inner = src.slice(start, end);
+				const bar = inner.indexOf("|");
+				const target = (bar >= 0 ? inner.slice(0, bar) : inner).trim();
+				if (target) {
+					const alias = bar >= 0 ? inner.slice(bar + 1).trim() : null;
+					const raw = src.slice(i, end + 2);
+					const next = fn({ target, alias: alias || null, embed, raw });
+					if (next !== null && next !== raw) {
+						cut(i);
+						out += next;
+						from = end + 2;
+						count++;
+					}
+					i = end + 2;
+					continue;
+				}
+			}
+		}
+		i++;
+	}
+	cut(src.length);
+	return { text: out, count };
+}
+
 /** ссылки [[…]] в тексте мысли (без вставок ![[…]]) — по порядку */
 export function wikilinksOf(src: string): { target: string; alias: string | null }[] {
 	const out: { target: string; alias: string | null }[] = [];

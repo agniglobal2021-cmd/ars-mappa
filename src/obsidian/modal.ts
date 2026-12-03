@@ -6,6 +6,7 @@ import { EditorOptions } from "../core/editor";
 import { sanitizeFileName } from "../core/inline";
 import { BranchTask } from "../core/binding";
 import { MapDoc, MapNode } from "../core/model";
+import { GraftResult } from "../core/graft";
 import { serializeDoc } from "../core/parse";
 import { MapSession, ParentFrame, SessionStore } from "../core/session";
 import type MappaPlugin from "../main";
@@ -35,11 +36,12 @@ export class VaultStore implements SessionStore<MapTarget> {
 		return this.plugin.parseMap(ref.file, ref.index, text);
 	}
 
-	async save(ref: MapTarget, doc: MapDoc): Promise<void> {
+	async save(ref: MapTarget, doc: MapDoc): Promise<boolean> {
 		if (!ref.file) await this.fileReady;
-		if (!ref.file) return;
+		if (!ref.file) return false;
 		const ok = await ref.write(serializeDoc(doc));
 		if (!ok) new Notice("Mappa: карта в заметке не нашлась — последние изменения не записаны");
+		return ok;
 	}
 
 	same(a: MapTarget, b: MapTarget): boolean {
@@ -118,6 +120,24 @@ export class VaultStore implements SessionStore<MapTarget> {
 		await this.save(from, doc);
 		if (from.file) await this.plugin.index.update(from.file);
 		return this.plugin.binder.copyLink(from.file, doc, node);
+	}
+
+	// ── «Влить» (0.6.2) ──
+
+	mergeCheck(from: MapTarget, target: string, node: MapNode, doc: MapDoc): string | null {
+		return this.plugin.merger.check(from, target, node, doc);
+	}
+
+	mergePrepare(from: MapTarget, target: string, node: MapNode, doc: MapDoc) {
+		return this.plugin.merger.prepare(from, target, node, doc);
+	}
+
+	merged(from: MapTarget, token: string, result: GraftResult, doorBid: string | null, doorPath: number[]): Promise<boolean> {
+		return this.plugin.merger.finish(from, token, result, doorBid, doorPath);
+	}
+
+	unMerge(token: string) {
+		void this.plugin.merger.undo(token);
 	}
 }
 

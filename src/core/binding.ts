@@ -75,16 +75,25 @@ export function blockLinksOf(line: string): BlockLink[] {
 	return out.sort((a, b) => a.from - b.from);
 }
 
-/** переписать блок-ссылки: fix(target, id) — новое имя заметки или null, если ссылку не трогать */
-export function rewriteBlockLinks(text: string, fix: (target: string, id: string) => string | null): { text: string; count: number } {
+/** переписать блок-ссылки: fix(target, id) — новое имя заметки и/или новый id, либо null, если ссылку не трогать */
+export function rewriteBlockRefs(
+	text: string,
+	fix: (target: string, id: string) => { target?: string; id?: string } | null,
+	/** каждая переписанная ссылка: как была и как стала — чтобы потом вернуть слово в слово */
+	onRewrite?: (from: string, to: string) => void,
+): { text: string; count: number } {
 	if (!text.includes("#^")) return { text, count: 0 };
 	let count = 0;
 	let out = text.replace(WIKI_BLOCK_RE, (all, target: string, id: string, alias: string | undefined) => {
-		const next = fix(target.trim(), id);
-		if (next === null || next === target.trim()) return all;
+		const fixed = fix(target.trim(), id);
+		const nextTarget = fixed?.target ?? target.trim();
+		const nextId = fixed?.id ?? id;
+		if (!fixed || (nextTarget === target.trim() && nextId === id)) return all;
 		count++;
 		const bang = all.startsWith("!") ? "!" : "";
-		return `${bang}[[${next}#^${id}${alias !== undefined ? `|${alias}` : ""}]]`;
+		const to = `${bang}[[${nextTarget}#^${nextId}${alias !== undefined ? `|${alias}` : ""}]]`;
+		onRewrite?.(all, to);
+		return to;
 	});
 	out = out.replace(MD_BLOCK_RE, (all, label: string, raw: string, id: string) => {
 		let target = raw;
@@ -93,12 +102,24 @@ export function rewriteBlockLinks(text: string, fix: (target: string, id: string
 		} catch {
 			/* как есть */
 		}
-		const next = fix(target, id);
-		if (next === null || next === target) return all;
+		const fixed = fix(target, id);
+		const nextTarget = fixed?.target ?? target;
+		const nextId = fixed?.id ?? id;
+		if (!fixed || (nextTarget === target && nextId === id)) return all;
 		count++;
-		return `[${label}](${encodeURI(next)}#^${id})`;
+		const to = `[${label}](${encodeURI(nextTarget)}#^${nextId})`;
+		onRewrite?.(all, to);
+		return to;
 	});
 	return { text: out, count };
+}
+
+/** переписать блок-ссылки: fix(target, id) — новое имя заметки или null, если ссылку не трогать */
+export function rewriteBlockLinks(text: string, fix: (target: string, id: string) => string | null): { text: string; count: number } {
+	return rewriteBlockRefs(text, (target, id) => {
+		const next = fix(target, id);
+		return next === null ? null : { target: next };
+	});
 }
 
 // ── задачи ──
@@ -242,14 +263,15 @@ export function branchCounts(doc: MapDoc, direct: (node: MapNode) => string[]): 
 	return out;
 }
 
-/** перенести id узлов из прежней карты в восстановленную (отмена): id, раз поставленный, не теряется */
-export function carryIds(from: MapDoc, to: MapDoc) {
+/** перенести id узлов из прежней карты в восстановленную (отмена): id, раз поставленный, не теряется.
+ *  skip — id, которые не переносить (после «Влить» они возвращаются во вложенное древо) */
+export function carryIds(from: MapDoc, to: MapDoc, skip?: Set<string>) {
 	const used = new Set<string>();
 	for (const n of to.walk()) if (n.bid) used.add(n.bid);
 	for (const n of to.walk()) {
 		if (n.bid) continue;
 		const was = from.find(n.id);
-		if (was?.bid && !used.has(was.bid)) {
+		if (was?.bid && !used.has(was.bid) && !skip?.has(was.bid)) {
 			n.bid = was.bid;
 			used.add(was.bid);
 		}

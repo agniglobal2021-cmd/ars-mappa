@@ -13,6 +13,7 @@ import {
 	nodeLink,
 	pathLabel,
 	rewriteBlockLinks,
+	rewriteBlockRefs,
 	setTaskStatus,
 	taskLine,
 } from "../../src/core/binding";
@@ -162,6 +163,15 @@ describe("ссылки и задачи", () => {
 		const res = rewriteBlockLinks(text, (target, id) => (id === "box001" ? "Бокс" : null));
 		expect(res.count).toBe(3);
 		expect(res.text).toBe("- [ ] a [[Бокс#^box001|Бокс]]\n- ![[Бокс#^box001]]\n- [[Путь воина#^other]]\n- [b](%D0%91%D0%BE%D0%BA%D1%81#^box001)");
+	});
+
+	it("переписывает и id: центр вложенного древа стал дверью", () => {
+		const text = "- [[Вложенное#^root01|Центр]] и [[Вложенное#^a00001]] и ![[Вложенное#^root01]]";
+		const res = rewriteBlockRefs(text, (target, id) => (id === "root01" ? { target: "Родитель", id: "door01" } : id === "a00001" ? { target: "Родитель" } : null));
+		expect(res.count).toBe(3);
+		expect(res.text).toBe("- [[Родитель#^door01|Центр]] и [[Родитель#^a00001]] и ![[Родитель#^door01]]");
+		// ничего не поменялось — ничего не считается
+		expect(rewriteBlockRefs(text, (target, id) => ({ target, id })).count).toBe(0);
 	});
 });
 
