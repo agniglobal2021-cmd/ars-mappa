@@ -99,6 +99,20 @@ export class VaultStore implements SessionStore<MapTarget> {
 		return this.plugin.binder.doneTask(task);
 	}
 
+	doorDoc(target: string, from: MapTarget): MapDoc | null {
+		return this.plugin.doorDoc(target, from.file?.path ?? "");
+	}
+
+	async attach(from: MapTarget, doc: MapDoc): Promise<string | null> {
+		if (!from.file) await this.fileReady;
+		if (!from.file) return null;
+		return this.plugin.attachTree(from.file, doc);
+	}
+
+	nodeLink(from: MapTarget, node: MapNode): { label: string; ref: MapTarget; path: number[] } | null {
+		return this.plugin.nodeLink(from.file?.path ?? "", node);
+	}
+
 	async copyLink(from: MapTarget, node: MapNode, doc: MapDoc): Promise<string | null> {
 		if (!from.file) await this.fileReady;
 		await this.save(from, doc);

@@ -1545,9 +1545,9 @@ body.ars-no-grain .mappa-grain { display: none; }
 .mappa-stage .mappa-node,
 .mappa-links path,
 .mappa-area { transition: opacity .2s ease; }
-.mappa-stage .mappa-node.is-dim { opacity: .2; }
-.mappa-links path.is-dim { opacity: .15; }
-.mappa-area.is-dim { opacity: .3; }
+.mappa-stage .mappa-node.is-dim { opacity: .42; }
+.mappa-links path.is-dim { opacity: .3; }
+.mappa-area.is-dim { opacity: .5; }
 @media (prefers-reduced-motion: reduce) {
 	.mappa-stage .mappa-node,
 	.mappa-links path,
@@ -1782,3 +1782,57 @@ body.ars-no-grain .mappa-grain { display: none; }
 
 /* долгое касание карточки не вызывает меню iOS */
 .mappa-viewport { -webkit-touch-callout: none; }
+
+/* ───────────── один холст (0.6.1): «Выше», силуэт древа за дверью, влёт и вылет ───────────── */
+
+.mappa-pix-up { -webkit-mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M4 0h1v1h-1zM3 1h1v1h-1zM4 1h1v1h-1zM5 1h1v1h-1zM2 2h1v1h-1zM4 2h1v1h-1zM6 2h1v1h-1zM1 3h1v1h-1zM4 3h1v1h-1zM7 3h1v1h-1zM4 4h1v1h-1zM4 5h1v1h-1zM4 6h1v1h-1zM4 7h1v1h-1zM4 8h1v1h-1z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M4 0h1v1h-1zM3 1h1v1h-1zM4 1h1v1h-1zM5 1h1v1h-1zM2 2h1v1h-1zM4 2h1v1h-1zM6 2h1v1h-1zM1 3h1v1h-1zM4 3h1v1h-1zM7 3h1v1h-1zM4 4h1v1h-1zM4 5h1v1h-1zM4 6h1v1h-1zM4 7h1v1h-1zM4 8h1v1h-1z'/%3E%3C/svg%3E"); }
+
+/* силуэт древа за выбранной дверью: только линии и контуры карточек, без текста */
+.mappa-ghost {
+	position: absolute;
+	transform-origin: 0 0;
+	pointer-events: none;
+}
+.mappa-ghost .mappa-stage { transform: none; }
+.mappa-ghost .mappa-node { transition: background-color .4s, border-color .4s, color .4s, box-shadow .4s, opacity .4s; }
+.mappa-ghost:not(.is-full) .mappa-node {
+	background: transparent !important;
+	color: transparent !important;
+	box-shadow: none !important;
+	border-color: var(--mappa-muted) !important;
+	opacity: .85;
+}
+.mappa-ghost:not(.is-full) .mappa-node > *:not(.mappa-text) { visibility: hidden; }
+.mappa-ghost:not(.is-full) .mappa-node .mappa-text * { color: transparent !important; border-color: transparent !important; background: none !important; }
+.mappa-ghost:not(.is-full) .mappa-links path { stroke: var(--mappa-muted) !important; opacity: .7; }
+.mappa-ghost:not(.is-full) .mappa-areas { display: none; }
+.mappa-ghost .mappa-links path { transition: stroke .4s, opacity .4s; }
+
+/* влёт: остальное древо бледнеет, силуэт наливается; «+», подсказки и кнопка связи прячутся */
+.mappa-viewport > .mappa-stage > :not(.mappa-ghost) { transition: opacity .4s; }
+.mappa-editor.is-flying .mappa-viewport > .mappa-stage > :not(.mappa-ghost) { opacity: .12; }
+.mappa-editor.is-flying .mappa-handles,
+.mappa-editor.is-flying .mappa-hint,
+.mappa-editor.is-flying .mappa-why { visibility: hidden; }
+.mappa-editor.is-arriving .mappa-viewport > .mappa-stage { animation: mappa-arrive .22s ease-out; }
+@keyframes mappa-arrive { from { opacity: .35; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+	.mappa-editor.is-arriving .mappa-viewport > .mappa-stage { animation: none; }
+}
+
+/* связь мысли с узлом другого древа — кнопка над подсказкой */
+.mappa-btn.mappa-why {
+	position: absolute;
+	left: 50%;
+	bottom: 40px;
+	transform: translateX(-50%);
+	max-width: calc(100% - 24px);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	z-index: 3;
+}
+.mappa-editor.has-sheet .mappa-why { display: none; }
+
+/* на iPhone справа внизу стоит квадратик «Задачи» — подсказка его не заходит под него */
+.is-phone .mappa-hint { right: 60px; }

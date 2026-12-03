@@ -1686,9 +1686,9 @@ for (const [device, theme] of [
 			titleFits: title.scrollWidth <= title.clientWidth + 1,
 		};
 	});
-	eq(top.names, ["Выровнять", "Фокус", "Отменить", "Картинкой", "Списком"], "вверху «Выровнять», «Фокус», «Отменить», «Картинкой», «Списком»");
+	eq(top.names, ["Выровнять", "Отменить", "Картинкой", "Списком"], "вверху «Выровнять», «Отменить», «Картинкой», «Списком» (0.6.1: «Фокус» — это сам выбор)");
 	check(top.icons, "у каждой кнопки вверху виден пиксельный значок");
-	eq(top.labels, device === "iphone" ? [false, false, false, false, false] : [true, true, true, true, true], device === "iphone" ? "на iPhone вверху только значки" : "на iPad вверху значки с названиями");
+	eq(top.labels, device === "iphone" ? [false, false, false, false] : [true, true, true, true], device === "iphone" ? "на iPhone вверху только значки" : "на iPad вверху значки с названиями");
 	check(top.titleFits, "название «Путь воина» помещается целиком");
 
 	// фон: только мерцающий шум, сетки точек нет (0.5.0)
@@ -1714,10 +1714,9 @@ for (const [device, theme] of [
 	const q = await quiet();
 	check(q.opacity === "1" && !q.thread && q.dashed === "dashed" && q.top === "0px" && q.faint, `пояснение: пунктирная рамка без верха, текст приглушён, нити нет (${JSON.stringify(q)})`);
 
-	// «Фокус»: ветка выбранной и путь к центру яркие, остальное приглушено; фокус идёт за выбором
+	// 0.6.1: фокус — это выбор: ветка выбранной и путь к центру яркие, остальное бледнее
 	await pick(page, "фехтование");
-	await tapButton(page, "Фокус на выбранной ветке");
-	await page.waitForTimeout(260);
+	await page.waitForTimeout(600);
 	const dim = () =>
 		page.evaluate(() => {
 			const all = [...document.querySelectorAll(".mappa-editor .mappa-node")];
@@ -1725,21 +1724,27 @@ for (const [device, theme] of [
 			return {
 				bright: all.filter((n) => !n.classList.contains("is-dim")).map(t).sort(),
 				dimLines: document.querySelectorAll(".mappa-editor .mappa-links path.is-dim").length,
-				pressed: document.querySelector('.mappa-top-btn[aria-label="Фокус на выбранной ветке"]').getAttribute("aria-pressed"),
 				opacity: getComputedStyle(all.find((n) => t(n) === "Дух")).opacity,
 			};
 		});
 	let f = await dim();
-	eq(f.bright, ["Путь воина", "Тело", "держать дистанцию", "длинный меч", "сабля", "фехтование"], "«Фокус»: яркие выбранная ветка и путь к центру");
-	check(f.pressed === "true" && f.dimLines > 0 && f.opacity === "0.2", `остальное приглушено, кнопка нажата (${JSON.stringify(f)})`);
+	eq(f.bright, ["Путь воина", "Тело", "держать дистанцию", "длинный меч", "сабля", "фехтование"], "выбор: яркие выбранная ветка и путь к центру");
+	check(f.dimLines > 0 && Math.abs(Number(f.opacity) - 0.42) < 0.03, `остальное бледнее, но читается (${JSON.stringify(f)})`);
 	await page.screenshot({ path: path.join(out, `16-focus-${device}-${theme}.png`) });
-	// касание приглушённой карточки — фокус на ней
+	// касание бледной карточки — фокус на ней
 	await pick(page, "Дух");
 	f = await dim();
 	eq(f.bright, ["Дух", "Путь воина", "молитва"], "касание другой карточки — фокус на её ветке");
-	await tapButton(page, "Фокус на выбранной ветке");
+	// касание пустого места — выбор снят, всё яркое
+	const ep = await emptyPoint(page, await nodeBox(page, "Путь воина"));
+	await page.touchscreen.tap(ep.x, ep.y);
+	await page.waitForTimeout(400);
 	f = await dim();
-	check(f.bright.length === 14 && f.dimLines === 0 && f.pressed === "false", "второе касание «Фокус» — всё снова яркое");
+	check(f.bright.length === 14 && f.dimLines === 0, "касание пустого места — выбор снят, всё снова яркое");
+	// выбран центр — ничего не бледнеет
+	await pick(page, "Путь воина");
+	f = await dim();
+	check(f.bright.length === 14, "выбран центр — вся карта яркая");
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }
@@ -2283,6 +2288,169 @@ for (const [device, theme] of [
 	await page.click(".mappa-picker .suggestion-item");
 	await page.waitForTimeout(300);
 	check((await page.evaluate(() => window.fileText("Тренировка.md"))).startsWith(`---\nкарта: "[[Путь воина#^${id}|Бокс]]"\n---\n# Тренировка`), "«Привязать заметку к…» — ссылкой в свойстве «карта»");
+
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 20. 0.6.1: один холст — силуэт древа за дверью, влёт и вылет, «Выше», щипок, «Частью древа…», связи ──
+const CANVAS_VAULT = {
+	"03 Resources/Карты/Мой путь.md": "%% карта %%\n- Мой путь\n\t- Microcosmus\n\t- Macrocosmus\n\t\t- [[Работа]]\n",
+	"03 Resources/Карты/Magnum Opus.md": "%% карта %%\n- Magnum Opus\n\t- Corpus\n\t- Spiritus\n\t\t- [[Патристика]]\n\t\t- Каббала\n\t- Anima\n\t\t- Справедливость ^just01\n",
+	"03 Resources/Карты/Патристика.md": "%% карта %%\n- Патристика\n\t- Каппадокийцы\n\t\t- Василий Великий\n\t- Августин\n",
+	"03 Resources/Карты/Работа.md": "%% карта %%\n- Работа\n\t- Заказы\n\t\t- Мерч [[Magnum Opus#^just01|Справедливость]]\n\t- Идеи\n",
+};
+const tabState = (page) =>
+	page.evaluate(() => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		const up = [...c.querySelectorAll(".mappa-top-btn")].find((b) => b.getAttribute("aria-label") === "На древо выше");
+		return {
+			title: c.querySelector(".mappa-title")?.textContent ?? null,
+			selected: c.querySelector(".mappa-viewport > .mappa-stage > .mappa-node.is-selected .mappa-text")?.textContent ?? null,
+			ghost: c.querySelectorAll(".mappa-ghost").length,
+			up: up ? !up.disabled : null,
+			trail: [...c.querySelectorAll(".mappa-trail button")].map((b) => b.textContent),
+		};
+	});
+const tabNode = (page, text) =>
+	page.evaluate((t) => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		const n = [...c.querySelectorAll(".mappa-viewport > .mappa-stage > .mappa-node")].find((x) => x.querySelector(".mappa-text")?.textContent === t);
+		if (!n) return null;
+		const r = n.getBoundingClientRect();
+		return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	}, text);
+const tapTab = async (page, text) => {
+	const b = await tabNode(page, text);
+	if (!b) throw new Error(`нет карточки «${text}»`);
+	await page.touchscreen.tap(b.x, b.y);
+	await page.waitForTimeout(120);
+};
+const fitTabView = (page) => page.evaluate(() => window.app.workspace.activeLeaf.view.mappa?.session?.editor?.fit(false));
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`20. 0.6.1: один холст — силуэт, влёт, «Выше», щипок, «Частью древа…», связи (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const d = devices[device];
+	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true });
+	const page = await ctx.newPage();
+	const cdp = await ctx.newCDPSession(page);
+	const errors = [];
+	page.on("pageerror", (e) => errors.push(String(e)));
+	page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+	await page.goto(appUrl);
+	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
+	await page.evaluate((v) => window.boot(v), CANVAS_VAULT);
+	await page.evaluate(async () => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath("03 Resources/Карты/Magnum Opus.md")));
+	await page.waitForSelector(".mappa-map-view .mappa-editor .mappa-node", { timeout: 3000 });
+	await page.waitForTimeout(200);
+	await fitTabView(page);
+	let st = await tabState(page);
+	eq([st.title, st.up, st.ghost], ["Magnum Opus", false, 0], "вверху «Выше» — пока некуда; силуэтов на карте нет");
+
+	// выбрал дверь — рядом бледный силуэт её древа, без текста; карта сдвигается, чтобы он был виден
+	await tapTab(page, "Патристика");
+	await page.waitForTimeout(400);
+	const gh = await page.evaluate(() => {
+		const g = window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-ghost");
+		if (!g) return null;
+		const n = g.querySelector(".mappa-node");
+		const r = g.getBoundingClientRect();
+		const vp = window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-viewport").getBoundingClientRect();
+		return { nodes: g.querySelectorAll(".mappa-node").length, full: g.classList.contains("is-full"), clear: getComputedStyle(n).color === "rgba(0, 0, 0, 0)", w: r.width, onScreen: r.left >= vp.left && r.right <= vp.right };
+	});
+	check(!!gh && gh.nodes === 4 && !gh.full && gh.clear && gh.w > 20 && gh.onScreen, `у выбранной двери — силуэт её древа без текста (${JSON.stringify(gh)})`);
+	await page.screenshot({ path: path.join(out, `20-ghost-${device}-${theme}.png`) });
+	await tapTab(page, "Каббала");
+	eq((await tabState(page)).ghost, 0, "выбрал не дверь — силуэт ушёл");
+
+	// «Войти» — влёт; «Выше» — вылет к той же двери
+	await tapTab(page, "Патристика");
+	await tapButton(page, "Войти в древо за этой дверью");
+	await page.waitForTimeout(900);
+	st = await tabState(page);
+	eq([st.title, st.up, st.trail], ["Патристика", true, ["Magnum Opus", "Spiritus"]], "«Войти»: камера влетела в «Патристику», путь сверху ведёт назад");
+	await page.screenshot({ path: path.join(out, `20-inside-${device}-${theme}.png`) });
+	await tapButton(page, "На древо выше");
+	await page.waitForTimeout(900);
+	st = await tabState(page);
+	eq([st.title, st.selected, st.ghost], ["Magnum Opus", "Патристика", 1], "«Выше»: снова Magnum Opus, выбрана дверь, рядом её силуэт");
+
+	// щипок: развёл пальцы на двери — вошёл; свёл на всю карту — вышел
+	const door = await tabNode(page, "Патристика");
+	await touch(cdp, "touchStart", [
+		{ x: door.x - 12, y: door.y },
+		{ x: door.x + 12, y: door.y },
+	]);
+	for (let i = 1; i <= 8; i++) {
+		await touch(cdp, "touchMove", [
+			{ x: door.x - 12 - i * 14, y: door.y },
+			{ x: door.x + 12 + i * 14, y: door.y },
+		]);
+		await page.waitForTimeout(16);
+	}
+	eq(await page.evaluate(() => window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-hint").textContent), "Отпусти — войти в древо за этой дверью", "развёл пальцы на двери — подсказка «Отпусти — войти»");
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(900);
+	eq((await tabState(page)).title, "Патристика", "отпустил — внутри «Патристики»");
+	const mid = await page.evaluate(() => {
+		const r = window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-viewport").getBoundingClientRect();
+		return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width };
+	});
+	const far = Math.min(170, mid.w / 2 - 10);
+	await touch(cdp, "touchStart", [
+		{ x: mid.x - far, y: mid.y },
+		{ x: mid.x + far, y: mid.y },
+	]);
+	for (let i = 1; i <= 8; i++) {
+		const dd = far - ((far - 8) * i) / 8;
+		await touch(cdp, "touchMove", [
+			{ x: mid.x - dd, y: mid.y },
+			{ x: mid.x + dd, y: mid.y },
+		]);
+		await page.waitForTimeout(16);
+	}
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(900);
+	st = await tabState(page);
+	eq([st.title, st.selected], ["Magnum Opus", "Патристика"], "свёл пальцы — снова Magnum Opus, у той же двери");
+
+	// «Частью древа…»: Magnum Opus — ветвью «Microcosmus» в «Мой путь»
+	await fitTabView(page);
+	await tapTab(page, "Magnum Opus");
+	const attachLabel = device === "iphone" ? "Ветвью…" : "Частью древа…";
+	eq(await page.evaluate(() => window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-tree-btn").textContent), attachLabel, `у центра внизу — «${attachLabel}»`);
+	await tapButton(page, "Сделать это древо ветвью мысли в другом древе");
+	await page.waitForSelector(".mappa-picker .suggestion-item");
+	const opts = await page.evaluate(() => [...document.querySelectorAll(".mappa-picker .suggestion-item")].map((e) => e.textContent));
+	check(!opts.some((o) => /Патристика|Каппадокийцы|Magnum Opus|Каббала/.test(o)), `в окне нет ни этого древа, ни деревьев внутри него (${JSON.stringify(opts)})`);
+	await page.fill(".mappa-picker .prompt-input", "micro");
+	await page.waitForTimeout(50);
+	await page.click(".mappa-picker .suggestion-item");
+	await page.waitForTimeout(700);
+	eq(await page.evaluate(() => window.fileText("03 Resources/Карты/Мой путь.md")), "%% карта %%\n- Мой путь\n\t- Microcosmus\n\t\t- [[Magnum Opus]]\n\t- Macrocosmus\n\t\t- [[Работа]]\n", "под «Microcosmus» в «Мой путь» — дверь в Magnum Opus");
+	st = await tabState(page);
+	eq(st.up, true, "теперь есть куда «Выше»");
+	await tapButton(page, "На древо выше");
+	await page.waitForTimeout(900);
+	st = await tabState(page);
+	eq([st.title, st.selected], ["Мой путь", "Magnum Opus"], "«Выше» — в «Мой путь», к двери Magnum Opus");
+	await page.screenshot({ path: path.join(out, `20-attached-${device}-${theme}.png`) });
+
+	// связь мысли с узлом другого древа — кнопка «→ …», касание — туда
+	await fitTabView(page);
+	await tapTab(page, "Работа");
+	await tapButton(page, "Войти в древо за этой дверью");
+	await page.waitForTimeout(900);
+	await fitTabView(page);
+	await tapTab(page, "Мерч Справедливость");
+	const why = await page.evaluate(() => window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-why")?.textContent ?? null);
+	eq(why, "→ Magnum Opus › Справедливость", "у мысли со ссылкой на узел — кнопка связи");
+	await tapSel(page, ".mappa-map-view .mappa-why");
+	await page.waitForTimeout(900);
+	st = await tabState(page);
+	eq([st.title, st.selected], ["Magnum Opus", "Справедливость"], "касание — то древо, выбран тот узел");
 
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();

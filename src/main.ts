@@ -30,7 +30,9 @@ import { MapDoc, MapNode } from "./core/model";
 import { MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, serializeDoc, splitLines } from "./core/parse";
 import { DoorInfo } from "./core/render";
 import { Entrance, MapSession, ParentFrame } from "./core/session";
-import { Binder } from "./obsidian/binder";
+import { blockLinksOf } from "./core/binding";
+import { Binder, NodePicker } from "./obsidian/binder";
+import { NodeHit } from "./obsidian/mapIndex";
 import { MAPS_VIEW, MapsView, baseBlock } from "./obsidian/dashboard";
 import { pillField, refreshPills, registerPills } from "./obsidian/pills";
 import { revealInView, mapField } from "./obsidian/livePreview";
@@ -455,6 +457,94 @@ export default class MappaPlugin extends Plugin {
 			new Notice(`Mappa: не удалось создать заметку для древа в «${folder || "/"}». Проверь папку в настройках.`);
 			return null;
 		}
+	}
+
+	// ── один холст (0.6.1) ──
+
+	/** древо за дверью — из указателя, для силуэта рядом с выбранной дверью */
+	doorDoc(target: string, sourcePath: string): MapDoc | null {
+		const file = this.index.resolveMapFile(target, sourcePath);
+		const m = file ? this.index.mapsOf(file.path)[0] : null;
+		if (!m) return null;
+		return parseList(m.src, { title: m.heading, defaultUseTab: this.useTabs() });
+	}
+
+	/** заметки-деревья, в которые можно попасть из этой дверями (с ней самой) — к ним прикрепить нельзя: вышел бы круг */
+	private treesBelow(path: string): Set<string> {
+		const out = new Set<string>([path]);
+		const queue = [path];
+		while (queue.length) {
+			const p = queue.shift()!;
+			for (const m of this.index.mapsOf(p)) {
+				for (const l of m.links) {
+					const f = this.index.resolveMapFile(l.target, p);
+					if (f && !out.has(f.path)) {
+						out.add(f.path);
+						queue.push(f.path);
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	/** «Частью древа…»: под выбранной мыслью другого древа — дверь в это древо. Вернуть подпись той мысли */
+	attachTree(file: TFile, doc: MapDoc): Promise<string | null> {
+		const below = this.treesBelow(file.path);
+		return new Promise((resolve) => {
+			new NodePicker(
+				this,
+				async (hit) => {
+					try {
+						resolve(await this.addDoor(hit, file, doc));
+					} catch (err) {
+						this.reportError("не удалось прикрепить древо", err);
+						resolve(null);
+					}
+				},
+				{ placeholder: `«${plainText(doc.rootLabel())}» — частью древа… Выбери мысль`, filter: (h) => !below.has(h.map.path), onCancel: () => resolve(null) },
+			).open();
+		});
+	}
+
+	private async addDoor(hit: NodeHit, file: TFile, doc: MapDoc): Promise<string | null> {
+		const dest = this.app.vault.getAbstractFileByPath(hit.map.path);
+		if (!(dest instanceof TFile)) return null;
+		const label = plainText(doc.rootLabel()).replace(/[|[\]]/g, " ").replace(/\s+/g, " ").trim();
+		const linktext = this.app.metadataCache.fileToLinktext(file, dest.path, true);
+		const link = !label || linktext === label ? `[[${linktext}]]` : `[[${linktext}|${label}]]`;
+		const name = hit.node.chain[hit.node.chain.length - 1] ?? "";
+		const match = (r: MapTarget) => r.file?.path === dest.path && r.index === hit.map.index;
+		let done = false;
+		for (const s of this.sessions) if (!done && s.appendChild(match, hit.node.path, link)) done = true;
+		if (!done) {
+			const target = new MapTarget(this.app, dest, hit.map.index);
+			const text = await target.read();
+			const parsed = text !== null ? parseMapAt(text, hit.map.index, { fallbackTitle: dest.basename, defaultUseTab: this.useTabs() }) : null;
+			const node = parsed?.doc.byPath(hit.node.path);
+			if (!parsed || !node || node.isNote) {
+				new Notice("Mappa: мысль не нашлась — карту поменяли. Попробуй ещё раз.");
+				return null;
+			}
+			parsed.doc.addChild(node).text = link;
+			if (!(await target.write(serializeDoc(parsed.doc)))) return null;
+		}
+		await this.index.update(dest);
+		new Notice(`«${label || file.basename}» — теперь ветвь «${name}» (${hit.map.title})`);
+		return name;
+	}
+
+	/** связь мысли с узлом другого древа: первая ссылка [[Карта#^id]] в её тексте */
+	nodeLink(sourcePath: string, node: MapNode): { label: string; ref: MapTarget; path: number[] } | null {
+		for (const l of blockLinksOf(node.text)) {
+			const hit = this.binder.resolve(l.target, l.id, sourcePath);
+			const f = hit ? this.app.vault.getAbstractFileByPath(hit.map.path) : null;
+			if (!hit || !(f instanceof TFile)) continue;
+			const last = hit.node.chain[hit.node.chain.length - 1] ?? "";
+			const label = hit.node.chain.length > 1 ? `${hit.map.title} › ${last}` : hit.map.title;
+			return { label, ref: new MapTarget(this.app, f, hit.map.index), path: hit.node.path };
+		}
+		return null;
 	}
 
 	/** отменили «Вырастить»: заметку убрать, если её ещё не правили */

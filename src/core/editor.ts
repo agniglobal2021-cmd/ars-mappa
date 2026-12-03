@@ -52,6 +52,17 @@ export interface EditorHost {
 	onOpenTask?(task: BranchTask): void;
 	/** «Скопировать ссылку»: ссылка [[Карта#^id|…]] в буфер; вернуть её */
 	onCopyLink?(node: MapNode, doc: MapDoc): Promise<string | null>;
+	// ── один холст (0.6.1) ──
+	/** древо за дверью — для силуэта рядом с выбранной дверью */
+	doorDoc?(target: string): MapDoc | null;
+	/** есть ли древо выше (откуда пришли или куда это древо входит) */
+	canUp?(): boolean;
+	/** «Выше»: на древо выше */
+	onUp?(): void;
+	/** «Частью древа…»: всё древо — ветвью мысли другого древа; вернуть, к чему прикрепили */
+	onAttach?(): Promise<string | null>;
+	/** связь мысли с узлом другого древа (ссылка [[Карта#^id]] в её тексте): подпись и переход */
+	linkOf?(node: MapNode): { label: string; go: () => void } | null;
 }
 
 /** звено пути над картой: прошлое древо или мысль в нём */
@@ -70,6 +81,8 @@ export interface EditorOptions {
 	selectPath?: number[] | null;
 	/** карта открыта во вкладке, а не окном поверх: без «Готово» */
 	inTab?: boolean;
+	/** как появиться: «in» — влетели в дверь, «out» — вылетели из древа за выбранной дверью */
+	arrive?: "in" | "out";
 }
 
 interface HistoryEntry {
@@ -205,7 +218,7 @@ export class MapEditor {
 		top.appendChild(heading);
 		// вверху — значок и название: на iPad видно и то и другое, на iPhone — только пиксельный значок
 		this.buttons.align = this.topButton(top, "Выровнять", "align", () => this.alignAndFit(), "Выровнять и показать всю карту");
-		this.buttons.focus = this.topButton(top, "Фокус", "focus", () => this.toggleFocus(), "Фокус на выбранной ветке");
+		if (host.onUp) this.buttons.up = this.topButton(top, "Выше", "up", () => this.goUp(), "На древо выше");
 		this.buttons.undo = this.topButton(top, "Отменить", "undo", () => this.undo(), "Отменить");
 		if (host.onSaveImage) this.buttons.image = this.topButton(top, "Картинкой", "image", () => void this.saveImage(), "Сохранить картинкой (PNG)");
 		if (host.onShowText) this.buttons.text = this.topButton(top, "Списком", "text", () => this.showText(), "Показать списком в заметке");
@@ -296,6 +309,8 @@ export class MapEditor {
 		this.updateChrome();
 		if (this.opts.editRoot && !this.doc.virtual) this.startEdit(this.doc.root, { selectAll: !!this.opts.selectRootText });
 		else this.viewport.focus({ preventScroll: true });
+		if (this.opts.arrive === "in" && !this.reduceMotion()) this.el.classList.add("is-arriving");
+		if (this.opts.arrive === "out") this.arriveOut();
 		this.canvas.afterFonts(() => !this.destroyed && this.relayoutKeeping(this.selected ?? this.doc.root));
 	}
 
@@ -388,6 +403,19 @@ export class MapEditor {
 		node.bid = this.host.newBlockId();
 		this.changed();
 		return node.bid;
+	}
+
+	/** новая мысль под узлом по пути (дверь из «Частью древа…», пока карта открыта) */
+	appendChildText(path: number[], text: string): boolean {
+		const node = this.doc.byPath(path);
+		if (!node || node.isNote) return false;
+		const snapshot = this.doc.clone();
+		const n = this.doc.addChild(node);
+		n.text = text;
+		this.pushHistory(snapshot);
+		this.rebuildKeeping(node);
+		this.changed();
+		return true;
 	}
 
 	/** id узлу по пути (привязали из заметки, пока карта открыта); вернуть id */
@@ -542,15 +570,167 @@ export class MapEditor {
 		if (this.sheetFor?.mode === "tasks") this.renderSheet();
 	}
 
-	// ── фокус ──
+	// ── один холст: силуэт древа за дверью, влёт и вылет, «Выше» (0.6.1) ──
 
-	private focusOn = false;
+	private ghost: { el: HTMLElement; canvas: MapCanvas; target: string; nodeId: number; k: number; x: number; y: number; w: number; h: number } | null = null;
+	private flying = false;
+	/** щипок «взведён»: отпустишь — войти в дверь или выйти выше */
+	private armed: "in" | "out" | null = null;
 
-	/** «Фокус»: выбранная ветка (и путь к ней от центра) яркая, остальное приглушено */
-	private toggleFocus() {
-		this.focusOn = !this.focusOn;
-		this.canvas.setFocus(this.focusOn ? (this.selected?.id ?? null) : null);
-		this.flash(this.focusOn ? (this.selected && !this.selected.isRoot ? "Фокус: видна выбранная ветка. Коснись другой карточки — фокус на ней" : "Фокус: выбери карточку — её ветка останется яркой") : "Фокус выключен");
+	private reduceMotion(): boolean {
+		return !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+	}
+
+	/** у выбранной двери — бледный силуэт её древа рядом; у остальных ничего */
+	private syncGhost() {
+		const sel = this.selected;
+		const target = sel && !sel.isRoot && !this.editing && this.gesture.kind !== "drag" ? this.doorTarget(sel) : null;
+		if (!sel || !target || !this.host.doorDoc) return this.dropGhost();
+		let fresh = false;
+		if (!this.ghost || this.ghost.target !== target || this.ghost.nodeId !== sel.id) {
+			const doc = this.host.doorDoc(target);
+			this.dropGhost();
+			if (!doc) return;
+			const d = this.el.ownerDocument;
+			const el = d.createElement("div");
+			el.className = "mappa-ghost";
+			el.setAttribute("aria-hidden", "true");
+			this.canvas.stage.insertBefore(el, this.canvas.stage.firstChild);
+			const canvas = new MapCanvas(el, { interactive: false });
+			canvas.setDoc(doc);
+			if (!canvas.width || !canvas.height) {
+				el.remove();
+				return;
+			}
+			this.ghost = { el, canvas, target, nodeId: sel.id, k: 1, x: 0, y: 0, w: canvas.width, h: canvas.height };
+			fresh = true;
+		}
+		const g = this.ghost;
+		const r = this.canvas.rectOf(sel.id);
+		if (!r) return;
+		g.k = Math.min(0.4, 170 / g.h, 300 / g.w);
+		const left = this.canvas.sideOf(sel.id) === -1;
+		// за «+» у карточки: он стоит сбоку, силуэт — дальше
+		const gap = (this.handleSize(this.scale).size + 28) / this.scale;
+		g.x = left ? r.x - gap - g.w * g.k : r.x + r.w + gap;
+		g.y = r.y + r.h / 2 - (g.h * g.k) / 2;
+		g.el.style.left = `${g.x}px`;
+		g.el.style.top = `${g.y}px`;
+		g.el.style.width = `${g.w}px`;
+		g.el.style.height = `${g.h}px`;
+		g.el.style.transform = `scale(${g.k})`;
+		// новый силуэт за краем экрана — чуть сдвинуть карту, чтобы видно было и дверь, и древо за ней
+		if (fresh && !this.flying && this.gesture.kind === "none") this.revealGhost();
+	}
+
+	private revealGhost() {
+		const g = this.ghost;
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		const door = g ? this.canvas.rectOf(g.nodeId) : null;
+		if (!g || !door || !vw || !vh) return;
+		const x0 = Math.min(g.x, door.x) * this.scale + this.tx;
+		const x1 = Math.max(g.x + g.w * g.k, door.x + door.w) * this.scale + this.tx;
+		const y0 = Math.min(g.y, door.y) * this.scale + this.ty;
+		const y1 = Math.max(g.y + g.h * g.k, door.y + door.h) * this.scale + this.ty;
+		const pad = 16;
+		let dx = 0;
+		let dy = 0;
+		if (x1 - x0 <= vw - 2 * pad) dx = x0 < pad ? pad - x0 : x1 > vw - pad ? vw - pad - x1 : 0;
+		// не влезают вместе — виден весь силуэт, дверь у края
+		else dx = g.x > door.x ? vw - pad - x1 : pad - x0;
+		if (y1 - y0 <= vh - 2 * pad) dy = y0 < pad ? pad - y0 : y1 > vh - pad ? vh - pad - y1 : 0;
+		if (dx || dy) this.animateView({ tx: this.tx + dx, ty: this.ty + dy, scale: this.scale }, 260);
+	}
+
+	private dropGhost() {
+		this.ghost?.el.remove();
+		this.ghost = null;
+	}
+
+	/** вид, в котором древо за дверью (силуэт) занимает экран так, как оно откроется само */
+	private ghostView(): { tx: number; ty: number; scale: number } | null {
+		const g = this.ghost;
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		if (!g || !vw || !vh) return null;
+		let inner = Math.min(1, (vw - 32) / g.w, (vh - 32) / g.h);
+		if (vw < 560) inner = Math.max(0.8, inner);
+		const scale = inner / g.k;
+		return { scale, tx: vw / 2 - (g.x + (g.w * g.k) / 2) * scale, ty: vh / 2 - (g.y + (g.h * g.k) / 2) * scale };
+	}
+
+	/** плавно перевести вид: масштаб — по логарифму, середина экрана — по прямой */
+	private animateView(to: { tx: number; ty: number; scale: number }, ms: number, done?: () => void) {
+		if (this.reduceMotion() || ms <= 0) {
+			this.tx = to.tx;
+			this.ty = to.ty;
+			this.scale = to.scale;
+			this.applyTransform();
+			done?.();
+			return;
+		}
+		const vw = this.viewport.clientWidth / 2;
+		const vh = this.viewport.clientHeight / 2;
+		const s0 = this.scale;
+		const c0 = { x: (vw - this.tx) / s0, y: (vh - this.ty) / s0 };
+		const c1 = { x: (vw - to.tx) / to.scale, y: (vh - to.ty) / to.scale };
+		const t0 = performance.now();
+		const step = (now: number) => {
+			if (this.destroyed) return;
+			const t = Math.min(1, (now - t0) / ms);
+			const u = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+			const sc = s0 * Math.pow(to.scale / s0, u);
+			this.scale = sc;
+			this.tx = vw - (c0.x + (c1.x - c0.x) * u) * sc;
+			this.ty = vh - (c0.y + (c1.y - c0.y) * u) * sc;
+			this.applyTransform();
+			if (t < 1) requestAnimationFrame(step);
+			else done?.();
+		};
+		requestAnimationFrame(step);
+	}
+
+	/** «Выше»: на древо, откуда пришли или куда это древо входит */
+	private goUp() {
+		if (this.flying || !this.host.onUp || !this.host.canUp?.()) return;
+		this.flush();
+		this.host.onUp();
+	}
+
+	/** вылетели из древа за выбранной дверью: начать вплотную к её силуэту и отлететь на всю карту */
+	private arriveOut() {
+		const sel = this.selected;
+		if (!sel || !this.ghost || this.reduceMotion()) return;
+		const end = { tx: this.tx, ty: this.ty, scale: this.scale };
+		const from = this.ghostView();
+		if (!from) return;
+		this.flying = true;
+		this.el.classList.add("is-flying");
+		this.ghost.el.classList.add("is-full");
+		this.tx = from.tx;
+		this.ty = from.ty;
+		this.scale = from.scale;
+		this.applyTransform();
+		requestAnimationFrame(() => {
+			if (this.destroyed) return;
+			this.el.classList.remove("is-flying");
+			this.ghost?.el.classList.remove("is-full");
+			this.animateView(end, 460, () => {
+				this.flying = false;
+				this.updateChrome();
+			});
+		});
+	}
+
+	/** «Частью древа…»: всё это древо — ветвью мысли в другом */
+	private async attachTree() {
+		if (!this.host.onAttach || this.flying) return;
+		this.flush();
+		const where = await this.host.onAttach();
+		if (this.destroyed || !where) return;
+		this.flash(`«${plainText(this.doc.rootLabel())}» — теперь ветвь «${where}»`, 4000);
+		this.updateChrome();
 	}
 
 	// ── короткая подсказка внизу после кнопки ──
@@ -609,8 +789,7 @@ export class MapEditor {
 		const sel = this.selected;
 		this.titleEl.textContent = plainText(this.doc.rootLabel()) || "Карта";
 		this.buttons.undo.disabled = this.history.length === 0;
-		this.buttons.focus.classList.toggle("is-on", this.focusOn);
-		this.buttons.focus.setAttribute("aria-pressed", this.focusOn ? "true" : "false");
+		if (this.buttons.up) this.buttons.up.disabled = !this.host.canUp?.() || this.flying;
 		this.buttons.edit.disabled = !sel || (sel.isRoot && this.doc.virtual);
 		// у пояснения своих веток не бывает
 		this.buttons.child.disabled = !!sel?.isNote;
@@ -623,26 +802,34 @@ export class MapEditor {
 		const door = sel ? this.doorTarget(sel) : null;
 		const tree = this.buttons.tree;
 		if (tree) {
-			const label = door ? "Войти" : "В древо";
+			// у центра — «Частью древа…»: всё древо становится ветвью мысли в другом
+			const attach = !!sel?.isRoot && !!this.host.onAttach && !this.doc.virtual;
+			// на iPhone в ряду кнопок тесно — короче
+			const narrow = this.el.classList.contains("is-narrow") || this.el.ownerDocument.body.classList.contains("is-phone");
+			const label = attach ? (narrow ? "Ветвью…" : "Частью древа…") : door ? "Войти" : "В древо";
 			if (tree.textContent !== label) tree.textContent = label;
-			const title = door ? "Войти в древо за этой дверью" : "Вырастить в отдельное древо";
+			const title = attach ? "Сделать это древо ветвью мысли в другом древе" : door ? "Войти в древо за этой дверью" : "Вырастить в отдельное древо";
 			tree.setAttribute("aria-label", title);
 			tree.title = title;
 			// пояснение — наклейка, не ветка: в отдельное древо оно не растёт
-			tree.disabled = !sel || sel.isRoot || sel.isNote || (door ? !this.host.onOpenDoor : !this.host.onGrow || !plainText(sel.text)) || this.growing;
+			tree.disabled = attach ? this.flying : !sel || sel.isRoot || sel.isNote || (door ? !this.host.onOpenDoor : !this.host.onGrow || !plainText(sel.text)) || this.growing || this.flying;
 		}
 		let hint = "";
-		if (this.flashText && this.gesture.kind !== "drag" && !this.editing) hint = this.flashText;
+		if (this.armed === "in" && sel) hint = "Отпусти — войти в древо за этой дверью";
+		else if (this.armed === "out") hint = "Отпусти — выйти на древо выше";
+		else if (this.flashText && this.gesture.kind !== "drag" && !this.editing) hint = this.flashText;
 		else if (this.gesture.kind === "drag") hint = this.dragHint();
 		else if (this.editing) hint = this.editing.isNote ? "Return — новая строка, Return на пустой строке — готово" : "";
 		else if (!sel) hint = "Коснись карточки — выберешь, ещё раз — правка. Двойное касание пустого места — новая карточка";
 		else if (sel.isRoot) hint = "«+» по бокам — новая ветка. Карточки тяни пальцем";
 		else if (sel.isNote) hint = "Пояснение: ещё касание — правка, «i» сбоку — свернуть. Тяни на другую карточку — переедет";
 		else if (sel.free) hint = "Свободный блок: тяни куда угодно · на карточку — станет её веткой";
-		else if (door) hint = "За этой карточкой — отдельное древо: коснись значка колоды или «Войти»";
+		else if (door) hint = "За этой карточкой — своё древо: «Войти», значок колоды или разведи два пальца";
 		else hint = "«+» — новая мысль от этой. Тяни карточку — поедет с веткой";
 		this.hintEl.textContent = hint;
+		this.renderWhy(sel);
 		this.placeHandles();
+		this.syncGhost();
 		this.format?.refresh();
 	}
 
@@ -796,8 +983,8 @@ export class MapEditor {
 		if (this.sheetFor && this.sheetFor.node !== node) this.closeSheet();
 		this.selected = node;
 		this.canvas.setSelected(node ? node.id : null);
-		// фокус идёт за выбором; касание пустого места фокус не сбрасывает
-		if (this.focusOn && node) this.canvas.setFocus(node.id);
+		// фокус — это выбор: ветка выбранной карточки и путь к центру яркие, остальное бледнее
+		this.canvas.setFocus(node && !node.isRoot ? node.id : null);
 		this.updateChrome();
 	}
 
@@ -940,6 +1127,8 @@ export class MapEditor {
 		const box = this.entrancesEl;
 		while (box.firstChild) box.removeChild(box.firstChild);
 		box.style.display = items.length ? "" : "none";
+		// «Выше» знает, есть ли куда
+		if (!this.destroyed) this.updateChrome();
 		if (!items.length) return;
 		box.appendChild(el(box.ownerDocument, "span", "mappa-entrances-label", label));
 		items.forEach((text, i) => {
@@ -961,14 +1150,26 @@ export class MapEditor {
 
 	private openDoor(node: MapNode) {
 		const target = this.doorTarget(node);
-		if (!target || !this.host.onOpenDoor) return;
+		if (!target || !this.host.onOpenDoor || this.flying) return;
 		this.flush();
-		this.host.onOpenDoor(target, node);
+		if (this.selected !== node) this.select(node);
+		const view = this.ghost?.nodeId === node.id ? this.ghostView() : null;
+		if (!view || this.reduceMotion()) return this.host.onOpenDoor(target, node);
+		// влёт: силуэт наливается в карту, остальное бледнеет, камера летит в него
+		this.flying = true;
+		this.el.classList.add("is-flying");
+		this.ghost!.el.classList.add("is-full");
+		this.updateChrome();
+		this.animateView(view, 440, () => {
+			if (this.destroyed) return;
+			this.host.onOpenDoor!(target, node);
+		});
 	}
 
 	/** кнопка «В древо» / «Войти» */
 	private treeAction() {
 		const sel = this.selected;
+		if (sel?.isRoot) return void this.attachTree();
 		if (!sel || sel.isRoot) return;
 		if (this.editing) this.commitEdit();
 		if (!sel.parent) return;
@@ -1452,6 +1653,42 @@ export class MapEditor {
 
 	// ── вид ──
 
+	/** масштаб, при котором вся карта на экране */
+	private fitScale(): number {
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		if (!vw || !vh || !this.canvas.width || !this.canvas.height) return this.scale;
+		return Math.max(MIN_SCALE, Math.min(1, (vw - 32) / this.canvas.width, (vh - 32) / this.canvas.height));
+	}
+
+	private whyEl: HTMLButtonElement | null = null;
+	private whyGo: (() => void) | null = null;
+
+	/** связь выбранной мысли с узлом другого древа — кнопка над подсказкой */
+	private renderWhy(sel: MapNode | null) {
+		const link = sel && !this.editing && this.gesture.kind !== "drag" ? (this.host.linkOf?.(sel) ?? null) : null;
+		if (!link) {
+			this.whyEl?.remove();
+			this.whyEl = null;
+			return;
+		}
+		if (!this.whyEl) {
+			this.whyEl = el(this.el.ownerDocument, "button", "mappa-btn mappa-why");
+			this.whyEl.type = "button";
+			bindTap(this.whyEl, () => this.whyGo?.());
+			this.viewport.appendChild(this.whyEl);
+		}
+		const b = this.whyEl;
+		const text = `→ ${link.label}`;
+		if (b.textContent !== text) b.textContent = text;
+		b.title = `Перейти: ${link.label}`;
+		this.whyGo = () => {
+			if (this.flying) return;
+			this.flush();
+			link.go();
+		};
+	}
+
 	private applyTransform() {
 		this.canvas.stage.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.scale})`;
 		this.placeHandles();
@@ -1663,6 +1900,11 @@ export class MapEditor {
 			this.tx = mid.x - sx * s;
 			this.ty = mid.y - sy * s;
 			this.applyTransform();
+			// развёл пальцы на двери — войти; свёл на всю карту и ещё — выйти выше
+			const was = this.armed;
+			const sel = this.selected;
+			this.armed = s / g.s0 > 2.2 && sel && this.doorTarget(sel) && this.host.onOpenDoor ? "in" : s < this.fitScale() * 0.55 && this.host.canUp?.() ? "out" : null;
+			if (was !== this.armed) this.updateChrome();
 			return;
 		}
 		if (g.kind === "drag" && e.pointerId === g.id) {
@@ -1700,6 +1942,15 @@ export class MapEditor {
 			/* нечего отпускать */
 		}
 		if (g.kind === "pinch") {
+			const armed = this.armed;
+			if (armed && this.pointers.size <= 1) {
+				this.armed = null;
+				this.pointers.clear();
+				this.gesture = { kind: "none" };
+				if (armed === "in" && this.selected) this.openDoor(this.selected);
+				else if (armed === "out") this.goUp();
+				return;
+			}
 			if (this.pointers.size === 1) {
 				const [id, p] = [...this.pointers.entries()][0];
 				this.gesture = { kind: "pan", id, x0: p.x, y0: p.y, tx0: this.tx, ty0: this.ty };
@@ -1762,6 +2013,12 @@ export class MapEditor {
 			this.select(node);
 			this.openDoor(node);
 			return;
+		}
+		// касание силуэта древа за выбранной дверью — войти
+		if (!node && this.ghost && this.selected && this.ghost.nodeId === this.selected.id) {
+			const p = this.toStage(e.clientX, e.clientY);
+			const g = this.ghost;
+			if (p.x >= g.x && p.x <= g.x + g.w * g.k && p.y >= g.y && p.y <= g.y + g.h * g.k) return this.openDoor(this.selected);
 		}
 		if (!node) {
 			const dbl = now - this.lastTap.t < 350 && Math.hypot(e.clientX - this.lastTap.x, e.clientY - this.lastTap.y) < 30;

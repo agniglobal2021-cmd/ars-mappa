@@ -179,8 +179,8 @@ export class Binder {
 
 	/** древо за дверью (первая карта заметки по ссылке в тексте мысли) */
 	private doorMap(node: MapNode, sourcePath: string): IndexedMap | null {
-		const m = /\[\[([^\]|#]+)/.exec(node.text);
-		if (!m) return null;
+		const m = /\[\[([^\]|#]+)(#)?/.exec(node.text);
+		if (!m || m[2]) return null;
 		const file = this.plugin.index.resolveMapFile(m[1], sourcePath);
 		return file ? (this.plugin.index.mapsOf(file.path)[0] ?? null) : null;
 	}
@@ -395,12 +395,17 @@ export function choiceLine(hit: NodeHit): { name: string; rest: string } {
 /** окно «Привязать к…»: поиск по узлам всех карт, недавние сверху */
 export class NodePicker extends SuggestModal<NodeHit> {
 	/** своё — в одном поле: имена не должны совпасть со служебными у окна Obsidian */
-	private readonly mappa: { plugin: MappaPlugin; onPick: (hit: NodeHit) => void | Promise<void>; all: NodeHit[] };
+	private readonly mappa: { plugin: MappaPlugin; onPick: (hit: NodeHit) => void | Promise<void>; all: NodeHit[]; picked: boolean; onCancel?: () => void };
 
-	constructor(plugin: MappaPlugin, onPick: (hit: NodeHit) => void | Promise<void>) {
+	constructor(
+		plugin: MappaPlugin,
+		onPick: (hit: NodeHit) => void | Promise<void>,
+		o: { placeholder?: string; filter?: (hit: NodeHit) => boolean; onCancel?: () => void } = {},
+	) {
 		super(plugin.app);
-		this.mappa = { plugin, onPick, all: plugin.binder.choices() };
-		this.setPlaceholder("Привязать к… — узел любой карты");
+		const all = plugin.binder.choices();
+		this.mappa = { plugin, onPick, all: o.filter ? all.filter(o.filter) : all, picked: false, onCancel: o.onCancel };
+		this.setPlaceholder(o.placeholder ?? "Привязать к… — узел любой карты");
 		this.setInstructions([
 			{ command: "касание", purpose: "привязать" },
 			{ command: "сверху", purpose: "недавние" },
@@ -441,7 +446,15 @@ export class NodePicker extends SuggestModal<NodeHit> {
 		if (hit.node.bid && this.mappa.plugin.settings.recent.includes(hit.node.bid)) el.addClass("is-recent");
 	}
 
+	onClose() {
+		// Obsidian сначала закрывает окно, потом сообщает выбор — «отмена» только если выбора так и не было
+		window.setTimeout(() => {
+			if (!this.mappa.picked) this.mappa.onCancel?.();
+		}, 0);
+	}
+
 	onChooseSuggestion(hit: NodeHit) {
+		this.mappa.picked = true;
 		void Promise.resolve(this.mappa.onPick(hit)).catch((err) => this.mappa.plugin.reportError("привязка не удалась", err));
 	}
 }

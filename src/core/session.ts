@@ -36,6 +36,13 @@ export interface SessionStore<R> {
 	branchTasks?(from: R, node: MapNode, doc: MapDoc): BranchTask[];
 	doneTask?(task: BranchTask): Promise<void>;
 	copyLink?(from: R, node: MapNode, doc: MapDoc): Promise<string | null>;
+	// ── один холст (0.6.1) ──
+	/** древо за дверью — для силуэта */
+	doorDoc?(target: string, from: R): MapDoc | null;
+	/** «Частью древа…»: дверь в это древо — под мыслью, которую выберут; вернуть подпись той мысли */
+	attach?(from: R, doc: MapDoc): Promise<string | null>;
+	/** связь мысли с узлом другого древа */
+	nodeLink?(from: R, node: MapNode): { label: string; ref: R; path: number[] } | null;
 }
 
 export interface SessionHost<R> {
@@ -192,7 +199,14 @@ export class MapSession<R> {
 		return { ref, label: doc ? labelOf(doc) : "Карта", selectPath: null, via: [], changes: 0, doc };
 	}
 
+	/** мысль под узлом открытого древа (дверь из «Частью древа…»): в заметку ляжет со своей записью */
+	appendChild(match: (ref: R) => boolean, path: number[], text: string): boolean {
+		if (!this.shows(match) || this.busy) return false;
+		return this.editor!.appendChildText(path, text);
+	}
+
 	private mount(frame: Frame<R>, doc: MapDoc, opts: EditorOptions) {
+		this.entrances = [];
 		frame.doc = doc;
 		frame.label = labelOf(doc);
 		const ref = frame.ref;
@@ -219,6 +233,22 @@ export class MapSession<R> {
 				onDoneTask: store.doneTask ? (t) => store.doneTask!(t) : undefined,
 				onOpenTask: this.host.onOpenTask ? (t) => this.host.onOpenTask!(t) : undefined,
 				onCopyLink: store.copyLink ? (node, d) => store.copyLink!(ref, node, d) : undefined,
+				doorDoc: store.doorDoc ? (t) => store.doorDoc!(t, ref) : undefined,
+				canUp: () => this.canUp(),
+				onUp: () => void this.up(),
+				onAttach: store.attach
+					? async () => {
+							const where = await store.attach!(ref, ed.map);
+							if (where) this.renderEntrances();
+							return where;
+						}
+					: undefined,
+				linkOf: store.nodeLink
+					? (node) => {
+							const l = store.nodeLink!(ref, node);
+							return l ? { label: l.label, go: () => void this.jump(l.ref, l.path) } : null;
+						}
+					: undefined,
 			},
 			opts,
 		);
@@ -246,7 +276,29 @@ export class MapSession<R> {
 		}
 	}
 
-	private async navigate(next: Frame<R>[], selectPath: number[] | null) {
+	/** есть ли древо выше: откуда пришли или куда это древо входит дверью */
+	canUp(): boolean {
+		return this.frames.length > 1 || this.entrances.length > 0;
+	}
+
+	/** «Выше» */
+	up() {
+		if (this.frames.length > 1) {
+			const prev = this.frames[this.frames.length - 2];
+			return this.navigate(this.frames.slice(0, -1), prev.selectPath, "out");
+		}
+		if (this.entrances.length) return this.goEntrance(0);
+		return undefined;
+	}
+
+	/** связь с узлом другого древа: путь начинается заново с того древа */
+	private jump(ref: R, path: number[]) {
+		const cur = this.current;
+		if (cur && this.store.same(cur.ref, ref)) return this.navigate([...this.frames], path);
+		return this.navigate([this.frame(ref, null)], path, "in");
+	}
+
+	private async navigate(next: Frame<R>[], selectPath: number[] | null, arrive?: "in" | "out") {
 		if (this.busy || this.closed) return;
 		const cur = this.current;
 		const ed = this.editor;
@@ -267,7 +319,7 @@ export class MapSession<R> {
 			this.frames = next;
 			ed.destroy();
 			this.editor = null;
-			this.mount(target, doc, { selectPath });
+			this.mount(target, doc, { selectPath, arrive });
 		} catch (err) {
 			console.error("Mappa: переход между деревьями", err);
 			this.host.onError?.("не удалось открыть древо");
@@ -289,9 +341,9 @@ export class MapSession<R> {
 		const doorPath = ed.map.pathOf(node);
 		// это древо уже на пути — вернуться к нему, а не ходить по кругу
 		const j = this.frames.findIndex((f) => this.store.same(f.ref, ref));
-		if (j >= 0) return this.navigate(this.frames.slice(0, j + 1), this.frames[j].selectPath);
+		if (j >= 0) return this.navigate(this.frames.slice(0, j + 1), this.frames[j].selectPath, "out");
 		cur.via = viaOf(ed.map, doorPath);
-		await this.navigate([...this.frames, this.frame(ref, null)], null);
+		await this.navigate([...this.frames, this.frame(ref, null)], null, "in");
 	}
 
 	/** звено пути: древо или мысль в нём */
@@ -299,14 +351,15 @@ export class MapSession<R> {
 		const t = this.trail[i];
 		if (!t) return;
 		const frames = this.frames.slice(0, t.frame + 1);
-		return this.navigate(frames, t.path ?? frames[t.frame].selectPath);
+		// назад к древу — вылетом из двери, через которую ушли
+		return this.navigate(frames, t.path ?? frames[t.frame].selectPath, t.path ? undefined : "out");
 	}
 
 	/** древо, из которого ведёт дверь сюда: путь начинается заново с него, выбрана дверь */
 	private goEntrance(i: number) {
 		const e = this.entrances[i];
 		if (!e) return;
-		return this.navigate([this.frame(e.ref, null)], e.path);
+		return this.navigate([this.frame(e.ref, null)], e.path, "out");
 	}
 
 	private renderTrail() {

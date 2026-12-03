@@ -155,6 +155,8 @@ export class MapIndex extends Events {
 
 	/** заметка, куда ведёт ссылка, если у неё есть карта; null — не дверь */
 	resolveMapFile(target: string, sourcePath: string): TFile | null {
+		// ссылка на узел или раздел ([[Карта#^id]]) — не дверь: она ведёт к мысли, а не в древо
+		if (target.includes("#")) return null;
 		const linkpath = getLinkpath(target);
 		if (!linkpath) return null;
 		const file = this.plugin.app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath);
