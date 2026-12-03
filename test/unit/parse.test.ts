@@ -269,3 +269,49 @@ describe("раскладка карточек в строках списка", (
 		expect(doc.root.children[0].pos).toBeNull();
 	});
 });
+
+describe("направления, свободные блоки, ветвление", () => {
+	it("направление и «свободно» читаются и пишутся обратно без потерь", () => {
+		const src = [
+			"- Центр",
+			"\t- Вниз %%@вниз ветвление:уступом%%",
+			"\t\t- Внук %%@столбиком%%",
+			"\t- Справа %%@>%%",
+			"\t\t- Вверх %%@вверх%%",
+			"- Свободный %%@свободно 120,-80%%",
+			"\t- его ветка",
+			"- Ещё свободный %%@свободно влево%%",
+		];
+		const doc = parseList(src, { title: "Т" });
+		expect(doc.virtual).toBe(false);
+		const [down, right, free, free2] = doc.root.children;
+		expect(down.dir).toBe("down");
+		expect(down.deco.fork).toBe("elbow");
+		expect(down.children[0].dir).toBe("column");
+		expect(right.side).toBe(1);
+		expect(right.children[0].dir).toBe("up");
+		expect(free.free).toBe(true);
+		expect(free.pos).toEqual({ x: 120, y: -80 });
+		expect(free.children[0].free).toBe(false);
+		expect(free2.free).toBe(true);
+		expect(free2.dir).toBe("left");
+		expect(serializeDoc(doc)).toEqual(src);
+	});
+
+	it("только свободные блоки рядом с одним пунктом — центр остаётся центром", () => {
+		const doc = parseList(["- Центр", "- Плавает %%@свободно%%"], { title: "Т" });
+		expect(doc.root.text).toBe("Центр");
+		expect(doc.root.children.map((c) => c.free)).toEqual([true]);
+	});
+
+	it("перенос к карточке делает свободный блок веткой; «Выровнять» оставляет направления", () => {
+		const doc = parseList(["- Центр", "\t- А %%@вниз 10,40%%", "- Плавает %%@свободно 5,5%%"], { title: "Т" });
+		const [a, f] = doc.root.children;
+		doc.move(f, a, 0);
+		expect(f.free).toBe(false);
+		doc.tidy();
+		expect(a.pos).toBeNull();
+		expect(a.dir).toBe("down");
+		expect(serializeDoc(doc)).toEqual(["- Центр", "\t- А %%@вниз%%", "\t\t- Плавает"]);
+	});
+});

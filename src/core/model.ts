@@ -1,7 +1,7 @@
 // Дерево карты. Узел — пункт списка Markdown: текст, отметка задачи, маркер, строки-продолжения.
 // Всё, что знает карта, записывается обратно в список (см. parse.ts → serializeDoc).
 
-import { Deco, StyleDef, cloneDeco } from "./deco";
+import { Deco, Dir, StyleDef, cloneDeco } from "./deco";
 
 export interface ExtraLine {
 	/** текст строки без отступа содержимого пункта; пустая строка — пустая */
@@ -34,6 +34,10 @@ export class MapNode {
 	pos: { x: number; y: number } | null = null;
 	/** сторона ветки первого уровня: 1 — справа от центра, -1 — слева, null — как разложится само */
 	side: 1 | -1 | null = null;
+	/** куда растёт ветка этой карточки (и всё под ней), если записано: вниз, вверх, столбиком, вправо, влево */
+	dir: Dir | null = null;
+	/** свободный блок: пункт первого уровня без линии к центру, стоит там, где оставили */
+	free = false;
 	/** оформление: стиль, цвет, форма, линия, пояснение, область (см. deco.ts) */
 	deco: Deco = {};
 
@@ -181,6 +185,7 @@ export class MapDoc {
 		const n = this.makeLike(parent.children, parent, node);
 		n.parent = parent;
 		n.side = node.side;
+		n.dir = node.dir;
 		parent.children.splice(node.index + 1, 0, n);
 		return n;
 	}
@@ -191,20 +196,23 @@ export class MapDoc {
 		const n = this.makeLike(parent.children, parent, node);
 		n.parent = parent;
 		n.side = node.side;
+		n.dir = node.dir;
 		parent.children.splice(node.index, 0, n);
 		return n;
 	}
 
 	/** есть ли что выравнивать: сдвинутые карточки или записанные стороны веток */
 	needsTidy(): boolean {
-		for (const n of this.walk()) if (n.pos || n.side !== null) return true;
+		for (const n of this.walk()) if ((n.pos && !n.free) || n.side !== null) return true;
 		return false;
 	}
 
-	/** «Выровнять»: все карточки на свои места, ветки первого уровня поровну справа и слева */
+	/** «Выровнять»: все карточки на свои места, ветки первого уровня поровну справа и слева.
+	 *  Направления (вниз, вверх, столбиком) и свободные блоки остаются, где были */
 	tidy(): boolean {
 		let any = false;
 		for (const n of this.walk()) {
+			if (n.free) continue;
 			if (n.pos || n.side !== null) any = true;
 			n.pos = null;
 			n.side = null;
@@ -263,6 +271,7 @@ export class MapDoc {
 		newParent.collapsed = false;
 		if (oldParent !== newParent) {
 			node.pos = null;
+			node.free = false;
 			if (!newParent.isRoot) node.side = null;
 		}
 		// маркер под стать новым соседям
@@ -297,6 +306,8 @@ export class MapDoc {
 		sub.parent = null;
 		sub.pos = null;
 		sub.side = null;
+		sub.dir = null;
+		sub.free = false;
 		sub.blankBefore = 0;
 		sub.collapsed = false;
 		// ветки первого уровня новой карты раскладываются поровну сами
@@ -324,6 +335,8 @@ export class MapDoc {
 			c.collapsed = n.collapsed;
 			c.pos = n.pos ? { ...n.pos } : null;
 			c.side = n.side;
+			c.dir = n.dir;
+			c.free = n.free;
 			c.deco = cloneDeco(n.deco);
 			c.parent = parent;
 			c.children = n.children.map((ch) => copy(ch, c));

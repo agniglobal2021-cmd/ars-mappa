@@ -361,6 +361,17 @@ export abstract class ItemView extends View {
 		this.titleEl = this.headerEl.createDiv("view-header-title");
 		this.contentEl = this.containerEl.createDiv("view-content");
 	}
+	addAction(icon: string, title: string, callback: (evt: MouseEvent) => unknown): HTMLElement {
+		let actions = this.headerEl.querySelector<HTMLElement>(".view-actions");
+		if (!actions) actions = this.headerEl.createDiv("view-actions");
+		const a = document.createElement("a");
+		a.className = "clickable-icon view-action";
+		a.setAttribute("aria-label", title);
+		a.dataset.icon = icon;
+		a.addEventListener("click", (e) => callback(e));
+		actions.appendChild(a);
+		return a;
+	}
 }
 
 export abstract class FileView extends ItemView {
@@ -490,6 +501,8 @@ export class WorkspaceLeaf extends Events {
 		} finally {
 			this.working = false;
 		}
+		// как в Obsidian: вкладка поменялась — раскладка поменялась
+		this.app.workspace.trigger("layout-change");
 	}
 	async open(view: View) {
 		const old = this.view;

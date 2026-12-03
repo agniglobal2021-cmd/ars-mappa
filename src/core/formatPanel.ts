@@ -4,6 +4,10 @@
 // Модуль не знает про Obsidian: карту меняет редактор через FormatHost.
 
 import {
+	DIRS,
+	Dir,
+	FORKS,
+	Fork,
 	ICON_NAMES,
 	Look,
 	LOOK_KEYS,
@@ -26,6 +30,9 @@ import { glyph } from "./icons";
 import { MapDoc, MapNode } from "./model";
 import { toneVar } from "./render";
 
+/** назад, к родителю: у ветки, что растёт вниз, нет «вверх» */
+const BACK_OF: Record<Dir, Dir> = { right: "left", left: "right", down: "up", up: "down", column: "up" };
+
 export interface FormatHost {
 	selected(): MapNode | null;
 	doc(): MapDoc;
@@ -37,6 +44,16 @@ export interface FormatHost {
 	change(fn: (doc: MapDoc, node: MapNode) => boolean | void, target?: MapNode): void;
 	/** новое пояснение у выбранной карточки, сразу в правке */
 	addNote(): void;
+	/** куда растёт ветка карточки сейчас (null — у центра) */
+	dirOf(node: MapNode): Dir | null;
+	/** повернуть ветку: вправо, влево, вниз, вверх, столбиком */
+	setDir(node: MapNode, dir: Dir): void;
+	/** как ветвится карточка сейчас (своё, от стиля или от ветки выше) */
+	forkOf(node: MapNode): Fork;
+	/** «Отвязать»: карточка с веткой — свободным блоком на том же месте */
+	detach(node: MapNode): void;
+	/** свободный блок — снова ветка центра */
+	attach(node: MapNode): void;
 }
 
 /** когда ряд последний раз нажали касанием. Ряд после касания перерисовывается, и «щелчок», который
@@ -80,7 +97,7 @@ function bindOpt(b: HTMLButtonElement, action: () => void) {
 	});
 }
 
-type Cat = "style" | "color" | "shape" | "text" | "icon" | "line" | "note" | "area";
+type Cat = "style" | "color" | "shape" | "text" | "icon" | "line" | "branch" | "note" | "area";
 
 const CATS: { id: Cat; label: string }[] = [
 	{ id: "style", label: "Стиль" },
@@ -89,6 +106,7 @@ const CATS: { id: Cat; label: string }[] = [
 	{ id: "text", label: "Текст" },
 	{ id: "icon", label: "Значок" },
 	{ id: "line", label: "Линия" },
+	{ id: "branch", label: "Ветвление" },
 	{ id: "note", label: "Пояснение" },
 	{ id: "area", label: "Область" },
 ];
@@ -191,10 +209,15 @@ export class FormatPanel {
 			return;
 		}
 		const look = this.host.lookOf(node);
-		if (node.isNote && (this.cat === "line" || this.cat === "area")) {
+		if (node.isNote && (this.cat === "line" || this.cat === "area" || this.cat === "branch")) {
 			const hint = d.createElement("span");
 			hint.className = "mappa-fmt-hint";
-			hint.textContent = this.cat === "line" ? "У пояснения нет линии — оно висит под карточкой" : "Область ставится под веткой, а не под пояснением";
+			hint.textContent =
+				this.cat === "line"
+					? "У пояснения нет линии — оно часть блока своей карточки"
+					: this.cat === "branch"
+						? "Пояснение — часть блока своей карточки: ветвление настраивается у неё"
+						: "Область ставится под веткой, а не под пояснением";
 			this.opts.appendChild(hint);
 			return;
 		}
@@ -287,6 +310,28 @@ export class FormatPanel {
 				}));
 				for (const t of TONES) this.swatch(t.id, look.lineColor === t.id, `Линия: ${t.name}`, () => this.set((n) => (n.deco.lineColor = t.id)));
 				break;
+			case "branch": {
+				// куда растёт ветка — у всего древа под карточкой; назад, к родителю, нельзя
+				if (!node.isRoot) {
+					const cur = this.host.dirOf(node) ?? "right";
+					const back = node.free || node.parent?.isRoot ? null : BACK_OF[this.host.dirOf(node.parent!) ?? "right"];
+					for (const dd of DIRS) this.opt(cap(dd.name), cur === dd.id, () => this.host.setDir(node, dd.id), dd.id === back, `dir-${dd.id}`);
+					this.sep();
+				}
+				const fork = this.host.forkOf(node);
+				for (const f of FORKS) this.opt(cap(f.name), fork === f.id, () => this.set((n) => {
+					const st = this.styleLook(n).fork;
+					const inherited = this.inheritedFork(n);
+					if (f.id === (st ?? inherited)) delete n.deco.fork;
+					else n.deco.fork = f.id;
+				}), false, `fork-${f.id}`);
+				if (!node.isRoot) {
+					this.sep();
+					if (node.free) this.opt("Привязать к центру", false, () => this.host.attach(node));
+					else this.opt("Отвязать", false, () => this.host.detach(node));
+				}
+				break;
+			}
 			case "note":
 				if (node.isNote) {
 					const folded = node.deco.note === "folded";
@@ -426,6 +471,11 @@ export class FormatPanel {
 			}
 			apply();
 		});
+	}
+
+	/** как ветвится родитель — его же получит карточка, если своё не задано */
+	private inheritedFork(n: MapNode): Fork {
+		return n.parent ? this.host.forkOf(n.parent) : "curve";
 	}
 
 	/** что даёт карточке её стиль */

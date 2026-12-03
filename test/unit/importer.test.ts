@@ -68,7 +68,7 @@ describe("XMind (новый, content.json)", () => {
 					{ id: "b", title: "Дух", href: "https://example.org/молитва", style: { properties: { "shape-class": "org.xmind.topicShape.ellipserect", "line-pattern": "dash", "line-color": "#2980B9" } } },
 					{ id: "c", title: "Душа", markers: [{ markerId: "task-done" }] },
 				],
-				detached: [{ id: "f", title: "Свободная мысль" }],
+				detached: [{ id: "f", title: "Свободная мысль", position: { x: 40, y: 260 }, children: { attached: [{ id: "f1", title: "её ветка" }] } }],
 			},
 			summaries: [{ id: "sum", range: "(0,1)", topicId: "x" }],
 			// граница над двумя ветками из трёх — так области в Mappa не бывает
@@ -95,6 +95,8 @@ describe("XMind (новый, content.json)", () => {
 			"\t\t- Бокс",
 			"\t- [Дух](https://example.org/молитва) %%@форма:овал линия:пунктир,лазурь%%",
 			"\t- [x] Душа",
+			"- Свободная мысль %%@свободно 40,260%%",
+			"\t- её ветка",
 		]);
 		expect(lines(r, 1)).toEqual(["- Второй лист"]);
 	});
@@ -104,13 +106,12 @@ describe("XMind (новый, content.json)", () => {
 		expect(r.skipped).toEqual([
 			"стрелки между темами — 2",
 			"картинки — 1",
-			"свободные темы без родителя — 1: «Свободная мысль»",
 			"итоги (скобки над несколькими темами) — 1",
 			"области на несколько веток сразу — 1 (в Mappa область — под одной веткой)",
 			"ссылки на другие темы внутри файла — 1",
 			"значки без пары в Mappa — 1: smiley-laugh",
 		]);
-		expect(r.count).toBe(7);
+		expect(r.count).toBe(9);
 	});
 });
 
@@ -121,7 +122,7 @@ describe("XMind 8 (content.xml)", () => {
 <children><topics type="attached">
 <topic id="a" style-id="st1"><title>Сера</title><notes><plain>горит</plain></notes><marker-refs><marker-ref marker-id="symbol-question"/></marker-refs></topic>
 <topic id="b" xlink:href="https://ru.wikipedia.org/wiki/Ртуть"><title>Ртуть</title><xhtml:img xhtml:src="xap:attachments/a.png"/></topic>
-</topics><topics type="detached"><topic id="d"><title>Плавает</title></topic></topics></children>
+</topics><topics type="detached"><topic id="d"><position svg:x="-120" svg:y="-90"/><title>Плавает</title></topic></topics></children>
 <boundaries><boundary id="bb" range="(1,1)" style-id="st2"><title>Металл</title></boundary></boundaries>
 </topic><relationships><relationship id="rel" end1="a" end2="b"/></relationships><title>Лист</title></sheet></xmap-content>`;
 	const styles = `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
@@ -137,8 +138,9 @@ describe("XMind 8 (content.xml)", () => {
 			"\t- Сера %%@цвет:охра форма:текст значок:вопрос%%",
 			"\t\t- горит %%@пояснение%%",
 			"\t- [Ртуть](https://ru.wikipedia.org/wiki/Ртуть) %%@область:ярь«Металл»%%",
+			"- Плавает %%@свободно -120,-90%%",
 		]);
-		expect(r.skipped).toEqual(["стрелки между темами — 1", "картинки — 1", "свободные темы без родителя — 1: «Плавает»"]);
+		expect(r.skipped).toEqual(["стрелки между темами — 1", "картинки — 1"]);
 	});
 });
 

@@ -134,6 +134,9 @@ export default class MappaPlugin extends Plugin {
 		});
 
 		this.registerEditorExtension(mapField(this));
+		// заметка-карта, открытая текстом: значок «Картой» в шапке — назад к карте
+		this.registerEvent(this.app.workspace.on("layout-change", () => this.syncMapActions()));
+		this.registerEvent(this.app.workspace.on("file-open", () => this.syncMapActions()));
 		registerReading(this);
 
 		this.registerEvent(
@@ -208,6 +211,8 @@ export default class MappaPlugin extends Plugin {
 
 	onunload() {
 		this.unloading = true;
+		for (const a of this.mapActionEls) a.remove();
+		this.mapActionEls.clear();
 		document.querySelectorAll("input.mappa-import-picker").forEach((x) => x.remove());
 		// дашборды снова становятся заметками — без плагина там база Obsidian
 		for (const leaf of [...this.app.workspace.getLeavesOfType(MAPS_VIEW), ...this.app.workspace.getLeavesOfType(MAP_VIEW)]) {
@@ -413,7 +418,39 @@ export default class MappaPlugin extends Plugin {
 	}
 
 	/** указатель поменялся: двери и входы в открытых картах, вклейки, дашборд */
+	/** значки «Картой» в шапках заметок-карт */
+	private readonly mapActions = new WeakMap<MarkdownView, HTMLElement>();
+	private readonly mapActionEls = new Set<HTMLElement>();
+
+	/** у заметки-карты, открытой текстом, — значок «Картой» в шапке; у прочих заметок его нет */
+	private syncMapActions() {
+		if (this.unloading) return;
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			const view = leaf.view;
+			if (!(view instanceof MarkdownView)) return;
+			const file = view.file;
+			const want = !!file && !this.isDashboardPath(file.path) && this.isMapNote(file.path, true);
+			const have = this.mapActions.get(view);
+			if (want && (!have || !have.isConnected)) {
+				const a = view.addAction("mappa", "Картой", () => {
+					const f = view.file;
+					if (!f) return;
+					this.noteMode.delete(leaf);
+					void leaf.setViewState({ type: MAP_VIEW, state: { file: f.path } });
+				});
+				a.addClass("mappa-to-map");
+				this.mapActions.set(view, a);
+				this.mapActionEls.add(a);
+			} else if (!want && have) {
+				have.remove();
+				this.mapActions.delete(view);
+				this.mapActionEls.delete(have);
+			}
+		});
+	}
+
 	private onIndexChanged() {
+		this.syncMapActions();
 		const sig = this.index.doorSignature();
 		const doors = sig !== this.doorSig;
 		this.doorSig = sig;

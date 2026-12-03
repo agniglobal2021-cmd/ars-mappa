@@ -2,7 +2,7 @@
 // OPML (его выгружают MindNode, Miro и другие) и FreeMind / Freeplane (.mm). Работает без сети.
 // На выходе — обычные карты Mappa: темы и вложенность, заметки к темам — пояснениями,
 // ссылки, цвета, формы, линии и значки — в ближайшее из палитры Mappa. Что перенести нельзя
-// (стрелки между темами, картинки, свободные темы без родителя…), считается и называется.
+// (стрелки между темами, картинки…), считается и называется. Свободные темы XMind — свободными блоками.
 // Модуль не знает про Obsidian: на входе байты файла, на выходе карты.
 
 import { unzipSync, strFromU8 } from "fflate";
@@ -20,6 +20,17 @@ interface Topic {
 	children: Topic[];
 	/** пояснения-выноски (callout в XMind) */
 	callouts: string[];
+	/** свободные темы (detached в XMind) — станут свободными блоками карты */
+	detached?: Topic[];
+	/** где стоит свободная тема — от центра карты */
+	pos?: { x: number; y: number };
+}
+
+/** место свободной темы XMind: числа или ничего */
+function topicPos(x: unknown, y: unknown): { x: number; y: number } | undefined {
+	const nx = Number(x);
+	const ny = Number(y);
+	return Number.isFinite(nx) && Number.isFinite(ny) && (x ?? "") !== "" && (y ?? "") !== "" ? { x: Math.round(nx), y: Math.round(ny) } : undefined;
 }
 
 export interface ImportedMap {
@@ -41,7 +52,6 @@ export interface ImportResult {
 class Skips {
 	relations = 0;
 	images = 0;
-	floating: string[] = [];
 	summaries = 0;
 	wideAreas = 0;
 	internalLinks = 0;
@@ -61,7 +71,6 @@ class Skips {
 		const out: string[] = [];
 		if (this.relations) out.push(`стрелки между темами — ${this.relations}`);
 		if (this.images) out.push(`картинки — ${this.images}`);
-		if (this.floating.length) out.push(`свободные темы без родителя — ${this.floating.length}: ${this.floating.map((t) => `«${t || "без названия"}»`).join(", ")}`);
 		if (this.summaries) out.push(`итоги (скобки над несколькими темами) — ${this.summaries}`);
 		if (this.wideAreas) out.push(`области на несколько веток сразу — ${this.wideAreas} (в Mappa область — под одной веткой)`);
 		if (this.internalLinks) out.push(`ссылки на другие темы внутри файла — ${this.internalLinks}`);
@@ -321,7 +330,11 @@ function xmindJsonTopic(j: any, skips: Skips): Topic {
 	if (Array.isArray(ch.summary)) {
 		/* итоги — темы-скобки: уже посчитаны выше */
 	}
-	for (const c of ch.detached ?? []) skips.floating.push(String(c?.title ?? "").trim());
+	for (const c of ch.detached ?? []) {
+		const f = xmindJsonTopic(c, skips);
+		f.pos = topicPos(c?.position?.x, c?.position?.y);
+		(t.detached ??= []).push(f);
+	}
 	if (Array.isArray(j?.boundaries)) for (const b of j.boundaries) boundary(t, String(b?.range ?? ""), b?.title, b?.style?.properties?.["svg:fill"], skips);
 	return t;
 }
@@ -419,7 +432,12 @@ function xmindXmlTopic(el: Element, styles: Map<string, RawStyle>, skips: Skips)
 			else if (type === "callout") {
 				const ct = (kid(c, "title")?.textContent ?? "").trim();
 				if (ct) t.callouts.push(ct);
-			} else if (type === "detached") skips.floating.push((kid(c, "title")?.textContent ?? "").trim());
+			} else if (type === "detached") {
+				const f = xmindXmlTopic(c, styles, skips);
+				const p = kid(c, "position");
+				if (p) f.pos = topicPos(attr(p, "svg:x"), attr(p, "svg:y"));
+				(t.detached ??= []).push(f);
+			}
 		}
 	}
 	const bounds = kid(el, "boundaries");
@@ -564,6 +582,25 @@ function toDoc(root: Topic, useTab: boolean, fallback: string, skips: Skips): { 
 	if (!rootNode.text) rootNode.text = escapeText(fallback) || "Карта";
 	// сторона — только у веток первого уровня
 	for (const n of walk(rootNode)) if (n.parent !== rootNode) n.side = null;
+	// свободные темы (с любой глубины) — свободными блоками после древа, там же, где стояли
+	const free: Topic[] = [];
+	const gather = (t: Topic) => {
+		for (const f of t.detached ?? []) {
+			free.push(f);
+			gather(f);
+		}
+		for (const c of t.children) gather(c);
+	};
+	gather(root);
+	for (const f of free) {
+		if (isBlankTopic(f)) continue;
+		const n = make(f);
+		for (const d of walk(n)) d.side = null;
+		n.free = true;
+		if (f.pos) n.pos = f.pos;
+		n.parent = rootNode;
+		rootNode.children.push(n);
+	}
 	const doc = new MapDoc(rootNode, false, "", { useTab, spaceUnit: 4, baseIndent: "" });
 	return { doc, count };
 }

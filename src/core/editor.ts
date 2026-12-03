@@ -6,10 +6,10 @@
 // Этот модуль не знает про Obsidian: всё внешнее приходит через EditorHost.
 
 import { CardInput } from "./cardInput";
-import { effectiveStyles } from "./deco";
+import { Dir, effectiveStyles } from "./deco";
 import { FormatPanel } from "./formatPanel";
 import { plainText } from "./inline";
-import { gapX } from "./layout";
+import { BACK, colIndent, gapV, gapX } from "./layout";
 import { MapDoc, MapNode, editText, sameExtra, splitNote } from "./model";
 import { DoorInfo, MapCanvas, Rect, doorIcon } from "./render";
 
@@ -67,12 +67,19 @@ type Gesture =
 	| { kind: "drag"; id: number; node: MapNode; grabX: number; grabY: number; startX: number; startY: number };
 
 type Drop =
-	| { kind: "child"; target: MapNode; side: 1 | -1 }
-	| { kind: "column"; parent: MapNode; side: 1 | -1; y: number }
-	| { kind: "free"; parent: MapNode; x: number; y: number }
+	/** станет веткой target; dir — к какой стороне её поднесли (null — как ветки target растут сами) */
+	| { kind: "child"; target: MapNode; side: 1 | -1; dir: Dir | null }
+	/** в свой столбик или ряд — по порядку */
+	| { kind: "column"; parent: MapNode; side: 1 | -1; x: number; y: number }
+	/** в пустое место — останется там; линия из стороны родителя, что ближе */
+	| { kind: "free"; parent: MapNode; x: number; y: number; dir: Dir }
+	/** свободный блок — на новое место */
+	| { kind: "loose"; x: number; y: number }
 	| { kind: "none" };
 
 const MOVE_SLOP = 8;
+
+const DIR_HINT: Record<Dir, string> = { right: "вправо", left: "влево", down: "вниз", up: "вверх", column: "столбиком" };
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 2.5;
 const HISTORY_LIMIT = 100;
@@ -134,7 +141,6 @@ export class MapEditor {
 	private readonly handles: HTMLElement;
 	private readonly buttons: Record<string, HTMLButtonElement> = {};
 	/** сетка точек под картой — едет и растёт вместе с ней */
-	private readonly grid: HTMLElement;
 	/** панель «Оформить» */
 	private readonly format: FormatPanel;
 	private doc: MapDoc;
@@ -186,11 +192,9 @@ export class MapEditor {
 
 		this.viewport = el(d, "div", "mappa-viewport");
 		this.viewport.tabIndex = -1;
-		// фон: шум листа, как в заметках темы, и сетка точек, которая едет и растёт вместе с картой
+		// фон: шум листа, как в заметках темы
 		const ground = el(d, "div", "mappa-ground");
 		ground.appendChild(el(d, "div", "mappa-grain"));
-		this.grid = el(d, "div", "mappa-grid");
-		ground.appendChild(this.grid);
 		this.viewport.appendChild(ground);
 		this.el.appendChild(this.viewport);
 		this.canvas = new MapCanvas(this.viewport, {
@@ -246,6 +250,11 @@ export class MapEditor {
 			lookOf: (n) => this.canvas.lookOf(n),
 			styles: () => effectiveStyles(this.doc.styles),
 			change: (fn, target) => this.applyFormat(fn, target),
+			dirOf: (n) => this.canvas.dirOf(n.id),
+			setDir: (n, dir) => this.setDirection(n, dir),
+			forkOf: (n) => this.canvas.forkOf(n.id),
+			detach: (n) => this.detach(n),
+			attach: (n) => this.attach(n),
 			addNote: () => this.addNote(),
 		});
 
@@ -387,11 +396,12 @@ export class MapEditor {
 		}
 		let hint = "";
 		if (this.flashText && this.gesture.kind !== "drag" && !this.editing) hint = this.flashText;
-		else if (this.gesture.kind === "drag") hint = "На карточку — станет её веткой · в колонку — встанет по порядку · в пустое место — останется там";
+		else if (this.gesture.kind === "drag") hint = this.dragHint();
 		else if (this.editing) hint = this.editing.isNote ? "Return — новая строка, Return на пустой строке — готово" : "";
 		else if (!sel) hint = "Коснись карточки — выберешь, ещё раз — правка. Двойное касание пустого места — новая карточка";
 		else if (sel.isRoot) hint = "«+» по бокам — новая ветка. Карточки тяни пальцем";
-		else if (sel.isNote) hint = "Пояснение: ещё касание — правка, «i» снизу — свернуть. Тяни на другую карточку — переедет";
+		else if (sel.isNote) hint = "Пояснение: ещё касание — правка, «i» сбоку — свернуть. Тяни на другую карточку — переедет";
+		else if (sel.free) hint = "Свободный блок: тяни куда угодно · на карточку — станет её веткой";
 		else if (door) hint = "За этой карточкой — отдельное древо: коснись значка колоды или «Войти»";
 		else hint = "«+» — новая мысль от этой. Тяни карточку — поедет с веткой";
 		this.hintEl.textContent = hint;
@@ -401,7 +411,7 @@ export class MapEditor {
 
 	// ── «+» у выбранной карточки ──
 
-	private handleButtons: { b: HTMLButtonElement; side: 1 | -1 }[] = [];
+	private handleButtons: { b: HTMLButtonElement; side: 1 | -1; dir: Dir }[] = [];
 	private handlesFor: number | null = null;
 
 	/** кнопки «+» строятся при смене выбора, а при движении карты только переезжают */
@@ -414,8 +424,9 @@ export class MapEditor {
 			while (this.handles.firstChild) this.handles.removeChild(this.handles.firstChild);
 			this.handleButtons = [];
 			if (key !== null && sel) {
-				const sides: (1 | -1)[] = sel.isRoot ? [1, -1] : [this.canvas.sideOf(sel.id) === -1 ? -1 : 1];
-				for (const side of sides) {
+				const dirs: Dir[] = sel.isRoot ? ["right", "left"] : [this.canvas.dirOf(sel.id) ?? "right"];
+				for (const dir of dirs) {
+					const side: 1 | -1 = dir === "left" ? -1 : 1;
 					const b = el(this.handles.ownerDocument, "button", "mappa-handle", "+");
 					b.type = "button";
 					const label = sel.isRoot ? (side > 0 ? "Новая ветка справа" : "Новая ветка слева") : "Новая мысль от этой";
@@ -425,22 +436,26 @@ export class MapEditor {
 					const node = sel;
 					bindTap(b, () => this.addChild(node, side));
 					this.handles.appendChild(b);
-					this.handleButtons.push({ b, side });
+					this.handleButtons.push({ b, side, dir });
 				}
 			}
 		}
 		if (key === null || !sel) return;
-		const r = this.screenRect(sel);
+		// «+» — у блока (карточка с пояснениями), с той стороны, куда растут ветки
+		const r = this.screenBlock(sel);
 		if (!r) return;
 		const branch = this.canvas.elementOf(sel.id)?.style.getPropertyValue("--mappa-branch") || "var(--mappa-ink)";
 		const { size, gap } = this.handleSize();
 		for (const h of this.handleButtons) {
-			if (!sel.isRoot) h.side = this.canvas.sideOf(sel.id) === -1 ? -1 : 1;
+			if (!sel.isRoot) {
+				h.dir = this.canvas.dirOf(sel.id) ?? "right";
+				h.side = h.dir === "left" ? -1 : 1;
+			}
 			h.b.dataset.side = h.side > 0 ? "right" : "left";
 			h.b.style.setProperty("--mappa-branch", branch);
 			h.b.style.width = h.b.style.height = `${size}px`;
 			h.b.style.fontSize = `${Math.round(size * 0.68)}px`;
-			const c = this.handleSpot(sel, r, h.side, size, gap);
+			const c = this.handleSpot(sel, r, h.dir, size, gap);
 			h.b.style.transform = "translate(-50%, -50%)";
 			h.b.style.left = `${c.x}px`;
 			h.b.style.top = `${c.y}px`;
@@ -453,15 +468,17 @@ export class MapEditor {
 	/** где встать «+»: сбоку посередине; если до соседа сбоку тесно — посередине просвета;
 	 *  если и там сосед — наискосок сбоку, под или над карточкой. На iPhone карта мелкая,
 	 *  и сбоку «+» ложился прямо на ветку или соседа: касание соседа создавало новую мысль */
-	private handleSpot(sel: MapNode, r: Rect, side: 1 | -1, size: number, gap: number): { x: number; y: number } {
-		const lr = this.canvas.rectOf(sel.id);
-		const key = lr ? `${sel.id}|${side}|${this.scale.toFixed(4)}|${lr.x},${lr.y},${lr.w},${lr.h}|${this.canvas.width}x${this.canvas.height}` : "";
+	private handleSpot(sel: MapNode, r: Rect, dir: Dir, size: number, gap: number): { x: number; y: number } {
+		const side: 1 | -1 = dir === "left" ? -1 : 1;
+		const lr = this.canvas.blockOf(sel.id);
+		const key = lr ? `${sel.id}|${dir}|${this.scale.toFixed(4)}|${lr.x},${lr.y},${lr.w},${lr.h}|${this.canvas.width}x${this.canvas.height}` : "";
 		let spot = key ? this.spots.get(key) : undefined;
 		if (!spot) {
 			// препятствия — другие карточки и значки на самой выбранной (свернуть, «i», колода)
 			const obstacles: Rect[] = [];
 			for (const n of this.canvas.visibleNodes()) {
-				if (n === sel) continue;
+				// свои пояснения — часть блока, не соседи
+				if (n === sel || (n.isNote && n.parent === sel)) continue;
 				const o = this.screenRect(n);
 				if (o) obstacles.push(o);
 			}
@@ -481,13 +498,25 @@ export class MapEditor {
 				if (dist >= -1) room = Math.min(room, dist);
 			}
 			const cands: { x: number; y: number }[] = [];
-			if (room >= gap + size + m) cands.push({ x: outer + side * (gap + size / 2), y: midY });
-			else if (room >= size + 2 * m) cands.push({ x: outer + side * (room / 2), y: midY });
-			const bx = outer + side * (gap + size / 2);
-			const ix = outer - side * (size / 2);
 			const below = r.y + r.h + gap + size / 2;
 			const above = r.y - gap - size / 2;
-			cands.push({ x: bx, y: below }, { x: bx, y: above }, { x: ix, y: below + 4 }, { x: ix, y: above }, { x: bx, y: midY });
+			if (dir === "right" || dir === "left") {
+				if (room >= gap + size + m) cands.push({ x: outer + side * (gap + size / 2), y: midY });
+				else if (room >= size + 2 * m) cands.push({ x: outer + side * (room / 2), y: midY });
+				const bx = outer + side * (gap + size / 2);
+				const ix = outer - side * (size / 2);
+				cands.push({ x: bx, y: below }, { x: bx, y: above }, { x: ix, y: below + 4 }, { x: ix, y: above }, { x: bx, y: midY });
+			} else {
+				// вниз, вверх, столбиком — «+» там, где растут ветки, а если там тесно — сбоку
+				const cx = r.x + r.w / 2;
+				const rx = r.x + r.w + gap + size / 2;
+				const lx = r.x - gap - size / 2;
+				const ix = r.x + Math.min(r.w / 2, (colIndent(this.canvas.unit) * this.scale) / 2 + size / 2);
+				if (dir === "down") cands.push({ x: cx, y: below }, { x: rx, y: below }, { x: lx, y: below });
+				else if (dir === "up") cands.push({ x: cx, y: above }, { x: rx, y: above }, { x: lx, y: above });
+				else cands.push({ x: ix, y: below }, { x: rx, y: below });
+				cands.push({ x: rx, y: midY }, { x: lx, y: midY }, dir === "up" ? { x: cx, y: above } : { x: cx, y: below });
+			}
 			const half = size / 2 + m;
 			const cost = (c: { x: number; y: number }) => {
 				let sum = 0;
@@ -750,38 +779,141 @@ export class MapEditor {
 	/** записать стороны всех веток первого уровня такими, какими они видны сейчас — чтобы ничего не перепрыгнуло */
 	private freezeRootSides() {
 		for (const c of this.doc.root.children) {
-			if (c.pos) continue;
+			if (c.pos || c.free || (c.dir && c.dir !== "right" && c.dir !== "left")) continue;
 			const s = this.canvas.sideOf(c.id);
 			c.side = s === -1 ? -1 : 1;
 		}
 	}
 
-	/** поставить карточку в списке среди соседей своей стороны — по высоте, где её отпустили */
-	private placeAmong(parent: MapNode, node: MapNode, y: number) {
+	/** поставить карточку в списке среди соседей своей группы (сторона, ряд, столбик) — там, где её отпустили */
+	private placeAmong(parent: MapNode, node: MapNode, x: number, y: number) {
 		const i = parent.children.indexOf(node);
 		if (i >= 0) parent.children.splice(i, 1);
-		const sideOf = (n: MapNode): number => {
-			if (!parent.isRoot) return 0;
-			if (n.pos) return n.pos.x < 0 ? -1 : 1;
-			return (n.side ?? this.canvas.sideOf(n.id)) === -1 ? -1 : 1;
+		const groupOf = (n: MapNode): string => {
+			if (n.free) return "free";
+			if (n.dir && (n.dir !== "right" && n.dir !== "left" || !parent.isRoot)) return n.dir;
+			if (!parent.isRoot) return "same";
+			if (n.pos) return n.pos.x < 0 ? "left" : "right";
+			return (n.side ?? this.canvas.sideOf(n.id)) === -1 ? "left" : "right";
 		};
-		const mine = sideOf(node);
-		const same = parent.children.filter((c) => sideOf(c) === mine);
-		const below = same.find((c) => (this.canvas.centerOf(c.id)?.y ?? Infinity) > y);
+		const mine = groupOf(node);
+		const byX = mine === "down" || mine === "up";
+		const at = byX ? x : y;
+		const same = parent.children.filter((c) => groupOf(c) === mine);
+		const after = same.find((c) => {
+			const cc = this.canvas.centerOf(c.id);
+			return (cc ? (byX ? cc.x : cc.y) : Infinity) > at;
+		});
 		let index: number;
-		if (below) index = parent.children.indexOf(below);
+		if (after) index = parent.children.indexOf(after);
 		else if (same.length) index = parent.children.indexOf(same[same.length - 1]) + 1;
-		else index = parent.isRoot && mine === 1 ? 0 : parent.children.length;
+		else index = parent.isRoot && mine === "right" ? 0 : parent.children.length;
 		parent.children.splice(index, 0, node);
 		node.parent = parent;
 		node.blankBefore = 0;
 		if (parent.children[0]) parent.children[0].blankBefore = 0;
 	}
 
+	/** «Ветвление» → «Вниз» и другие: ветка встаёт на ровное место в этой стороне, древо под ней — туда же */
+	private setDirection(node: MapNode, dir: Dir) {
+		if (node.isRoot || node.isNote || !node.parent) return;
+		if (this.editing) this.commitEdit();
+		const snapshot = this.doc.clone();
+		const parent = node.parent;
+		if (node.free) {
+			node.dir = dir === "right" ? null : dir;
+		} else {
+			if (parent.isRoot) this.freezeRootSides();
+			node.pos = null;
+			// место в списке не меняется: ветки встают по группам сами, цвета веток остаются
+			this.setDirFor(node, parent, dir, dir === "left" ? -1 : 1);
+		}
+		this.pushHistory(snapshot);
+		// на месте остаётся родитель: ветка переезжает на новую сторону у него на глазах
+		this.rebuildKeeping(node.free ? node : parent);
+		this.select(node);
+		this.ensureVisible(node);
+		this.changed();
+	}
+
+	/** «Отвязать»: карточка со всем, что на ней, — свободным блоком на том же месте */
+	private detach(node: MapNode) {
+		if (node.isRoot || node.isNote || node.free || !node.parent) return;
+		if (this.editing) this.commitEdit();
+		const c = this.canvas.centerOf(node.id);
+		const rc = this.canvas.centerOf(this.doc.root.id);
+		if (!c || !rc) return;
+		const snapshot = this.doc.clone();
+		if (node.parent.isRoot) this.freezeRootSides();
+		const dir = this.canvas.dirOf(node.id);
+		this.doc.move(node, this.doc.root, this.doc.root.children.length);
+		node.free = true;
+		node.side = null;
+		node.pos = { x: Math.round(c.x - rc.x), y: Math.round(c.y - rc.y) };
+		// древо под блоком растёт, как росло
+		node.dir = dir && dir !== "right" ? dir : null;
+		this.pushHistory(snapshot);
+		this.rebuildHolding(node);
+		this.select(node);
+		this.flash("Свободный блок: тяни куда угодно, на карточку — станет её веткой");
+		this.changed();
+	}
+
+	/** свободный блок — снова ветка центра, с той стороны, где стоит */
+	private attach(node: MapNode) {
+		if (!node.free) return;
+		if (this.editing) this.commitEdit();
+		const snapshot = this.doc.clone();
+		this.freezeRootSides();
+		const x = node.pos?.x ?? 1;
+		node.free = false;
+		node.pos = null;
+		if (!node.dir || node.dir === "right" || node.dir === "left") {
+			node.dir = null;
+			node.side = x < 0 ? -1 : 1;
+		}
+		this.pushHistory(snapshot);
+		this.rebuildKeeping(this.doc.root);
+		this.select(node);
+		this.ensureVisible(node);
+		this.changed();
+	}
+
+	/** пересобрать карту, а карточку оставить серединой на том же месте экрана */
+	private rebuildHolding(node: MapNode) {
+		const r0 = this.screenRect(node);
+		this.rebuildKeeping(null);
+		const r1 = this.screenRect(node);
+		if (r0 && r1) {
+			this.tx += r0.x + r0.w / 2 - (r1.x + r1.w / 2);
+			this.ty += r0.y + r0.h / 2 - (r1.y + r1.h / 2);
+			this.applyTransform();
+		}
+	}
+
+	/** записать, куда растёт перенесённая ветка: у центра вправо и влево — стороной, иначе — направлением.
+	 *  Если оно совпадает с тем, как ветки родителя растут сами, — ничего не пишется */
+	private setDirFor(node: MapNode, parent: MapNode, dir: Dir | null, side: 1 | -1) {
+		if (parent.isRoot) {
+			if (dir && dir !== "right" && dir !== "left") {
+				node.dir = dir;
+				node.side = null;
+			} else {
+				node.dir = null;
+				node.side = node.pos ? null : dir ? (dir === "left" ? -1 : 1) : side;
+			}
+			return;
+		}
+		node.side = null;
+		const pd = this.canvas.dirOf(parent.id) ?? "right";
+		node.dir = dir && dir !== pd && BACK[pd] !== dir ? dir : null;
+	}
+
 	private sideWithFewer(): 1 | -1 {
 		let r = 0;
 		let l = 0;
 		for (const c of this.doc.root.children) {
+			if (c.free || (c.dir && c.dir !== "right" && c.dir !== "left")) continue;
 			const s = c.pos ? (c.pos.x < 0 ? -1 : 1) : this.canvas.sideOf(c.id);
 			if (s === -1) l++;
 			else r++;
@@ -833,7 +965,16 @@ export class MapEditor {
 		const snapshot = this.doc.clone();
 		if (ref.parent?.isRoot) this.freezeRootSides();
 		const n = this.doc.addSiblingAfter(ref);
-		if (ref.parent?.isRoot) n.side = ref.pos ? (ref.pos.x < 0 ? -1 : 1) : ref.side ?? 1;
+		if (ref.free) {
+			// у свободного блока «рядом» — ещё один свободный, под ним
+			n.free = true;
+			n.side = null;
+			const c = this.canvas.centerOf(ref.id);
+			const rc = this.canvas.centerOf(this.doc.root.id);
+			const b = this.canvas.blockOf(ref.id);
+			const r = this.canvas.rectOf(ref.id);
+			if (c && rc && b && r) n.pos = { x: Math.round(c.x - rc.x), y: Math.round(b.y + b.h - rc.y + 24 + r.h / 2) };
+		} else if (ref.parent?.isRoot) n.side = ref.pos ? (ref.pos.x < 0 ? -1 : 1) : ref.side ?? 1;
 		this.rebuildKeeping(ref);
 		this.startEdit(n, { isNew: true, snapshot });
 	}
@@ -902,11 +1043,11 @@ export class MapEditor {
 		const rc = this.canvas.centerOf(root.id);
 		if (!rc) return;
 		const snapshot = this.doc.clone();
-		this.freezeRootSides();
+		// свободный блок: ни с чем не связан, стоит там, где коснулись
 		const n = this.doc.addChild(root);
+		n.free = true;
 		n.pos = { x: Math.round(stageX - rc.x), y: Math.round(stageY - rc.y) };
 		n.side = null;
-		this.placeAmong(root, n, stageY);
 		this.rebuildKeeping(root);
 		this.startEdit(n, { isNew: true, snapshot });
 	}
@@ -1013,6 +1154,13 @@ export class MapEditor {
 
 	// ── раскладка с привязкой: карточка остаётся на месте экрана ──
 
+	/** блок карточки (с пояснениями) на экране */
+	private screenBlock(node: MapNode): Rect | null {
+		const r = this.canvas.blockOf(node.id) ?? this.canvas.rectOf(node.id);
+		if (!r) return null;
+		return { x: this.tx + r.x * this.scale, y: this.ty + r.y * this.scale, w: r.w * this.scale, h: r.h * this.scale };
+	}
+
 	private screenRect(node: MapNode): Rect | null {
 		const r = this.canvas.rectOf(node.id);
 		if (!r) return null;
@@ -1062,19 +1210,7 @@ export class MapEditor {
 
 	private applyTransform() {
 		this.canvas.stage.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.scale})`;
-		this.placeGrid();
 		this.placeHandles();
-	}
-
-	/** шаг сетки — две клетки текста на холсте; мельче 14 точек экрана — реже, чтобы не рябило */
-	private placeGrid() {
-		let step = this.canvas.unit * 2 * this.scale;
-		while (step < 14) step *= 2;
-		const ox = this.tx + this.canvas.originX * this.scale;
-		const oy = this.ty + this.canvas.originY * this.scale;
-		const mod = (v: number) => ((v % step) + step) % step;
-		this.grid.style.backgroundSize = `${step}px ${step}px`;
-		this.grid.style.backgroundPosition = `${(mod(ox) - step / 2).toFixed(1)}px ${(mod(oy) - step / 2).toFixed(1)}px`;
 	}
 
 	/** вся карта на экране; first — при открытии: не мельче читаемого, центр карты посередине */
@@ -1411,6 +1547,9 @@ export class MapEditor {
 		const p = this.toStage(clientX, clientY);
 		this.canvas.setDrag(g.node.id, { x: p.x - g.grabX - g.startX, y: p.y - g.grabY - g.startY });
 		this.setDrop(this.computeDrop(g.node, p.x, p.y, p.x - g.grabX, p.y - g.grabY));
+		// подсказка меняется на ходу: видно, что будет, если отпустить здесь
+		const hint = this.dragHint();
+		if (this.hintEl.textContent !== hint) this.hintEl.textContent = hint;
 		const l = this.local(clientX, clientY);
 		const vw = this.viewport.clientWidth;
 		const vh = this.viewport.clientHeight;
@@ -1441,37 +1580,103 @@ export class MapEditor {
 		// на другую карточку — станет её веткой
 		const target = this.canvas.nodeAt(px, py, 2 / this.scale, skip);
 		// пояснение переезжает только к другой карточке
-		if (node.isNote) return target && target !== node.parent ? { kind: "child", target, side: 1 } : { kind: "none" };
+		if (node.isNote) return target && target !== node.parent ? { kind: "child", target, side: 1, dir: null } : { kind: "none" };
 		if (target) {
 			const tc = this.canvas.centerOf(target.id)!;
-			const side: 1 | -1 = target.isRoot ? (px < tc.x ? -1 : 1) : this.canvas.sideOf(target.id) === -1 ? -1 : 1;
-			if (target !== node.parent || target.isRoot) return { kind: "child", target, side };
+			const side: 1 | -1 = target.isRoot ? (px < tc.x ? -1 : 1) : this.canvas.dirOf(target.id) === "left" ? -1 : 1;
+			if (target !== node.parent || target.isRoot || node.free) return { kind: "child", target, side, dir: null };
 		}
-		const parent = node.parent!;
-		const pc = this.canvas.centerOf(parent.id);
-		const pr = this.canvas.rectOf(parent.id);
-		const nr = this.canvas.rectOf(node.id);
-		if (!pc || !pr || !nr) return { kind: "none" };
 		// почти не сдвинули — ничего не меняем
 		const g = this.gesture;
 		if (g.kind === "drag" && Math.hypot(cx - g.startX, cy - g.startY) < 12) return { kind: "none" };
-		// в колонку соседей — встанет по порядку
-		const side: 1 | -1 = parent.isRoot ? (cx < pc.x ? -1 : 1) : this.canvas.sideOf(parent.id) === -1 ? -1 : 1;
-		const columnX = pc.x + side * (pr.w / 2 + gapX(parent.depth, this.canvas.unit) + nr.w / 2);
-		const sameSide = parent.isRoot || side === (cx < pc.x ? -1 : 1);
-		if (sameSide && Math.abs(cx - columnX) < Math.max(nr.w / 2, 40)) return { kind: "column", parent, side, y: cy };
+		const u = this.canvas.unit;
+		// в свой столбик или ряд — встанет по порядку
+		if (!node.free) {
+			const parent = node.parent!;
+			const pb = this.canvas.blockOf(parent.id);
+			const nb = this.canvas.blockOf(node.id);
+			if (pb && nb) {
+				const pcx = pb.x + pb.w / 2;
+				const pcy = pb.y + pb.h / 2;
+				const mine = this.canvas.dirOf(node.id) ?? "right";
+				if (parent.isRoot || mine === "right" || mine === "left") {
+					const side: 1 | -1 = parent.isRoot ? (cx < pcx ? -1 : 1) : mine === "left" ? -1 : 1;
+					const sideways = !parent.isRoot || mine === "right" || mine === "left" || node.pos;
+					const columnX = pcx + side * (pb.w / 2 + gapX(parent.depth, u) + nb.w / 2);
+					if (sideways && Math.abs(cx - columnX) < Math.max(nb.w / 2, 40) && Math.abs(cy - pcy) < this.canvas.height) {
+						if (parent.isRoot || side === (mine === "left" ? -1 : 1)) return { kind: "column", parent, side, x: cx, y: cy };
+					}
+				}
+				if (mine === "down" || mine === "up") {
+					const s = mine === "down" ? 1 : -1;
+					const rowY = pcy + s * (pb.h / 2 + gapV(parent.depth, u) + nb.h / 2);
+					if (Math.abs(cy - rowY) < Math.max(nb.h / 2, 24)) return { kind: "column", parent, side: 1, x: cx, y: cy };
+				}
+				if (mine === "column") {
+					const colX = pb.x + colIndent(u) + nb.w / 2;
+					if (Math.abs(cx - colX) < Math.max(nb.w / 2, 40) && cy > pb.y + pb.h) return { kind: "column", parent, side: 1, x: cx, y: cy };
+				}
+			}
+		}
+		// у стороны карточки — станет её веткой в эту сторону (пояснение — часть блока своей карточки)
+		let near = this.canvas.nodeAt(px, py, 1.8 * u, (n) => n === node || node.isAncestorOf(n));
+		if (near?.isNote) near = near.parent;
+		if (near && near !== node && !node.isAncestorOf(near)) {
+			const r = this.canvas.blockOf(near.id);
+			if (r) {
+				const ox = px < r.x ? r.x - px : px > r.x + r.w ? px - (r.x + r.w) : 0;
+				const oy = py < r.y ? r.y - py : py > r.y + r.h ? py - (r.y + r.h) : 0;
+				let d: Dir = oy > ox ? (py > r.y + r.h ? "down" : "up") : px > r.x + r.w ? "right" : "left";
+				if (!near.isRoot) {
+					const nd = this.canvas.dirOf(near.id) ?? "right";
+					if (BACK[nd] === d) d = nd;
+				}
+				return { kind: "child", target: near, side: d === "left" ? -1 : 1, dir: d };
+			}
+		}
 		// в пустое место — останется там
-		return { kind: "free", parent, x: cx, y: cy };
+		if (node.free) return { kind: "loose", x: cx, y: cy };
+		const parent = node.parent!;
+		const pc = this.canvas.centerOf(parent.id);
+		if (!pc) return { kind: "none" };
+		const dx = cx - pc.x;
+		const dy = cy - pc.y;
+		let d: Dir = Math.abs(dy) > Math.abs(dx) * 1.2 ? (dy > 0 ? "down" : "up") : dx < 0 ? "left" : "right";
+		if (!parent.isRoot) {
+			const pd = this.canvas.dirOf(parent.id) ?? "right";
+			if (BACK[pd] === d) d = pd;
+		}
+		return { kind: "free", parent, x: cx, y: cy, dir: d };
+	}
+
+	/** подсказка внизу, пока тянут карточку: что будет, если отпустить здесь */
+	private dropHint = "";
+
+	private dragHint(): string {
+		return this.dropHint || "На карточку — станет её веткой · к её стороне — ветка пойдёт туда · в пустое место — останется там";
 	}
 
 	private setDrop(drop: Drop) {
+		if (this.dropTargetEl) delete this.dropTargetEl.dataset.drop;
 		this.dropTargetEl?.classList.remove("is-drop-target");
 		this.dropTargetEl = null;
 		this.dropLine.style.display = "none";
+		this.dropHint = "";
 		if (drop.kind === "child") {
 			this.dropTargetEl = this.canvas.elementOf(drop.target.id);
 			this.dropTargetEl?.classList.add("is-drop-target");
+			if (this.dropTargetEl) {
+				if (drop.dir) this.dropTargetEl.dataset.drop = drop.dir;
+				else delete this.dropTargetEl.dataset.drop;
+			}
+			const name = plainText(drop.target.isRoot ? this.doc.rootLabel() : drop.target.text) || "…";
+			this.dropHint = drop.dir ? `Станет веткой «${name}» — ${DIR_HINT[drop.dir]}` : `Станет веткой «${name}»`;
+		} else if (drop.kind === "free") {
+			this.dropHint = `Останется здесь — ветка пойдёт ${DIR_HINT[drop.dir]}`;
+		} else if (drop.kind === "loose") {
+			this.dropHint = "Свободный блок — останется здесь";
 		} else if (drop.kind === "column") {
+			this.dropHint = "Встанет в столбик";
 			const g = this.gesture;
 			if (g.kind !== "drag") return;
 			const nr = this.canvas.rectOf(g.node.id);
@@ -1501,31 +1706,40 @@ export class MapEditor {
 		const snapshot = this.doc.clone();
 		if (drop.kind === "child") {
 			const t = drop.target;
-			if (!this.doc.canMove(node, t)) return this.cancelDrag();
+			if (!this.doc.canMove(node, t) && node.parent !== t) return this.cancelDrag();
 			if (t.isRoot || node.parent?.isRoot) this.freezeRootSides();
-			this.doc.move(node, t, t.children.length);
+			if (node.parent !== t) this.doc.move(node, t, t.children.length);
 			node.pos = null;
-			if (t.isRoot) {
-				node.side = drop.side;
-				this.placeAmong(t, node, p.y);
-			} else node.side = null;
+			node.free = false;
+			this.setDirFor(node, t, drop.dir, drop.side);
+			// на карточку или к её стороне — в конец своей группы веток
+			this.placeAmong(t, node, Infinity, Infinity);
 		} else if (drop.kind === "column") {
 			const parent = drop.parent;
 			if (parent.isRoot) this.freezeRootSides();
 			node.pos = null;
-			if (parent.isRoot) node.side = drop.side;
-			this.placeAmong(parent, node, drop.y);
+			if (parent.isRoot) {
+				const d = this.canvas.dirOf(node.id);
+				if (d === "right" || d === "left" || !d) {
+					node.side = drop.side;
+					node.dir = null;
+				}
+			}
+			this.placeAmong(parent, node, drop.x, drop.y);
+		} else if (drop.kind === "loose") {
+			const rc = this.canvas.centerOf(this.doc.root.id)!;
+			node.pos = { x: Math.round(drop.x - rc.x), y: Math.round(drop.y - rc.y) };
 		} else {
 			const parent = drop.parent;
 			const pc = this.canvas.centerOf(parent.id)!;
 			if (parent.isRoot) this.freezeRootSides();
 			node.pos = { x: Math.round(drop.x - pc.x), y: Math.round(drop.y - pc.y) };
-			if (parent.isRoot) node.side = null;
-			this.placeAmong(parent, node, drop.y);
+			this.setDirFor(node, parent, drop.dir, drop.dir === "left" ? -1 : 1);
+			this.placeAmong(parent, node, drop.x, drop.y);
 		}
 		this.pushHistory(snapshot);
 		// оставленная в пустом месте карточка — под пальцем; встроенная в ветку — карта стоит на месте
-		const anchor = drop.kind === "free" ? node : this.doc.root;
+		const anchor = drop.kind === "free" || drop.kind === "loose" ? node : this.doc.root;
 		const before = this.anchorPoint(anchor);
 		this.canvas.setDrag(node.id, null);
 		this.canvas.rebuild();

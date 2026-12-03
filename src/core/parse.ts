@@ -1,7 +1,7 @@
 // Карта в заметке — обычный вложенный список сразу под строкой `%% карта %%`.
 // Здесь: поиск таких блоков в тексте, разбор списка в дерево и запись дерева обратно в строки.
 
-import { STYLES_CLOSE_RE, STYLES_OPEN_RE, decoTokens, parseMarks, parseStyleLines, styleLines } from "./deco";
+import { Dir, STYLES_CLOSE_RE, STYLES_OPEN_RE, decoTokens, parseMarks, parseStyleLines, styleLines } from "./deco";
 import { ExtraLine, MapDoc, MapNode, MapStyle } from "./model";
 
 export const MARKER_TEXT = "%% карта %%";
@@ -224,6 +224,8 @@ function parseItems(listLines: string[], opts: ParseOptions & { title?: string }
 				const p = parseMarks(marks[1]);
 				node.side = p.side;
 				node.pos = p.pos;
+				node.dir = p.dir;
+				node.free = p.free;
 				node.deco = p.deco;
 			}
 			const t = TASK_RE.exec(rest);
@@ -287,9 +289,17 @@ function parseItems(listLines: string[], opts: ParseOptions & { title?: string }
 		spaceUnit: spaceUnit || 4,
 		baseIndent,
 	};
-	if (tops.length === 1) {
-		const root = tops[0];
+	// свободные блоки — пункты первого уровня с пометкой «свободно»: на карте они дети центра без линии
+	for (const t of tops) for (const n of walkTree(t)) if (n !== t) n.free = false;
+	const linked = tops.filter((t) => !t.free);
+	const free = tops.filter((t) => t.free);
+	if (linked.length === 1) {
+		const root = linked[0];
 		root.parent = null;
+		for (const f of free) {
+			f.parent = root;
+			root.children.push(f);
+		}
 		return new MapDoc(root, false, "", style);
 	}
 	const root = new MapNode(opts.title || opts.fallbackTitle || "Карта");
@@ -298,6 +308,11 @@ function parseItems(listLines: string[], opts: ParseOptions & { title?: string }
 		root.children.push(t);
 	}
 	return new MapDoc(root, true, root.text, style);
+}
+
+function* walkTree(n: MapNode): Generator<MapNode> {
+	yield n;
+	for (const c of n.children) yield* walkTree(c);
 }
 
 /** карта номер index из текста заметки */
@@ -313,6 +328,8 @@ export function parseMapAt(text: string, index: number, opts: ParseOptions = {})
 }
 
 // ── запись обратно ──
+
+const DIR_WORD: Record<Dir, string> = { right: "вправо", left: "влево", down: "вниз", up: "вверх", column: "столбиком" };
 
 function childIndent(indentStr: string, marker: string, style: MapStyle): string {
 	if (style.useTab) return indentStr + "\t";
@@ -332,8 +349,11 @@ function emitExtras(out: string[], extras: ExtraLine[], indent: string) {
 export function marksComment(item: MapNode): string {
 	const tokens: string[] = [];
 	if (item.parent) {
+		const free = item.free && item.parent.isRoot;
+		if (free) tokens.push("свободно");
 		if (item.pos) tokens.push(`${Math.round(item.pos.x)},${Math.round(item.pos.y)}`);
-		else if (item.side !== null && item.parent.isRoot) tokens.push(item.side < 0 ? "<" : ">");
+		else if (!free && item.side !== null && item.parent.isRoot) tokens.push(item.side < 0 ? "<" : ">");
+		if (item.dir) tokens.push(DIR_WORD[item.dir]);
 	}
 	tokens.push(...decoTokens(item.deco));
 	return tokens.length ? `%%@${tokens.join(" ")}%%` : "";
@@ -369,8 +389,20 @@ function emitGroup(out: string[], items: MapNode[], indentStr: string, style: Ma
 export function serializeDoc(doc: MapDoc): string[] {
 	const out: string[] = [...styleLines(doc.styles)];
 	if (doc.virtual && doc.root.children.length === 0) return [...out, `${doc.style.baseIndent}- ${doc.title}`];
-	const tops = doc.virtual ? doc.root.children : [doc.root];
-	emitGroup(out, tops, doc.style.baseIndent, doc.style);
+	if (doc.virtual) {
+		emitGroup(out, doc.root.children, doc.style.baseIndent, doc.style);
+		return out;
+	}
+	// свободные блоки — пунктами первого уровня после древа
+	const root = doc.root;
+	const free = root.children.filter((c) => c.free);
+	if (free.length) root.children = root.children.filter((c) => !c.free);
+	try {
+		emitGroup(out, [root], doc.style.baseIndent, doc.style);
+	} finally {
+		if (free.length) root.children = [...root.children, ...free];
+	}
+	if (free.length) emitGroup(out, free, doc.style.baseIndent, doc.style);
 	return out;
 }
 

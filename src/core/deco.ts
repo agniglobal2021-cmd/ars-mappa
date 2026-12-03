@@ -11,6 +11,9 @@
 //   значок:книга           — значок перед текстом
 //   линия:пунктир,толстая,киноварь — линия к этой ветке и всему, что на ней
 //   размер:обычно, значок:пусто, линия:обычная,ветки — отменить то, что дал стиль
+//   ветвление:плавно|уступом|скруглённо|прямо|скобкой — как ветвится эта карточка и всё под ней
+//   вправо, влево, вниз, вверх, столбиком — куда растут её ветки (место, не оформление)
+//   свободно — блок ни с чем не связан (пункт первого уровня после древа)
 //   пояснение, пояснение:свёрнуто — мысль-наклейка без линии
 //   область:охра«Подпись»  — цветной фон под веткой с подписью
 // Незнакомые слова (от будущих версий) сохраняются как есть.
@@ -30,6 +33,24 @@ export type LinePattern = "solid" | "dash" | "dot";
 export type LineWidth = "thin" | "thick" | "normal";
 /** branch — «Цвет ветки» поверх стиля, который красит линию */
 export type LineColor = Tone | "branch";
+/** как ветвится карточка: плавные кривые, уступом (прямые углы), уступом скруглённо, прямые, скобкой */
+export type Fork = "curve" | "elbow" | "round" | "straight" | "brace";
+export const FORKS: { id: Fork; name: string }[] = [
+	{ id: "curve", name: "плавно" },
+	{ id: "elbow", name: "уступом" },
+	{ id: "round", name: "скруглённо" },
+	{ id: "straight", name: "прямо" },
+	{ id: "brace", name: "скобкой" },
+];
+/** куда растут ветки карточки */
+export type Dir = "right" | "left" | "down" | "up" | "column";
+export const DIRS: { id: Dir; name: string }[] = [
+	{ id: "right", name: "вправо" },
+	{ id: "left", name: "влево" },
+	{ id: "down", name: "вниз" },
+	{ id: "up", name: "вверх" },
+	{ id: "column", name: "столбиком" },
+];
 
 /** палитра под тему Ars Memoria: пигменты старых рукописей — цвет должен значить смысл */
 export const TONES: { id: Tone; name: string; aliases: string[] }[] = [
@@ -101,6 +122,8 @@ export interface Look {
 	linePattern?: LinePattern;
 	lineWidth?: LineWidth;
 	lineColor?: LineColor;
+	/** как ветвится карточка (и всё под ней, пока глубже не задали своё) */
+	fork?: Fork;
 }
 
 /** всё оформление мысли */
@@ -120,7 +143,7 @@ export interface StyleDef {
 	unknown?: string[];
 }
 
-export const LOOK_KEYS: (keyof Look)[] = ["color", "solid", "shape", "size", "bold", "italic", "icon", "linePattern", "lineWidth", "lineColor"];
+export const LOOK_KEYS: (keyof Look)[] = ["color", "solid", "shape", "size", "bold", "italic", "icon", "linePattern", "lineWidth", "lineColor", "fork"];
 
 /** встроенные стили: их можно переопределить в карте */
 export const BUILTIN_STYLES: StyleDef[] = [
@@ -246,6 +269,12 @@ function readToken(tok: string, d: Deco): boolean {
 			d.icon = i;
 			return true;
 		}
+		case "ветвление": {
+			const f = byName(FORKS, v === "скругленно" ? "скруглённо" : v);
+			if (!f) return false;
+			d.fork = f;
+			return true;
+		}
 		case "линия": {
 			let ok = false;
 			for (const part of value.split(",")) {
@@ -287,16 +316,30 @@ function readToken(tok: string, d: Deco): boolean {
 export interface ParsedMarks {
 	side: 1 | -1 | null;
 	pos: { x: number; y: number } | null;
+	/** куда растут ветки — записанное у карточки */
+	dir: Dir | null;
+	/** свободный блок */
+	free: boolean;
 	deco: Deco;
 }
 
 /** содержимое комментария `%%@…%%` → место и оформление */
 export function parseMarks(src: string): ParsedMarks {
-	const out: ParsedMarks = { side: null, pos: null, deco: {} };
+	const out: ParsedMarks = { side: null, pos: null, dir: null, free: false, deco: {} };
 	const unknown: string[] = [];
 	for (const tok of tokenize(src)) {
 		if (tok === ">" || tok === "<") {
 			out.side = tok === "<" ? -1 : 1;
+			continue;
+		}
+		const lower = norm(tok);
+		const dir = DIRS.find((x) => x.name === lower);
+		if (dir) {
+			out.dir = dir.id;
+			continue;
+		}
+		if (lower === "свободно") {
+			out.free = true;
 			continue;
 		}
 		const p = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(tok);
@@ -327,6 +370,7 @@ export function lookTokens(l: Look): string[] {
 	if (l.lineWidth) line.push(nameOf(WIDTHS, l.lineWidth));
 	if (l.lineColor) line.push(l.lineColor === "branch" ? "ветки" : toneName(l.lineColor));
 	if (line.length) out.push(`линия:${line.join(",")}`);
+	if (l.fork) out.push(`ветвление:${nameOf(FORKS, l.fork)}`);
 	return out;
 }
 

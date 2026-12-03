@@ -1,10 +1,10 @@
 // Отрисовка карты: карточки — блоки HTML поверх одного SVG с плавными ветками.
 // Холст ничего не знает об Obsidian: его используют и вклейка в заметке, и правка во весь экран.
 
-import { Look, StyleDef, Tone, effectiveStyles, resolveLook } from "./deco";
+import { Dir, Fork, Look, StyleDef, Tone, effectiveStyles, resolveLook } from "./deco";
 import { glyph } from "./icons";
 import { InlineContext, renderInline, wikilinksOf } from "./inline";
-import { LNode, layoutMap } from "./layout";
+import { BACK, LNode, colIndent, layoutMap } from "./layout";
 import { MapDoc, MapNode } from "./model";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -61,6 +61,10 @@ interface Entry {
 	branch: string;
 	/** линия к этой карточке: узор и толщина — свои или от ветки выше */
 	line: { pattern?: Look["linePattern"]; width?: Look["lineWidth"] };
+	/** как ветвится эта карточка — своё или от ветки выше */
+	fork: Fork;
+	/** ширина карточки без растяжки до ширины блока с пояснениями */
+	natW?: number;
 	/** область под веткой: её рамка */
 	areaEl?: HTMLElement;
 }
@@ -138,7 +142,7 @@ export class MapCanvas {
 		this.rootLn = null;
 		if (!this.doc) return false;
 		this.styles = effectiveStyles(this.doc.styles);
-		const build = (node: MapNode, inherited: { branch: string; line: Entry["line"] }): LNode => {
+		const build = (node: MapNode, inherited: { branch: string; line: Entry["line"]; fork: Fork }): LNode => {
 			const el = this.stage.ownerDocument.createElement("div");
 			this.stage.appendChild(el);
 			const look = this.lookOf(node);
@@ -148,6 +152,7 @@ export class MapCanvas {
 			const firstTone = node.depth === 1 && look.color && !node.isNote ? toneVar(look.color) : "";
 			const branch = own || firstTone || inherited.branch || branchColor(node);
 			const line = { pattern: look.linePattern ?? inherited.line.pattern, width: look.lineWidth ?? inherited.line.width };
+			const fork = look.fork ?? inherited.fork;
 			const ln: LNode = {
 				id: node.id,
 				depth: node.depth,
@@ -156,6 +161,8 @@ export class MapCanvas {
 				children: [],
 				pos: node.isNote ? null : node.pos,
 				flag: node.parent?.isRoot ? node.side : null,
+				own: node.isNote ? null : node.dir,
+				free: !!node.free && !!node.parent?.isRoot,
 				cx: 0,
 				cy: 0,
 				x: 0,
@@ -163,18 +170,18 @@ export class MapCanvas {
 				side: 0,
 				area: node.deco.area && !node.isNote ? { label: !!node.deco.area.label } : null,
 			};
-			const entry: Entry = { node, el, ln, branch: node.isRoot ? "var(--mappa-ink)" : branch, line };
+			const entry: Entry = { node, el, ln, branch: node.isRoot ? "var(--mappa-ink)" : branch, line, fork };
 			this.entries.set(node.id, entry);
 			this.fill(el, node);
 			// у центра цвет ветки свой у каждой ветки первого уровня, если центр не задал общий
-			const next = { branch: node.isRoot ? own : branch, line };
+			const next = { branch: node.isRoot ? own : branch, line, fork };
 			// пояснения висят под карточкой; свёрнутые — значком «i»
 			const notes = node.children.filter((c) => c.isNote && c.deco.note !== "folded");
 			if (notes.length) ln.notes = notes.map((c) => build(c, next));
 			if (!node.collapsed) ln.children = node.children.filter((c) => !c.isNote).map((c) => build(c, next));
 			return ln;
 		};
-		this.rootLn = build(this.doc.root, { branch: "", line: {} });
+		this.rootLn = build(this.doc.root, { branch: "", line: {}, fork: "curve" });
 		return this.relayout();
 	}
 
@@ -307,7 +314,41 @@ export class MapCanvas {
 		this.fill(e.el, node);
 		e.ln.pos = node.isNote ? null : node.pos;
 		e.ln.flag = node.parent?.isRoot ? node.side : null;
-		if (e.ln.side) e.el.dataset.side = e.ln.side > 0 ? "right" : "left";
+		e.ln.own = node.isNote ? null : node.dir;
+		e.ln.free = !!node.free && !!node.parent?.isRoot;
+		this.markSide(e);
+	}
+
+	/** сторона, откуда к карточке приходит линия: там цветная кромка; пояснения — продолжение блока */
+	private markSide(e: Entry) {
+		// пояснение отмечает его карточка: у них общий блок
+		if (e.node.isNote) {
+			const host = e.node.parent ? this.entries.get(e.node.parent.id) : undefined;
+			if (host) this.markSide(host);
+			return;
+		}
+		// кромка — где приходит линия (у свободного блока линии нет); data-dir — куда растут ветки
+		const dir = e.node.isRoot ? null : e.ln.dir ?? null;
+		const side = e.ln.free ? null : dir;
+		const mark = (el: HTMLElement) => {
+			if (side) el.dataset.side = side === "column" ? "right" : side;
+			else delete el.dataset.side;
+			if (dir) el.dataset.dir = dir;
+			else delete el.dataset.dir;
+		};
+		mark(e.el);
+		e.el.classList.toggle("is-free", !!e.ln.free);
+		const notes = e.ln.notes ?? [];
+		e.el.classList.toggle("has-notes", notes.length > 0);
+		notes.forEach((n, i) => {
+			const nel = this.entries.get(n.id)?.el;
+			if (!nel) return;
+			mark(nel);
+			nel.classList.toggle("is-last-note", i === notes.length - 1);
+			// кромка пояснения продолжает кромку карточки — той же толщины
+			nel.classList.toggle("of-l1", e.ln.depth === 1);
+			nel.classList.toggle("of-root", e.ln.depth === 0);
+		});
 	}
 
 	setSelected(id: number | null) {
@@ -331,14 +372,36 @@ export class MapCanvas {
 			const fs = parseFloat(getComputedStyle(this.stage).fontSize);
 			this.unit = isFinite(fs) && fs > 0 ? fs : 16;
 			let visible = false;
+			// мерить без растяжки до ширины блока
+			for (const e of this.entries.values()) {
+				e.el.style.width = "";
+				e.el.style.maxWidth = "";
+			}
 			for (const e of this.entries.values()) {
 				e.ln.w = e.el.offsetWidth;
 				e.ln.h = e.el.offsetHeight;
+				e.natW = e.ln.w;
 				if (e.ln.w > 0) visible = true;
 			}
 			if (!visible) return false;
 		}
-		const res = layoutMap(this.rootLn, { unit: this.unit, padding: Math.round(this.unit * 1.25) });
+		const opts = { unit: this.unit, padding: Math.round(this.unit * 1.25) };
+		let res = layoutMap(this.rootLn, opts);
+		// карточка или пояснение растянуты до ширины блока: текст мог лечь в меньше строк — перемерить
+		let again = false;
+		for (const e of this.entries.values()) {
+			if (this.stretch(e) && measure) {
+				const h = e.el.offsetHeight;
+				if (Math.abs(h - e.ln.h) > 0.5) {
+					e.ln.h = h;
+					again = true;
+				}
+			}
+		}
+		if (again) {
+			res = layoutMap(this.rootLn, opts);
+			for (const e of this.entries.values()) this.stretch(e);
+		}
 		this.width = res.width;
 		this.height = res.height;
 		this.originX = res.originX;
@@ -346,8 +409,7 @@ export class MapCanvas {
 		for (const e of this.entries.values()) {
 			e.el.style.left = `${e.ln.x}px`;
 			e.el.style.top = `${e.ln.y}px`;
-			if (e.ln.side) e.el.dataset.side = e.ln.side > 0 ? "right" : "left";
-			else delete e.el.dataset.side;
+			this.markSide(e);
 		}
 		this.stage.style.width = `${this.width}px`;
 		this.stage.style.height = `${this.height}px`;
@@ -355,6 +417,17 @@ export class MapCanvas {
 		this.drawLinks();
 		this.applyFocus();
 		return true;
+	}
+
+	/** ширина карточки — ширина её блока с пояснениями; true — растянута */
+	private stretch(e: Entry): boolean {
+		const wide = e.natW !== undefined && e.ln.w > e.natW + 0.5;
+		const want = wide ? `${e.ln.w}px` : "";
+		if (e.el.style.width !== want) {
+			e.el.style.width = want;
+			e.el.style.maxWidth = wide ? "none" : "";
+		}
+		return wide;
 	}
 
 	/** области под ветками: глубже — поверх */
@@ -400,45 +473,172 @@ export class MapCanvas {
 		this.svg.setAttribute("width", String(this.width));
 		this.svg.setAttribute("height", String(this.height));
 		this.svg.setAttribute("viewBox", `0 0 ${this.width} ${this.height}`);
-		const d = this.svg.ownerDocument;
 		for (const e of this.entries.values()) {
-			const p = e.ln;
-			for (const c of p.children) {
-				const child = this.entries.get(c.id)!;
-				const right = c.side >= 0;
-				const x0 = right ? p.x + p.w : p.x;
-				const y0 = p.cy;
-				const x1 = right ? c.x : c.x + c.w;
-				const y1 = c.cy;
-				const mx = (x0 + x1) / 2;
-				const path = d.createElementNS(SVG_NS, "path");
-				path.setAttribute("d", `M${x0} ${y0}C${mx} ${y0} ${mx} ${y1} ${x1} ${y1}`);
-				const base = p.depth === 0 ? 3 : p.depth === 1 ? 2 : 1.5;
-				const w = base * (child.line.width === "thick" ? 1.8 : child.line.width === "thin" ? 0.55 : 1);
-				let dash = "";
-				if (child.line.pattern === "dash") dash = `;stroke-dasharray:${(w * 3.2).toFixed(1)} ${(w * 2.4 + 1).toFixed(1)}`;
-				else if (child.line.pattern === "dot") dash = `;stroke-dasharray:0 ${(w * 2.2 + 1.5).toFixed(1)}`;
-				path.setAttribute("style", `stroke:${child.branch};stroke-width:${w.toFixed(2)}px${dash}`);
-				if (child.line.pattern) path.dataset.pattern = child.line.pattern;
-				path.dataset.id = String(c.id);
-				this.svg.appendChild(path);
+			const kids = e.ln.children.filter((c) => !c.free);
+			if (!kids.length) continue;
+			const groups = new Map<Dir, LNode[]>();
+			for (const c of kids) {
+				if (c.pos) {
+					this.drawManual(e, c);
+					continue;
+				}
+				const g = groups.get(c.dir!) ?? [];
+				g.push(c);
+				groups.set(c.dir!, g);
 			}
-			// к пояснениям — тонкая пунктирная нить от карточки (и от пояснения к следующему)
-			let prev = { x0: p.x, x1: p.x + p.w, y: p.y + p.h };
-			for (const c of p.notes ?? []) {
-				const lo = Math.max(prev.x0, c.x);
-				const hi = Math.min(prev.x1, c.x + c.w);
-				const inset = Math.min(this.unit * 0.8, (hi - lo) / 2);
-				const x = hi <= lo ? c.x + c.w / 2 : p.side > 0 ? lo + inset : p.side < 0 ? hi - inset : (lo + hi) / 2;
-				const path = d.createElementNS(SVG_NS, "path");
-				path.setAttribute("d", `M${x} ${prev.y}V${c.y}`);
-				path.setAttribute("style", `stroke:${this.entries.get(c.id)?.branch ?? e.branch}`);
-				path.classList.add("mappa-note-line");
-				path.dataset.id = String(c.id);
-				this.svg.appendChild(path);
-				prev = { x0: c.x, x1: c.x + c.w, y: c.y + c.h };
+			for (const [dir, list] of groups) {
+				if (dir === "column") this.drawColumn(e, list);
+				else this.drawFork(e, dir, list);
 			}
 		}
+	}
+
+	/** вид линии: цвет, толщина (от глубины родителя и своей), узор */
+	private stroke(parentDepth: number, color: string, line: Entry["line"]): { style: string; pattern?: string } {
+		const base = parentDepth === 0 ? 3 : parentDepth === 1 ? 2 : 1.5;
+		const w = base * (line.width === "thick" ? 1.8 : line.width === "thin" ? 0.55 : 1);
+		let dash = "";
+		if (line.pattern === "dash") dash = `;stroke-dasharray:${(w * 3.2).toFixed(1)} ${(w * 2.4 + 1).toFixed(1)}`;
+		else if (line.pattern === "dot") dash = `;stroke-dasharray:0 ${(w * 2.2 + 1.5).toFixed(1)}`;
+		return { style: `stroke:${color};stroke-width:${w.toFixed(2)}px${dash}`, pattern: line.pattern };
+	}
+
+	/** линия к ветке c — её цветом и видом */
+	private kidStroke(parent: LNode, c: LNode) {
+		const k = this.entries.get(c.id)!;
+		return this.stroke(parent.depth, k.branch, k.line);
+	}
+
+	/** общий ствол развилки: у центра — цветом чернил (ветки там разного цвета), дальше — цветом ветки */
+	private trunkStroke(e: Entry) {
+		return e.ln.depth === 0 ? this.stroke(0, "var(--mappa-ink)", {}) : this.stroke(e.ln.depth, e.branch, e.line);
+	}
+
+	private addPath(d: Path, s: { style: string; pattern?: string }, ids: number[], cls?: string) {
+		const path = this.svg.ownerDocument.createElementNS(SVG_NS, "path");
+		path.setAttribute("d", d.toString());
+		path.setAttribute("style", s.style);
+		if (s.pattern) path.dataset.pattern = s.pattern;
+		path.dataset.ids = ids.join(",");
+		if (cls) path.classList.add(cls);
+		this.svg.appendChild(path);
+	}
+
+	/** развилка вправо, влево, вниз или вверх: из середины стороны блока родителя к блокам веток */
+	private drawFork(e: Entry, dir: Exclude<Dir, "column">, kids: LNode[]) {
+		const p = e.ln;
+		const F = frame(dir, blockRect(p));
+		const u = this.unit;
+		const fork = e.fork;
+		let eV = F.e;
+		if (dir === "down") {
+			// под карточкой столбик — ряд вниз стоит правее, и линия выходит правее столбика
+			const col = p.children.filter((c) => !c.free && !c.pos && c.dir === "column");
+			if (col.length) {
+				const right = Math.max(...col.map((c) => subtreeRight(c)));
+				const pb = blockRect(p);
+				eV = Math.min(pb.x1 - u * 0.6, Math.max(pb.cx, right + u * 0.7));
+			}
+		}
+		const ents = kids.map((c) => ({ c, ...F.at(blockRect(c)) })).sort((a, b) => a.v - b.v);
+		if (fork === "curve" || fork === "straight" || (ents.length === 1 && fork === "brace")) {
+			for (const x of ents) {
+				const P = new Path(F.xy).M(0, eV);
+				if (fork === "straight") P.L(x.u, x.v);
+				else P.C(x.u / 2, eV, x.u / 2, x.v, x.u, x.v);
+				this.addPath(P, this.kidStroke(p, x.c), [x.c.id]);
+			}
+			return;
+		}
+		const t = Math.max(2, Math.min(...ents.map((x) => x.u))) * 0.45;
+		if (ents.length === 1) {
+			// одна ветка: уступ одной линией её цветом
+			const x = ents[0];
+			const dv = x.v - eV;
+			const P = new Path(F.xy).M(0, eV);
+			if (Math.abs(dv) < 1) P.L(x.u, x.v);
+			else {
+				const r = fork === "round" ? Math.min(u * 0.5, Math.abs(dv) / 2, t) : 0;
+				const sg = Math.sign(dv);
+				P.L(t - r, eV).Q(t, eV, t, eV + sg * r).L(t, x.v - sg * r).Q(t, x.v, t + r, x.v).L(x.u, x.v);
+			}
+			this.addPath(P, this.kidStroke(p, x.c), [x.c.id]);
+			return;
+		}
+		const ids = ents.map((x) => x.c.id);
+		const v0 = ents[0].v;
+		const v1 = ents[ents.length - 1].v;
+		if (fork === "brace") {
+			// фигурная скобка, как в старых таблицах: остриё к родителю, концы к веткам
+			const w = Math.min(u * 0.55, t * 0.8);
+			const k = Math.max(0.5, Math.min(u * 0.7, (v1 - v0) / 4));
+			const tip = Math.max(v0 + 2 * k, Math.min(v1 - 2 * k, eV));
+			const P = new Path(F.xy).M(0, eV).L(t - w, tip);
+			P.M(t + w, v0).Q(t, v0, t, v0 + k).L(t, tip - k).Q(t, tip, t - w, tip).Q(t, tip, t, tip + k).L(t, v1 - k).Q(t, v1, t + w, v1);
+			this.addPath(P, this.trunkStroke(e), ids, "mappa-trunk");
+			for (const x of ents) this.addPath(new Path(F.xy).M(t + w + u * 0.2, x.v).L(x.u, x.v), this.kidStroke(p, x.c), [x.c.id]);
+			return;
+		}
+		// уступом: короткая линия из родителя, общий ствол, от ствола к каждой ветке
+		const vTop = Math.min(v0, eV);
+		const vBot = Math.max(v1, eV);
+		const r = fork === "round" ? Math.min(u * 0.5, t * 0.9, (vBot - vTop) / 2) : 0;
+		const topIsParent = eV <= v0 + 0.5;
+		const botIsParent = eV >= v1 - 0.5;
+		const P = new Path(F.xy);
+		if (topIsParent) P.M(0, eV).L(t - r, eV).Q(t, eV, t, eV + r);
+		else P.M(t + r, vTop).Q(t, vTop, t, vTop + r);
+		if (botIsParent) P.L(t, eV - r).Q(t, eV, t - r, eV).L(0, eV);
+		else P.L(t, vBot - r).Q(t, vBot, t + r, vBot);
+		if (!topIsParent && !botIsParent) P.M(0, eV).L(t, eV);
+		this.addPath(P, this.trunkStroke(e), ids, "mappa-trunk");
+		ents.forEach((x, i) => {
+			let from = t;
+			if (Math.abs(x.v - eV) < 0.5 && (topIsParent || botIsParent)) from = t - r;
+			else if ((i === 0 && !topIsParent) || (i === ents.length - 1 && !botIsParent)) from = t + r;
+			this.addPath(new Path(F.xy).M(from, x.v).L(x.u, x.v), this.kidStroke(p, x.c), [x.c.id]);
+		});
+	}
+
+	/** «столбиком»: ствол из-под карточки у её левого края, от него — к каждой ветке */
+	private drawColumn(e: Entry, kids: LNode[]) {
+		const p = e.ln;
+		const pb = blockRect(p);
+		const tx = pb.x0 + colIndent(this.unit) / 2;
+		const ents = kids.map((c) => ({ c, b: blockRect(c) })).sort((a, b) => a.b.cy - b.b.cy);
+		const last = ents[ents.length - 1];
+		const round = e.fork === "round" || e.fork === "curve";
+		const r = round ? Math.min(this.unit * 0.5, (last.b.cy - pb.y1) / 2) : 0;
+		const xy = (x: number, y: number): [number, number] => [x, y];
+		if (ents.length === 1) {
+			const P = new Path(xy).M(tx, pb.y1).L(tx, last.b.cy - r).Q(tx, last.b.cy, tx + r, last.b.cy).L(last.b.x0, last.b.cy);
+			this.addPath(P, this.kidStroke(p, last.c), [last.c.id]);
+			return;
+		}
+		const P = new Path(xy).M(tx, pb.y1).L(tx, last.b.cy - r).Q(tx, last.b.cy, tx + r, last.b.cy);
+		this.addPath(P, this.trunkStroke(e), ents.map((x) => x.c.id), "mappa-trunk");
+		for (const x of ents) {
+			const from = x === last ? tx + r : tx;
+			this.addPath(new Path(xy).M(from, x.b.cy).L(x.b.x0, x.b.cy), this.kidStroke(p, x.c), [x.c.id]);
+		}
+	}
+
+	/** карточка, поставленная рукой: своя линия из стороны родителя, что к ней ближе */
+	private drawManual(e: Entry, c: LNode) {
+		const p = e.ln;
+		const dir: Exclude<Dir, "column"> = c.dir === "column" ? "down" : c.dir ?? "right";
+		const F = frame(dir, blockRect(p));
+		const x = F.at(blockRect(c));
+		const eV = F.e;
+		const P = new Path(F.xy).M(0, eV);
+		if (e.fork === "straight") P.L(x.u, x.v);
+		else if ((e.fork === "elbow" || e.fork === "round") && x.u > 4 && Math.abs(x.v - eV) > 1) {
+			const t = x.u / 2;
+			const r = e.fork === "round" ? Math.min(this.unit * 0.5, Math.abs(x.v - eV) / 2, t) : 0;
+			const sg = Math.sign(x.v - eV);
+			P.L(t - r, eV).Q(t, eV, t, eV + sg * r).L(t, x.v - sg * r).Q(t, x.v, t + r, x.v).L(x.u, x.v);
+		} else P.C(x.u / 2, eV, x.u / 2, x.v, x.u, x.v);
+		this.addPath(P, this.kidStroke(p, c), [c.id]);
 	}
 
 	/** «Фокус» на карточке (null — выключен) */
@@ -453,7 +653,11 @@ export class MapCanvas {
 		let keep: Set<number> | null = null;
 		if (f && !f.isRoot) {
 			const set = new Set<number>();
-			for (let a: MapNode | null = f; a; a = a.parent) set.add(a.id);
+			// путь к центру — с пояснениями: они часть блока
+			for (let a: MapNode | null = f; a; a = a.parent) {
+				set.add(a.id);
+				for (const c of a.children) if (c.isNote) set.add(c.id);
+			}
 			const walk = (n: MapNode) => {
 				set.add(n.id);
 				n.children.forEach(walk);
@@ -467,7 +671,10 @@ export class MapCanvas {
 			e.el.classList.toggle("is-dim", dim);
 			e.areaEl?.classList.toggle("is-dim", dim);
 		}
-		this.svg.querySelectorAll<SVGPathElement>("path[data-id]").forEach((p) => p.classList.toggle("is-dim", !!keep && !keep.has(Number(p.dataset.id))));
+		this.svg.querySelectorAll<SVGPathElement>("path[data-ids]").forEach((p) => {
+			const ids = (p.dataset.ids ?? "").split(",").map(Number);
+			p.classList.toggle("is-dim", !!keep && !ids.some((id) => keep!.has(id)));
+		});
 	}
 
 	elementOf(id: number): HTMLElement | null {
@@ -484,6 +691,29 @@ export class MapCanvas {
 	centerOf(id: number): { x: number; y: number } | null {
 		const e = this.entries.get(id);
 		return e ? { x: e.ln.cx, y: e.ln.cy } : null;
+	}
+
+	/** куда растёт ветка карточки */
+	dirOf(id: number): Dir | null {
+		const ln = this.entries.get(id)?.ln;
+		return ln && ln.depth > 0 ? ln.dir ?? null : null;
+	}
+
+	/** блок карточки — с пояснениями под ней */
+	blockOf(id: number): Rect | null {
+		const ln = this.entries.get(id)?.ln;
+		if (!ln || ln.bx === undefined) return null;
+		return { x: ln.bx - ln.bw! / 2, y: ln.by! - ln.bh! / 2, w: ln.bw!, h: ln.bh! };
+	}
+
+	/** как ветвится карточка */
+	forkOf(id: number): Fork {
+		return this.entries.get(id)?.fork ?? "curve";
+	}
+
+	/** свободный ли блок */
+	isFree(id: number): boolean {
+		return !!this.entries.get(id)?.ln.free;
 	}
 
 	/** с какой стороны от центра (родителя) стоит карточка: 1 — справа, -1 — слева, 0 — центр */
@@ -521,3 +751,74 @@ export class MapCanvas {
 		return [...this.entries.values()].map((e) => e.node);
 	}
 }
+
+// ── линии ──
+
+interface BRect {
+	x0: number;
+	y0: number;
+	x1: number;
+	y1: number;
+	cx: number;
+	cy: number;
+}
+
+/** правый край ветки со всем, что на ней (без свободных и сдвинутых рукой) */
+function subtreeRight(n: LNode): number {
+	let r = blockRect(n).x1;
+	for (const c of n.children) if (!c.free && !c.pos) r = Math.max(r, subtreeRight(c));
+	return r;
+}
+
+function blockRect(n: LNode): BRect {
+	const w = n.bw ?? n.w;
+	const h = n.bh ?? n.h;
+	const cx = n.bx ?? n.cx;
+	const cy = n.by ?? n.cy;
+	return { x0: cx - w / 2, y0: cy - h / 2, x1: cx + w / 2, y1: cy + h / 2, cx, cy };
+}
+
+/** развилка в своих осях: u — от края блока родителя в сторону веток, v — поперёк (как на холсте) */
+function frame(dir: Exclude<Dir, "column">, pb: BRect): { e: number; xy: (u: number, v: number) => [number, number]; at: (c: BRect) => { u: number; v: number } } {
+	switch (dir) {
+		case "left":
+			return { e: pb.cy, xy: (u, v) => [pb.x0 - u, v], at: (c) => ({ u: pb.x0 - c.x1, v: c.cy }) };
+		case "down":
+			return { e: pb.cx, xy: (u, v) => [v, pb.y1 + u], at: (c) => ({ u: c.y0 - pb.y1, v: c.cx }) };
+		case "up":
+			return { e: pb.cx, xy: (u, v) => [v, pb.y0 - u], at: (c) => ({ u: pb.y0 - c.y1, v: c.cx }) };
+		default:
+			return { e: pb.cy, xy: (u, v) => [pb.x1 + u, v], at: (c) => ({ u: c.x0 - pb.x1, v: c.cy }) };
+	}
+}
+
+/** путь SVG в осях развилки */
+class Path {
+	private parts: string[] = [];
+	constructor(private readonly xy: (u: number, v: number) => [number, number]) {}
+	private pt(u: number, v: number): string {
+		const [x, y] = this.xy(u, v);
+		return `${Math.round(x * 10) / 10} ${Math.round(y * 10) / 10}`;
+	}
+	M(u: number, v: number) {
+		this.parts.push(`M${this.pt(u, v)}`);
+		return this;
+	}
+	L(u: number, v: number) {
+		this.parts.push(`L${this.pt(u, v)}`);
+		return this;
+	}
+	Q(cu: number, cv: number, u: number, v: number) {
+		this.parts.push(`Q${this.pt(cu, cv)} ${this.pt(u, v)}`);
+		return this;
+	}
+	C(c1u: number, c1v: number, c2u: number, c2v: number, u: number, v: number) {
+		this.parts.push(`C${this.pt(c1u, c1v)} ${this.pt(c2u, c2v)} ${this.pt(u, v)}`);
+		return this;
+	}
+	toString() {
+		return this.parts.join("");
+	}
+}
+
+export { BACK };

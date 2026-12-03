@@ -114,6 +114,45 @@ export function mapField(plugin: MappaPlugin): Extension {
 		}
 	}
 
+	/** над картой, показанной списком, — полоска «Карта · …» с кнопкой «Картой»: вернуться к виду картой */
+	class StripWidget extends WidgetType {
+		constructor(readonly title: string) {
+			super();
+		}
+
+		eq(other: StripWidget): boolean {
+			return other.title === this.title;
+		}
+
+		toDOM(view: EditorView): HTMLElement {
+			const d = view.dom.ownerDocument;
+			const strip = d.createElement("div");
+			strip.className = "mappa-list-strip";
+			const label = d.createElement("span");
+			label.className = "mappa-list-strip-label";
+			label.textContent = `Карта · ${this.title}`;
+			strip.appendChild(label);
+			const b = d.createElement("button");
+			b.type = "button";
+			b.className = "mappa-list-strip-btn";
+			b.textContent = "Картой";
+			b.setAttribute("aria-label", "Показать картой");
+			// касание не должно уводить курсор: список свернётся сам, когда скажем
+			b.addEventListener("pointerdown", (e) => e.preventDefault());
+			b.addEventListener("mousedown", (e) => e.preventDefault());
+			b.addEventListener("click", (e) => {
+				e.preventDefault();
+				hideInView(view);
+			});
+			strip.appendChild(b);
+			return strip;
+		}
+
+		ignoreEvent(): boolean {
+			return true;
+		}
+	}
+
 	const build = (state: EditorState): DecorationSet => {
 		if (!state.field(editorLivePreviewField, false)) return Decoration.none;
 		const { lines, blocks } = scanDoc(state.doc);
@@ -123,9 +162,12 @@ export function mapField(plugin: MappaPlugin): Extension {
 		const builder = new RangeSetBuilder<Decoration>();
 		for (const b of blocks) {
 			const { from, to } = blockRange(state.doc, b);
-			if (revealed && revealed.from <= to && from <= revealed.to) continue;
-			const src = lines.slice(b.startLine, b.endLine + 1).join("\n");
 			const title = headingAbove(lines, b.markerLine) || file?.basename || "Карта";
+			if (revealed && revealed.from <= to && from <= revealed.to) {
+				builder.add(from, from, Decoration.widget({ widget: new StripWidget(title), block: true, side: -1 }));
+				continue;
+			}
+			const src = lines.slice(b.startLine, b.endLine + 1).join("\n");
 			builder.add(from, to, Decoration.replace({ widget: new MapWidget(src, b.index, title), block: true }));
 		}
 		return builder.finish();
@@ -142,6 +184,14 @@ export function mapField(plugin: MappaPlugin): Extension {
 		provide: (f) => EditorView.decorations.from(f),
 	});
 	return [revealedField, field];
+}
+
+/** карта снова картой: список свернуть, курсор — перед ней */
+export function hideInView(view: EditorView) {
+	const revealed = view.state.field(revealedField, false);
+	if (!revealed) return;
+	const at = Math.max(0, revealed.from - 1);
+	view.dispatch({ effects: setRevealed.of(null), selection: { anchor: at } });
 }
 
 /** показать список карты текстом и поставить в него курсор */

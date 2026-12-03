@@ -1,23 +1,39 @@
-// Раскладка карты: центр посередине, ветки первого уровня справа и слева, дальше каждая ветка
-// уходит в свою сторону. Сдвинутая рукой карточка стоит там, куда её поставили (смещение от центра
-// родителя), её ветка едет вместе с ней, а соседи смыкаются без неё.
-// Пояснения (наклейки) висят под своей карточкой, а ветки этой карточки начинаются правее них.
+// Раскладка карты. Центр посередине; у каждой карточки ветки растут в свою сторону:
+// вправо и влево — столбиком, вниз и вверх — в ряд (как родословное древо), «столбиком» —
+// друг под другом с отступом (как оглавление). Сторону записывают у карточки, и всё древо под ней
+// растёт туда же, пока глубже не повернули. Ветки первого уровня без записанной стороны делятся
+// поровну вправо и влево.
+// Пояснения висят прямо под своей карточкой и вместе с ней — один блок: по блоку считаются места
+// и линии (ветки выходят из середины блока).
+// Сдвинутая рукой карточка стоит там, куда её поставили (смещение от середины родителя), её ветка
+// едет вместе с ней. Свободный блок ни с чем не связан и стоит, где его оставили.
 // Область — цветной фон под веткой целиком: соседи раздвигаются, чтобы она их не накрыла.
+
+import type { Dir } from "./deco";
+export type { Dir };
+
+/** куда нельзя повернуть ветку: назад, туда, откуда пришла линия */
+export const BACK: Record<Dir, Dir> = { right: "left", left: "right", down: "up", up: "down", column: "up" };
 
 export interface LNode {
 	id: number;
 	depth: number;
+	/** размер карточки; после раскладки ширина — ширина всего блока */
 	w: number;
 	h: number;
 	children: LNode[];
-	/** пояснения под карточкой (без линий) */
+	/** пояснения под карточкой — часть её блока */
 	notes?: LNode[];
 	/** под веткой цветная область; label — с подписью сверху */
 	area?: { label: boolean } | null;
-	/** сдвиг центра карточки от центра родителя, если её поставили рукой */
+	/** сдвиг середины карточки от середины родителя, если её поставили рукой */
 	pos: { x: number; y: number } | null;
 	/** сторона ветки первого уровня, если записана */
 	flag: 1 | -1 | null;
+	/** записанное у карточки направление веток */
+	own?: Dir | null;
+	/** свободный блок: без линии к центру */
+	free?: boolean;
 	/** пока карточку тянут: насколько она (с веткой) сдвинута от своего места */
 	drag?: { x: number; y: number } | null;
 	// ── считается раскладкой ──
@@ -25,8 +41,15 @@ export interface LNode {
 	cy: number;
 	x: number;
 	y: number;
-	/** 1 — справа от родителя, -1 — слева, 0 — центр */
+	/** 1 — справа (и вниз, вверх, столбиком), -1 — слева, 0 — центр */
 	side: 1 | -1 | 0;
+	/** куда растёт ветка этой карточки */
+	dir?: Dir;
+	/** блок: карточка с пояснениями — середина и размер */
+	bx?: number;
+	by?: number;
+	bw?: number;
+	bh?: number;
 	/** где область под веткой */
 	areaBox?: { x: number; y: number; w: number; h: number } | null;
 }
@@ -57,9 +80,23 @@ export function gapY(childDepth: number, u: number): number {
 	return childDepth <= 1 ? 1.1 * u : 0.55 * u;
 }
 
-/** зазор между карточкой и пояснением под ней */
-// просвет под карточкой — в нём видна пунктирная нить к пояснению
-export const noteGap = (u: number) => 0.75 * u;
+/** вниз и вверх: от края карточки до ряда её веток */
+export function gapV(parentDepth: number, u: number): number {
+	if (parentDepth === 0) return 2.6 * u;
+	if (parentDepth === 1) return 2.1 * u;
+	return 1.7 * u;
+}
+
+/** вниз и вверх: между соседями в ряду */
+export function gapRow(childDepth: number, u: number): number {
+	return childDepth <= 1 ? 1.1 * u : 0.7 * u;
+}
+
+/** «столбиком»: отступ веток от левого края карточки и зазоры */
+export const colIndent = (u: number) => 1.7 * u;
+export const colGap = (u: number) => 0.5 * u;
+export const colFirst = (u: number) => 0.8 * u;
+
 /** поля области вокруг ветки и высота её подписи */
 export const areaPad = (u: number) => 0.6 * u;
 export const areaLabel = (u: number) => 1.15 * u;
@@ -76,103 +113,241 @@ export function rootSides(children: { pos: { x: number } | null; flag: 1 | -1 | 
 	});
 }
 
+interface Box {
+	x0: number;
+	y0: number;
+	x1: number;
+	y1: number;
+}
+
+const grow = (a: Box, b: Box) => {
+	a.x0 = Math.min(a.x0, b.x0);
+	a.y0 = Math.min(a.y0, b.y0);
+	a.x1 = Math.max(a.x1, b.x1);
+	a.y1 = Math.max(a.y1, b.y1);
+};
+const moved = (b: Box, dx: number, dy: number): Box => ({ x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy });
+const empty = (): Box => ({ x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+
+/** куда растёт ветка: записанное, если не назад к родителю; иначе как у родителя */
+function validDir(own: Dir | null | undefined, parentDir: Dir): Dir {
+	if (own && BACK[parentDir] !== own) return own;
+	return parentDir;
+}
+
 export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 	const u = opts.unit;
-	const ng = noteGap(u);
-	const notesH = (n: LNode) => (n.notes ?? []).reduce((s, c) => s + ng + c.h, 0);
-	const notesW = (n: LNode) => (n.notes ?? []).reduce((m, c) => Math.max(m, c.w), 0);
-	/** от середины карточки до внешнего края карточки с пояснениями: туда идут ветки */
-	const outerHalf = (n: LNode, side: 1 | -1 | 0) => {
-		const nw = notesW(n);
-		if (!nw) return n.w / 2;
-		return side === 0 ? Math.max(n.w / 2, nw / 2) : Math.max(n.w / 2, nw - n.w / 2);
-	};
 
-	const ext = new Map<LNode, { above: number; below: number }>();
-	/** сколько места ветке нужно выше и ниже середины своей карточки */
-	const extent = (n: LNode): { above: number; below: number } => {
-		const cached = ext.get(n);
-		if (cached) return cached;
-		const auto = n.children.filter((c) => !c.pos);
-		let s = 0;
-		if (auto.length) s = auto.reduce((sum, c) => sum + blockH(c), 0) + gapY(n.depth + 1, u) * (auto.length - 1);
-		let above = Math.max(n.h / 2, s / 2);
-		let below = Math.max(n.h / 2 + notesH(n), s / 2);
-		if (n.area) {
-			above += areaPad(u) + (n.area.label ? areaLabel(u) : 0);
-			below += areaPad(u);
-		}
-		const e = { above, below };
-		ext.set(n, e);
-		return e;
-	};
-	const blockH = (n: LNode): number => {
-		const e = extent(n);
-		return e.above + e.below;
-	};
-
-	const stack = (parent: LNode, kids: LNode[], side: 1 | -1) => {
-		if (!kids.length) return;
-		const gap = gapY(parent.depth + 1, u);
-		const total = kids.reduce((s, c) => s + blockH(c), 0) + gap * (kids.length - 1);
-		let y = parent.cy - total / 2;
-		const out = outerHalf(parent, parent.side === 0 ? 0 : side);
-		for (const c of kids) {
-			c.side = side;
-			c.cx = parent.cx + side * (out + gapX(parent.depth, u) + c.w / 2);
-			c.cy = y + extent(c).above;
-			placeChildren(c);
-			y += blockH(c) + gap;
+	// ── стороны ──
+	const setDirs = (n: LNode) => {
+		for (const c of n.children) {
+			c.dir = validDir(c.own, n.dir ?? "right");
+			c.side = c.dir === "left" ? -1 : 1;
+			setDirs(c);
 		}
 	};
-
-	const placeManual = (parent: LNode, c: LNode) => {
-		c.cx = parent.cx + c.pos!.x;
-		c.cy = parent.cy + c.pos!.y;
-		c.side = c.pos!.x < 0 ? -1 : 1;
-		placeChildren(c);
-	};
-
-	const placeChildren = (n: LNode) => {
-		const side: 1 | -1 = n.side === -1 ? -1 : 1;
-		stack(
-			n,
-			n.children.filter((c) => !c.pos),
-			side,
-		);
-		for (const c of n.children) if (c.pos) placeManual(n, c);
-	};
-
-	root.cx = 0;
-	root.cy = 0;
+	root.dir = "right";
 	root.side = 0;
-	const sides = rootSides(root.children);
-	const right = root.children.filter((c, i) => !c.pos && sides[i] === 1);
-	const left = root.children.filter((c, i) => !c.pos && sides[i] === -1);
-	stack(root, right, 1);
-	stack(root, left, -1);
-	for (const c of root.children) if (c.pos) placeManual(root, c);
+	{
+		const lvl = root.children.filter((c) => !c.free);
+		const sidewise = lvl.filter((c) => !c.own || c.own === "right" || c.own === "left");
+		const sides = rootSides(sidewise.map((c) => ({ pos: c.pos, flag: c.own === "right" ? 1 : c.own === "left" ? -1 : c.flag })));
+		sidewise.forEach((c, i) => (c.dir = sides[i] > 0 ? "right" : "left"));
+		for (const c of root.children) {
+			if (c.free) c.dir = c.own ?? "right";
+			else if (!sidewise.includes(c)) c.dir = c.own!;
+			c.side = c.dir === "left" ? -1 : 1;
+			setDirs(c);
+		}
+	}
 
-	// пояснения — под своей карточкой, от её края со стороны родителя
-	const placeNotes = (n: LNode) => {
+	// ── блок: карточка и пояснения под ней ──
+	const block = (n: LNode) => {
+		let w = n.w;
+		let h = n.h;
+		for (const c of n.notes ?? []) {
+			w = Math.max(w, c.w);
+			h += c.h;
+		}
+		n.bw = w;
+		n.bh = h;
+	};
+
+	/** середина ветки относительно середины блока родителя */
+	const rel = new Map<LNode, { x: number; y: number }>();
+	/** сдвинутая рукой: pos — от середины карточки родителя до середины своей карточки */
+	const manualRel = (n: LNode, c: LNode) => ({
+		x: c.pos!.x,
+		y: -n.bh! / 2 + n.h / 2 + c.pos!.y + c.bh! / 2 - c.h / 2,
+	});
+
+	/** раскладывает ветки карточки вокруг её блока; возвращает, сколько места занято (от середины блока) */
+	const lay = (n: LNode): Box => {
+		block(n);
+		const bw = n.bw!;
+		const bh = n.bh!;
+		const own: Box = { x0: -bw / 2, y0: -bh / 2, x1: bw / 2, y1: bh / 2 };
+		const groups: Record<Dir, LNode[]> = { right: [], left: [], down: [], up: [], column: [] };
+		const boxes = new Map<LNode, Box>();
+		for (const c of n.children) {
+			const b = lay(c);
+			boxes.set(c, b);
+			if (c.free) continue;
+			if (c.pos) {
+				rel.set(c, manualRel(n, c));
+				continue;
+			}
+			groups[c.dir!].push(c);
+		}
+		const placed: Box[] = [];
+		const total = own;
+		/** сдвинуть группу, пока она налезает на уже поставленные */
+		const settle = (kids: LNode[], box: Box, axis: "x" | "y", sign: 1 | -1) => {
+			const gap = u * 0.8;
+			for (let k = 0; k < 8; k++) {
+				let need = 0;
+				for (const p of placed) {
+					if (box.x0 < p.x1 + gap && p.x0 - gap < box.x1 && box.y0 < p.y1 + gap && p.y0 - gap < box.y1) {
+						if (axis === "y") need = Math.max(need, sign > 0 ? p.y1 + gap - box.y0 : box.y1 - (p.y0 - gap));
+						else need = Math.max(need, sign > 0 ? p.x1 + gap - box.x0 : box.x1 - (p.x0 - gap));
+					}
+				}
+				if (need <= 0.5) break;
+				const dx = axis === "x" ? sign * need : 0;
+				const dy = axis === "y" ? sign * need : 0;
+				for (const c of kids) {
+					const r = rel.get(c)!;
+					r.x += dx;
+					r.y += dy;
+				}
+				Object.assign(box, moved(box, dx, dy));
+			}
+		};
+
+		// вправо и влево — столбиком, середина столбика — середина блока
+		for (const s of [1, -1] as const) {
+			const kids = groups[s > 0 ? "right" : "left"];
+			if (!kids.length) continue;
+			const gap = gapY(n.depth + 1, u);
+			const g = gapX(n.depth, u);
+			const sum = kids.reduce((a, c) => a + (boxes.get(c)!.y1 - boxes.get(c)!.y0), 0) + gap * (kids.length - 1);
+			let y = -sum / 2;
+			const gb = empty();
+			for (const c of kids) {
+				const b = boxes.get(c)!;
+				const x = s > 0 ? bw / 2 + g - b.x0 : -bw / 2 - g - b.x1;
+				const cy = y - b.y0;
+				rel.set(c, { x, y: cy });
+				grow(gb, moved(b, x, cy));
+				y += b.y1 - b.y0 + gap;
+			}
+			placed.push(gb);
+		}
+
+		// столбиком — под карточкой, с отступом от её левого края
+		let colRight: number | null = null;
+		if (groups.column.length) {
+			const kids = groups.column;
+			let y = bh / 2 + colFirst(u);
+			const gb = empty();
+			for (const c of kids) {
+				const b = boxes.get(c)!;
+				const x = -bw / 2 + colIndent(u) - b.x0;
+				const cy = y - b.y0;
+				rel.set(c, { x, y: cy });
+				grow(gb, moved(b, x, cy));
+				y += b.y1 - b.y0 + colGap(u);
+			}
+			settle(kids, gb, "y", 1);
+			placed.push(gb);
+			colRight = gb.x1;
+		}
+
+		// вниз и вверх — в ряд, верхние (нижние) края блоков на одной линии
+		for (const s of [1, -1] as const) {
+			const kids = groups[s > 0 ? "down" : "up"];
+			if (!kids.length) continue;
+			const gap = gapRow(n.depth + 1, u);
+			const sum = kids.reduce((a, c) => a + (boxes.get(c)!.x1 - boxes.get(c)!.x0), 0) + gap * (kids.length - 1);
+			// что у веток выступает за свой блок в сторону родителя — ряд отодвигается на столько
+			const extra = Math.max(0, ...kids.map((c) => (s > 0 ? -boxes.get(c)!.y0 : boxes.get(c)!.y1) - c.bh! / 2));
+			let x = -sum / 2;
+			const gb = empty();
+			for (const c of kids) {
+				const b = boxes.get(c)!;
+				const cx = x - b.x0;
+				const cy = s * (bh / 2 + gapV(n.depth, u) + extra + c.bh! / 2);
+				rel.set(c, { x: cx, y: cy });
+				grow(gb, moved(b, cx, cy));
+				x += b.x1 - b.x0 + gap;
+			}
+			// под карточкой уже столбик — ряд вниз встаёт правее него, линия к ряду его не пересекает
+			if (s > 0 && colRight !== null && gb.x0 < colRight + gap) {
+				const dx = colRight + 2 * gap - gb.x0;
+				for (const c of kids) rel.get(c)!.x += dx;
+				Object.assign(gb, moved(gb, dx, 0));
+			}
+			settle(kids, gb, "y", s);
+			placed.push(gb);
+		}
+
+		for (const p of placed) grow(total, p);
+		if (n.area) {
+			const pad = areaPad(u);
+			total.x0 -= pad;
+			total.x1 += pad;
+			total.y0 -= pad + (n.area.label ? areaLabel(u) : 0);
+			total.y1 += pad;
+		}
+		return total;
+	};
+
+	const rootBox = lay(root);
+
+	// свободные блоки: где оставили; без места — рядом, под картой
+	let spareX = rootBox.x0;
+	for (const c of root.children) {
+		if (!c.free) continue;
+		if (c.pos) rel.set(c, manualRel(root, c));
+		else {
+			rel.set(c, { x: spareX + c.bw! / 2, y: rootBox.y1 + 2 * u + c.bh! / 2 });
+			spareX += c.bw! + u;
+		}
+	}
+
+	// ── места на холсте ──
+	const place = (n: LNode, bx: number, by: number) => {
+		n.bx = bx;
+		n.by = by;
+		n.w = n.bw!;
+		n.cx = bx;
+		n.cy = by - n.bh! / 2 + n.h / 2;
 		let y = n.cy + n.h / 2;
 		for (const c of n.notes ?? []) {
-			y += ng;
+			c.w = n.bw!;
 			c.side = n.side;
+			c.dir = n.dir;
+			c.cx = bx;
 			c.cy = y + c.h / 2;
-			if (n.side === 0) c.cx = n.cx;
-			else if (n.side > 0) c.cx = n.cx - n.w / 2 + c.w / 2;
-			else c.cx = n.cx + n.w / 2 - c.w / 2;
+			c.bx = c.cx;
+			c.by = c.cy;
+			c.bw = c.w;
+			c.bh = c.h;
 			y += c.h;
 		}
-		n.children.forEach(placeNotes);
+		for (const c of n.children) {
+			const r = rel.get(c);
+			if (r) place(c, bx + r.x, by + r.y);
+		}
 	};
-	placeNotes(root);
+	place(root, 0, 0);
 
 	// карточку тянут — она едет с веткой и пояснениями, соседи пока на местах
 	const shift = (n: LNode, dx: number, dy: number) => {
 		n.cx += dx;
 		n.cy += dy;
+		n.bx! += dx;
+		n.by! += dy;
 		n.notes?.forEach((c) => shift(c, dx, dy));
 		n.children.forEach((c) => shift(c, dx, dy));
 	};
@@ -182,29 +357,19 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 	};
 	applyDrag(root);
 
-	// области: рамка вокруг карточки, пояснений и всего, что на ветке (с вложенными областями)
+	// области: рамка вокруг блока и всего, что на ветке (с вложенными областями)
 	const pad = areaPad(u);
-	const boxOf = (n: LNode): { x0: number; y0: number; x1: number; y1: number } => {
-		let x0 = n.cx - n.w / 2;
-		let y0 = n.cy - n.h / 2;
-		let x1 = n.cx + n.w / 2;
-		let y1 = n.cy + n.h / 2;
-		const add = (b: { x0: number; y0: number; x1: number; y1: number }) => {
-			x0 = Math.min(x0, b.x0);
-			y0 = Math.min(y0, b.y0);
-			x1 = Math.max(x1, b.x1);
-			y1 = Math.max(y1, b.y1);
-		};
-		for (const c of n.notes ?? []) add({ x0: c.cx - c.w / 2, y0: c.cy - c.h / 2, x1: c.cx + c.w / 2, y1: c.cy + c.h / 2 });
-		for (const c of n.children) add(boxOf(c));
+	const boxOf = (n: LNode): Box => {
+		const b: Box = { x0: n.bx! - n.bw! / 2, y0: n.by! - n.bh! / 2, x1: n.bx! + n.bw! / 2, y1: n.by! + n.bh! / 2 };
+		for (const c of n.children) grow(b, boxOf(c));
 		if (n.area) {
-			x0 -= pad;
-			x1 += pad;
-			y0 -= pad + (n.area.label ? areaLabel(u) : 0);
-			y1 += pad;
-			n.areaBox = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+			b.x0 -= pad;
+			b.x1 += pad;
+			b.y0 -= pad + (n.area.label ? areaLabel(u) : 0);
+			b.y1 += pad;
+			n.areaBox = { x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 };
 		} else n.areaBox = null;
-		return { x0, y0, x1, y1 };
+		return b;
 	};
 	const whole = boxOf(root);
 
@@ -215,15 +380,13 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 		n.children.forEach(walk);
 	};
 	walk(root);
-	const minX = whole.x0;
-	const minY = whole.y0;
-	const maxX = whole.x1;
-	const maxY = whole.y1;
-	const dx = opts.padding - minX;
-	const dy = opts.padding - minY;
+	const dx = opts.padding - whole.x0;
+	const dy = opts.padding - whole.y0;
 	for (const n of all) {
 		n.cx += dx;
 		n.cy += dy;
+		n.bx! += dx;
+		n.by! += dy;
 		n.x = Math.round((n.cx - n.w / 2) * 2) / 2;
 		n.y = Math.round((n.cy - n.h / 2) * 2) / 2;
 		if (n.areaBox) {
@@ -232,8 +395,8 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 		}
 	}
 	return {
-		width: Math.ceil(maxX - minX + opts.padding * 2),
-		height: Math.ceil(maxY - minY + opts.padding * 2),
+		width: Math.ceil(whole.x1 - whole.x0 + opts.padding * 2),
+		height: Math.ceil(whole.y1 - whole.y0 + opts.padding * 2),
 		originX: dx,
 		originY: dy,
 	};
