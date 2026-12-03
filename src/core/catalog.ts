@@ -1,5 +1,6 @@
 // Карты в тексте заметки — для указателя: центр, размер, ссылки, тексты мыслей, отдельная ли это заметка-карта.
 
+import { chainOf } from "./binding";
 import { plainText, wikilinksOf } from "./inline";
 import { MapBlock, findMapBlocks, headingAbove, parseList, splitLines } from "./parse";
 
@@ -22,6 +23,17 @@ export interface IndexedMap {
 	src: string[];
 	/** в заметке нет ничего, кроме этой карты (и свойств) — отдельное древо */
 	standalone: boolean;
+	/** узлы, к которым можно привязать: путь, строка в заметке, id (если уже есть), звенья пути от центра */
+	nodes: IndexedNode[];
+}
+
+export interface IndexedNode {
+	path: number[];
+	/** строка пункта в заметке, с нуля */
+	line: number;
+	bid: string | null;
+	/** звенья от центра до узла, без разметки: «Путь воина», «Противостояние», «Бокс» */
+	chain: string[];
 }
 
 /** заметка — только карта: вне неё лишь свойства и пустые строки */
@@ -56,16 +68,18 @@ export function indexText(path: string, basename: string, text: string, useTab: 
 		const doc = parseList(src, { title: heading, defaultUseTab: useTab });
 		const links: IndexedMap["links"] = [];
 		const texts: IndexedMap["texts"] = [];
+		const nodes: IndexedNode[] = [];
 		let count = 0;
 		for (const n of doc.walk()) {
 			if (n.isRoot && doc.virtual) continue;
 			count++;
 			const path = doc.pathOf(n);
 			texts.push({ path, text: plainText(n.text) });
+			if (!n.isNote && n.srcLine >= 0) nodes.push({ path, line: b.startLine + n.srcLine, bid: n.bid, chain: chainOf(doc, n) });
 			if (n.isRoot) continue;
 			for (const l of wikilinksOf(n.text)) links.push({ target: l.target, path });
 		}
-		return { path, index: b.index, title: plainText(doc.rootLabel()) || heading, heading, count, links, texts, src, standalone };
+		return { path, index: b.index, title: plainText(doc.rootLabel()) || heading, heading, count, links, texts, src, standalone, nodes };
 	});
 }
 

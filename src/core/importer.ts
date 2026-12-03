@@ -550,8 +550,12 @@ function toDoc(root: Topic, useTab: boolean, fallback: string, skips: Skips): { 
 	let count = 0;
 	const make = (t: Topic): MapNode => {
 		count++;
-		const text = escapeText(t.title);
-		const n = new MapNode(t.href ? linkText(t.title, t.href) : text);
+		// id узла Mappa в конце темы (карта, выгруженная из Mappa и вернувшаяся) — остаётся id
+		const bid = /[ \t]\^([A-Za-z0-9-]+)[ \t]*$/.exec(t.title);
+		const title = bid ? t.title.slice(0, bid.index) : t.title;
+		const text = escapeText(title);
+		const n = new MapNode(t.href ? linkText(title, t.href) : text);
+		if (bid) n.bid = bid[1];
 		n.deco = { ...t.deco };
 		if (t.task !== undefined) n.task = t.task;
 		if (t.side) n.side = t.side;

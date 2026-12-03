@@ -30,7 +30,9 @@ import { MapDoc, MapNode } from "./core/model";
 import { MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, serializeDoc, splitLines } from "./core/parse";
 import { DoorInfo } from "./core/render";
 import { Entrance, MapSession, ParentFrame } from "./core/session";
+import { Binder } from "./obsidian/binder";
 import { MAPS_VIEW, MapsView, baseBlock } from "./obsidian/dashboard";
+import { pillField, refreshPills, registerPills } from "./obsidian/pills";
 import { revealInView, mapField } from "./obsidian/livePreview";
 import { MapIndex } from "./obsidian/mapIndex";
 import { MAP_VIEW, MapView } from "./obsidian/mapView";
@@ -46,11 +48,14 @@ interface MappaSettings {
 	folder: string;
 	/** заметка, которая открывается дашбордом «Карты» */
 	dashboard: string;
+	/** недавние узлы окна «Привязать к…» (id), свежие первыми */
+	recent: string[];
 }
 
 const DEFAULT_SETTINGS: MappaSettings = {
 	folder: "03 Resources/Карты",
 	dashboard: "01 Permanent Notes/010 Карты",
+	recent: [],
 };
 
 const NEW_MAP_TITLE = "Новая карта";
@@ -75,15 +80,19 @@ const ICON_MAPS = `<g fill="none" stroke="currentColor" stroke-width="8" stroke-
 export default class MappaPlugin extends Plugin {
 	settings: MappaSettings = { ...DEFAULT_SETTINGS };
 	readonly index = new MapIndex(this);
+	/** привязка строк и заметок к узлам карт (0.6.0) */
+	readonly binder = new Binder(this);
 	/** открытые правки во весь экран — им говорят, что двери и входы поменялись */
 	readonly sessions = new Set<MapSession<MapTarget>>();
 	/** вклейки на экране — перерисовать, когда двери поменялись */
 	readonly figures = new Set<MapFigure>();
-	/** выращенные деревья: путь заметки → что в неё записано (для отмены) */
-	private readonly grown = new Map<string, string>();
+	/** выращенные деревья: путь заметки → что в неё записано, откуда и какие id уехали (для отмены) */
+	private readonly grown = new Map<string, { content: string; source: string | null; ids: Set<string> }>();
 	/** вкладки, где заметку-дашборд попросили открыть заметкой */
 	private readonly noteMode = new WeakMap<WorkspaceLeaf, string>();
 	private doorSig = "";
+	private taskSig = "";
+	private idSig = "";
 	private readonly styles = new StyleGuard(STYLES);
 	private unloading = false;
 
@@ -147,7 +156,36 @@ export default class MappaPlugin extends Plugin {
 			},
 		});
 
+		this.addCommand({
+			id: "bind-line",
+			name: "Привязать к…",
+			icon: "link",
+			editorCallback: (editor, ctx) => {
+				if (ctx.file) this.binder.pickForLine(editor, ctx.file);
+			},
+		});
+		this.addCommand({
+			id: "bind-note",
+			name: "Привязать заметку к…",
+			icon: "link",
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file || file.extension !== "md" || this.isDashboardPath(file.path)) return false;
+				if (!checking) this.binder.pickForNote(file);
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "repair-links",
+			name: "Починить ссылки на узлы",
+			icon: "link",
+			callback: () =>
+				void this.binder.repairLinks().then((n) => new Notice(n ? `Mappa: починено ссылок на узлы — ${n}` : "Mappa: все ссылки на узлы ведут куда надо")),
+		});
+
 		this.registerEditorExtension(mapField(this));
+		this.registerEditorExtension(pillField(this));
+		registerPills(this);
 		// заметка-карта, открытая текстом: значок «Картой» в шапке — назад к карте
 		this.registerEvent(this.app.workspace.on("layout-change", () => this.syncMapActions()));
 		this.registerEvent(this.app.workspace.on("file-open", () => this.syncMapActions()));
@@ -161,6 +199,14 @@ export default class MappaPlugin extends Plugin {
 						.setIcon("mappa")
 						.onClick(() => this.insertMap(editor, ctx)),
 				);
+				const file = ctx.file;
+				if (file)
+					menu.addItem((i) =>
+						i
+							.setTitle("Привязать к…")
+							.setIcon("link")
+							.onClick(() => this.binder.pickForLine(editor, file)),
+					);
 			}),
 		);
 		this.registerEvent(
@@ -187,6 +233,14 @@ export default class MappaPlugin extends Plugin {
 								this.noteMode.delete(leaf);
 								void leaf.setViewState({ type: MAP_VIEW, state: { file: file.path } });
 							}),
+					);
+				}
+				if (file instanceof TFile && file.extension === "md" && !this.isDashboardPath(file.path)) {
+					menu.addItem((i) =>
+						i
+							.setTitle("Привязать заметку к…")
+							.setIcon("link")
+							.onClick(() => this.binder.pickForNote(file)),
 					);
 				}
 				if (view.getMode() !== "source") return;
@@ -387,8 +441,12 @@ export default class MappaPlugin extends Plugin {
 		try {
 			await this.ensureFolder(folder);
 			const file = await this.app.vault.create(freePath(this, folder, label || "Карта"), content);
-			this.grown.set(file.path, content);
+			// id ветки уехали в новое древо — ссылки на них в заметках переписываются туда же
+			const ids = new Set<string>();
+			for (const n of sub.walk()) if (n.bid) ids.add(n.bid);
+			this.grown.set(file.path, { content, source: source?.path ?? null, ids });
 			await this.index.update(file);
+			if (ids.size) await this.binder.relink(ids, file);
 			const linktext = this.app.metadataCache.fileToLinktext(file, source?.path ?? "", true);
 			const link = linktext === label ? `[[${linktext}]]` : `[[${linktext}|${label}]]`;
 			return { link, token: file.path };
@@ -401,10 +459,13 @@ export default class MappaPlugin extends Plugin {
 
 	/** отменили «Вырастить»: заметку убрать, если её ещё не правили */
 	async unGrow(path: string) {
-		const content = this.grown.get(path);
+		const g = this.grown.get(path);
 		const file = this.app.vault.getAbstractFileByPath(path);
-		if (content === undefined || !(file instanceof TFile)) return;
-		if ((await this.app.vault.read(file)) !== content) return;
+		if (g === undefined || !(file instanceof TFile)) return;
+		// ветка вернулась — и ссылки на её узлы ведут обратно
+		const source = g.source ? this.app.vault.getAbstractFileByPath(g.source) : null;
+		if (g.ids.size && source instanceof TFile) await this.binder.relink(g.ids, source);
+		if ((await this.app.vault.read(file)) !== g.content) return;
 		this.grown.delete(path);
 		await this.app.fileManager.trashFile(file);
 	}
@@ -468,8 +529,17 @@ export default class MappaPlugin extends Plugin {
 		const sig = this.index.doorSignature();
 		const doors = sig !== this.doorSig;
 		this.doorSig = sig;
-		for (const s of this.sessions) s.refresh(doors);
-		if (doors) for (const f of this.figures) if (f.hasLinks) f.refresh();
+		const tsig = this.index.taskSignature();
+		const tasks = tsig !== this.taskSig;
+		this.taskSig = tsig;
+		for (const s of this.sessions) s.refresh(doors, tasks && !doors);
+		if (doors || tasks) for (const f of this.figures) if (doors ? f.hasLinks || (tasks && f.hasIds) : f.hasIds) f.refresh();
+		// плашки пути у привязанных строк: узлы появились, переехали или переименовались
+		const isig = this.index.isReady ? this.index.idSignature() : "";
+		if (isig !== this.idSig) {
+			this.idSig = isig;
+			refreshPills(this);
+		}
 		for (const leaf of this.app.workspace.getLeavesOfType(MAPS_VIEW)) {
 			if (leaf.view instanceof MapsView) leaf.view.refresh(doors);
 		}

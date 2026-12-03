@@ -133,6 +133,7 @@ export class MapView extends TextFileView {
 				onEditor: () => this.mappa.updateKeyboard?.(),
 				onSaveImage: (png, title, ref) => this.mappa.plugin.saveMapImage(png, title, ref.file?.path ?? file.path),
 				onError: (m) => new Notice(`Mappa: ${m}`),
+				onOpenTask: (task) => void this.mappa.plugin.binder.openTask(task),
 			});
 			this.mappa.session = session;
 			this.mappa.plugin.sessions.add(session);

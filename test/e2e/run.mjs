@@ -2082,6 +2082,212 @@ console.log("18. 0.5.1: «Сохранить картинкой» у вклей�
 	await ctx.close();
 }
 
+// ── 19. 0.6.0: привязка — id узлов, «Задача отсюда», счётчики, «Привязать к…», плашки, «В древо» ──
+const BIND_VAULT = {
+	"03 Resources/Карты/Путь воина.md": "%% карта %%\n- Путь воина\n\t- Тело\n\t\t- Противостояние\n\t\t\t- Бокс\n\t\t\t- Борьба\n\t\t- [[Фехтование]]\n\t- Дух\n",
+	"03 Resources/Карты/Фехтование.md": "%% карта %%\n- Фехтование\n\t- Мейер\n\t- Лихтенауэр\n",
+	"06 Other/Templates/Шаблон ежедневной заметки.md": "# {{title}}\n\n## Задачи\n\n## Заметки\n",
+	"Тренировка.md": "# Тренировка\n\nПробежка утром\n- [ ] размяться\n",
+};
+const DAILY = "04 Personal/Daily Notes/03 декабря 2026.md";
+const MAP_PATH = "03 Resources/Карты/Путь воина.md";
+/** вся карта активной вкладки на экране */
+const fitTab = async (page) => {
+	await page.evaluate(() => window.app.workspace.activeLeaf.view.mappa?.session?.editor?.fit(false));
+	await page.waitForTimeout(60);
+};
+const badge = (page, text) =>
+	page.evaluate((t) => {
+		const n = [...document.querySelectorAll(".mappa-map-view .mappa-node")].find((x) => x.querySelector(".mappa-text")?.textContent === t);
+		return n?.querySelector(".mappa-tasks")?.textContent ?? null;
+	}, text);
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`19. 0.6.0: привязка — задача отсюда, счётчики, «Привязать к…», плашки, «В древо» (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const d = devices[device];
+	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true });
+	const page = await ctx.newPage();
+	const cdp = await ctx.newCDPSession(page);
+	const errors = [];
+	page.on("pageerror", (e) => errors.push(String(e)));
+	page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+	await page.goto(appUrl);
+	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
+	await page.evaluate((v) => window.boot(v), BIND_VAULT);
+	await page.evaluate(async (p) => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath(p)), MAP_PATH);
+	await page.waitForSelector(".mappa-map-view .mappa-editor .mappa-node", { timeout: 3000 });
+	await page.waitForTimeout(200);
+	await fitTab(page);
+
+	// кнопка «Задачи» внизу есть и все кнопки помещаются
+	const bottom = await page.evaluate(() => {
+		const bar = document.querySelector(".mappa-map-view .mappa-bottom").getBoundingClientRect();
+		const bs = [...document.querySelectorAll(".mappa-map-view .mappa-bottom .mappa-btn")].filter((b) => getComputedStyle(b).position !== "absolute");
+		return {
+			has: !!document.querySelector(".mappa-map-view .mappa-tasks-btn"),
+			fit: bs.every((b) => {
+				const r = b.getBoundingClientRect();
+				return r.left >= bar.left && r.right <= bar.right && b.scrollWidth <= b.clientWidth + 1 && r.height >= 38;
+			}),
+		};
+	});
+	eq(bottom, { has: true, fit: true }, "кнопка «Задачи» есть, все кнопки внизу помещаются");
+	if (device === "iphone") {
+		await tapNode(page, "Бокс");
+		const fl = await page.evaluate(() => {
+			const b = document.querySelector(".mappa-map-view .mappa-tasks-btn").getBoundingClientRect();
+			const vp = document.querySelector(".mappa-map-view .mappa-viewport").getBoundingClientRect();
+			return { shown: b.width >= 44 && b.height >= 44, inside: b.right <= vp.right && b.bottom <= vp.bottom && b.top >= vp.top };
+		});
+		eq(fl, { shown: true, inside: true }, "на iPhone «Задачи» — квадратик в углу карты, когда карточка выбрана");
+		await tapSel(page, ".mappa-map-view .mappa-tasks-btn");
+		await page.waitForTimeout(80);
+		eq(await page.evaluate(() => document.querySelector(".mappa-sheet .mappa-sheet-title")?.textContent ?? null), "Бокс", "касание квадратика — лист узла");
+		await tapSel(page, ".mappa-sheet-close");
+		await page.waitForTimeout(60);
+	}
+
+	// долгое касание «Бокс» — лист узла
+	const box = await nodeBox(page, "Бокс");
+	await touch(cdp, "touchStart", [box]);
+	await page.waitForTimeout(750);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(100);
+	const sheet = await page.evaluate(() => ({
+		title: document.querySelector(".mappa-sheet .mappa-sheet-title")?.textContent ?? null,
+		items: [...document.querySelectorAll(".mappa-sheet .mappa-btn")].map((b) => b.textContent),
+		selected: document.querySelector(".mappa-map-view .mappa-node.is-selected .mappa-text")?.textContent ?? null,
+		dragged: !!document.querySelector(".mappa-node.is-dragging"),
+	}));
+	eq(sheet, { title: "Бокс", items: ["✕", "Задача отсюда", "Задачи ветки", "Скопировать ссылку"], selected: "Бокс", dragged: false }, "долгое касание карточки — лист узла, карточка не уехала");
+	const big = await page.evaluate(() => [...document.querySelectorAll(".mappa-sheet .mappa-btn, .mappa-sheet input")].every((b) => b.getBoundingClientRect().height >= 44));
+	check(big, "кнопки и поле листа — не ниже 44 точек");
+	await page.screenshot({ path: path.join(out, `19-sheet-${device}-${theme}.png`) });
+
+	// «Задача отсюда»: id узла — в карту, строка задачи — в ежедневную заметку по шаблону
+	await tapSel(page, ".mappa-sheet-input");
+	await page.keyboard.type("купить перчатки");
+	await tapText(page, ".mappa-sheet .mappa-btn", "Задача отсюда");
+	await page.waitForFunction((p) => !!window.fileText(p), DAILY, { timeout: 3000 }).catch(() => {});
+	await page.waitForTimeout(700);
+	const mapText = await page.evaluate((p) => window.fileText(p), MAP_PATH);
+	const id = /\t\t\t- Бокс \^([a-z][a-z0-9]{5})\n/.exec(mapText)?.[1] ?? null;
+	check(!!id, `у «Бокс» в карте — id в конце строки (${JSON.stringify(mapText)})`);
+	eq(await page.evaluate((p) => window.fileText(p), DAILY), `# 03 декабря 2026\n\n## Задачи\n- [ ] купить перчатки [[Путь воина#^${id}|Бокс]]\n\n## Заметки\n`, "ежедневная заметка создана по шаблону, задача — в разделе «Задачи»");
+	check(!(await page.evaluate(() => !!document.querySelector(".mappa-sheet"))), "лист закрылся");
+	eq(await page.evaluate(() => document.querySelector(".mappa-map-view .mappa-hint")?.textContent), "Задача в «03 декабря 2026»", "подсказка внизу: куда легла задача");
+	await page.waitForFunction(() => !!document.querySelector(".mappa-map-view .mappa-tasks"), null, { timeout: 3000 }).catch(() => {});
+	eq(await Promise.all(["Бокс", "Противостояние", "Тело", "Путь воина", "Борьба", "Дух"].map((t) => badge(page, t))), ["1", "1", "1", "1", null, null], "счётчик открытых задач — у узла и вверх по ветке, на карте узлов не прибавилось");
+	eq(await page.evaluate(() => document.querySelectorAll(".mappa-map-view .mappa-node").length), 7, "задача не добавила карточек");
+
+	// «Привязать к…» из заметки: недавние сверху, поиск, узел без id получает id в своей карте
+	await page.evaluate(() => window.bindLine("Тренировка.md", 3));
+	await page.waitForSelector(".mappa-picker .suggestion-item");
+	const first = await page.evaluate(() => document.querySelector(".mappa-picker .suggestion-item")?.textContent);
+	eq(first, "Бокс · Противостояние · карта Путь воина", "в окне «Привязать к…» недавний узел сверху, строка «узел · родитель · карта»");
+	await page.fill(".mappa-picker .prompt-input", "мей");
+	await page.waitForTimeout(50);
+	eq(await page.evaluate(() => [...document.querySelectorAll(".mappa-picker .suggestion-item")].map((e) => e.textContent)), ["Мейер · карта Фехтование"], "поиск по узлам всех карт");
+	await page.click(".mappa-picker .suggestion-item");
+	await page.waitForTimeout(500);
+	const fen = await page.evaluate(() => window.fileText("03 Resources/Карты/Фехтование.md"));
+	const mid = /\t- Мейер \^([a-z][a-z0-9]{5})\n/.exec(fen)?.[1] ?? null;
+	check(!!mid, `«Мейер» получил id в своей карте (${JSON.stringify(fen)})`);
+	eq((await page.evaluate(() => window.fileText("Тренировка.md"))).split("\n")[3], `- [ ] размяться [[Фехтование#^${mid}|Мейер]]`, "ссылка на узел — в конце строки");
+	await page.waitForTimeout(400);
+	eq(await Promise.all(["Фехтование", "Тело", "Путь воина"].map((t) => badge(page, t))), ["1", "2", "2"], "дверь считает задачи древа за ней");
+
+	// касание счётчика — задачи ветки; «Сделано» закрывает задачу в заметке
+	await tapSel(page, ".mappa-map-view .mappa-node.is-l1 .mappa-tasks");
+	await page.waitForTimeout(100);
+	const list = await page.evaluate(() => [...document.querySelectorAll(".mappa-sheet-task")].map((r) => [r.querySelector(".mappa-sheet-task-text").textContent, r.querySelector(".mappa-sheet-task-where").textContent]));
+	eq(
+		[...list].sort(),
+		[
+			["купить перчатки", "03 декабря 2026 · Противостояние › Бокс"],
+			["размяться", "Тренировка · Фехтование › Мейер"],
+		],
+		"касание счётчика — открытые задачи ветки, с заметкой и путём",
+	);
+	await page.screenshot({ path: path.join(out, `19-tasks-${device}-${theme}.png`) });
+	const doneIdx = list.findIndex((r) => r[0] === "купить перчатки");
+	await page.evaluate((i) => {
+		const b = document.querySelectorAll(".mappa-sheet-check")[i].getBoundingClientRect();
+		window.__chk = { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+	}, doneIdx);
+	const chk = await page.evaluate(() => window.__chk);
+	await page.touchscreen.tap(chk.x, chk.y);
+	await page.waitForTimeout(700);
+	check((await page.evaluate((p) => window.fileText(p), DAILY)).includes(`- [x] купить перчатки [[Путь воина#^${id}|Бокс]]`), "«Сделано» отмечает задачу в ежедневной заметке");
+	eq(await Promise.all(["Бокс", "Тело"].map((t) => badge(page, t))), [null, "1"], "сделанная задача ушла из счётчиков");
+	await tapSel(page, ".mappa-sheet-close");
+	await page.waitForTimeout(60);
+
+	// плашка пути в режиме чтения: касание открывает карту на узле
+	await page.evaluate(async () => {
+		const leaf = window.app.workspace.getLeaf("tab");
+		await leaf.openFile(window.app.vault.getAbstractFileByPath("Тренировка.md"));
+	});
+	await page.waitForTimeout(150);
+	const pill = await page.evaluate(() => {
+		const p = document.querySelector(".markdown-preview-view .mappa-bind");
+		return p ? { text: p.textContent, link: !!document.querySelector(".markdown-preview-view a.internal-link[data-href*='#^']") } : null;
+	});
+	eq(pill, { text: "Фехтование › Мейер", link: false }, "в режиме чтения ссылка на узел — плашкой пути");
+	await page.screenshot({ path: path.join(out, `19-pill-reading-${device}-${theme}.png`) });
+	await tapSel(page, ".markdown-preview-view .mappa-bind");
+	await page.waitForTimeout(400);
+	const opened = await page.evaluate(() => ({
+		file: window.app.workspace.activeLeaf.view.file?.path ?? null,
+		type: window.app.workspace.activeLeaf.view.getViewType(),
+		selected: window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-node.is-selected .mappa-text")?.textContent ?? null,
+	}));
+	eq(opened, { file: "03 Resources/Карты/Фехтование.md", type: "mappa-map", selected: "Мейер" }, "касание плашки — карта на этом узле");
+
+	// плашка в режиме редактирования: курсор на ссылке — видна сама ссылка
+	const cmState = await page.evaluate(() => {
+		const v = window.cmEditor("Тренировка.md");
+		const shown = v.dom.querySelector(".mappa-bind")?.textContent ?? null;
+		const line = v.state.doc.line(4);
+		v.dispatch({ selection: { anchor: line.to - 3 } });
+		const raw = !v.dom.querySelector(".mappa-bind") && v.dom.textContent.includes("#^");
+		v.dom.parentElement.remove();
+		return { shown, raw };
+	});
+	eq(cmState, { shown: "Фехтование › Мейер", raw: true }, "в режиме редактирования — плашка, а курсор на ссылке показывает её текст");
+
+	// «В древо»: ссылки на узлы ветки переписываются на новое древо, «Отменить» — обратно
+	await page.evaluate(async (p) => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath(p)), MAP_PATH);
+	await page.waitForTimeout(250);
+	await fitTab(page);
+	await tapNode(page, "Противостояние");
+	await tapButton(page, "Вырастить в отдельное древо");
+	await page.waitForFunction(() => !!window.fileText("03 Resources/Карты/Противостояние.md"), null, { timeout: 3000 }).catch(() => {});
+	await page.waitForTimeout(700);
+	const grown = await page.evaluate((p) => ({ tree: window.fileText("03 Resources/Карты/Противостояние.md"), daily: window.fileText(p), map: window.fileText("03 Resources/Карты/Путь воина.md") }), DAILY);
+	eq(grown.tree, `%% карта %%\n- Противостояние\n\t- Бокс ^${id}\n\t- Борьба\n`, "в новом древе узел с тем же id");
+	check(grown.daily.includes(`[[Противостояние#^${id}|Бокс]]`), "ссылка в ежедневной заметке переписана на новое древо");
+	check(!grown.map.includes(`^${id}`), "у двери в прежней карте id нет — он уехал с веткой");
+	await tapButton(page, "Отменить");
+	await page.waitForTimeout(900);
+	const back = await page.evaluate((p) => ({ tree: window.fileText("03 Resources/Карты/Противостояние.md"), daily: window.fileText(p), map: window.fileText("03 Resources/Карты/Путь воина.md") }), DAILY);
+	eq([back.tree, back.daily.includes(`[[Путь воина#^${id}|Бокс]]`), back.map.includes(`- Бокс ^${id}`)], [null, true, true], "«Отменить» возвращает ветку, id и ссылки назад, новое древо удалено");
+
+	// «Привязать заметку к…» — свойство «карта»
+	await page.evaluate(() => window.plugin.binder.pickForNote(window.app.vault.getAbstractFileByPath("Тренировка.md")));
+	await page.waitForSelector(".mappa-picker .suggestion-item");
+	await page.fill(".mappa-picker .prompt-input", "бокс");
+	await page.waitForTimeout(50);
+	await page.click(".mappa-picker .suggestion-item");
+	await page.waitForTimeout(300);
+	check((await page.evaluate(() => window.fileText("Тренировка.md"))).startsWith(`---\nкарта: "[[Путь воина#^${id}|Бокс]]"\n---\n# Тренировка`), "«Привязать заметку к…» — ссылкой в свойстве «карта»");
+
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
 await browser.close();
 console.log(`\nпроверок пройдено: ${passed}, не прошло: ${failures.length}`);
 process.exit(failures.length ? 1 : 0);

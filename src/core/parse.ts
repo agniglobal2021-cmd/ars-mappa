@@ -11,6 +11,8 @@ const TASK_RE = /^\[([^\]])\](?:[ \t]+(.*))?$/;
 const FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 /** пометки карточки в конце строки пункта: %%@>%% — сторона, %%@120,-40%% — место, %%@стиль:Вопрос%% — оформление (deco.ts) */
 const MARKS_RE = /[ \t]*%%@((?:[^%]|%(?!%))*)%%[ \t]*$/;
+/** блок-id Obsidian в конце строки пункта: `- Бокс %%@>%% ^ab12cd` — на него ведут ссылки `[[Карта#^ab12cd]]` */
+const BLOCK_ID_RE = /(?:^|[ \t]+)\^([A-Za-z0-9-]+)[ \t]*$/;
 /** строка, которая начинает новый блок и не может быть ленивым продолжением пункта */
 const BLOCK_START_RE = /^[ \t]{0,3}(?:#{1,6}(?:[ \t]|$)|>|`{3,}|~{3,}|%%|\||<|(?:[-*_][ \t]*){3,}$|\[\^[^\]]+\]:)/;
 
@@ -194,6 +196,9 @@ export function parseList(bodyLines: string[], opts: ParseOptions & { title?: st
 		listLines = bodyLines.slice(close + 1);
 	}
 	const doc = parseItems(listLines, opts);
+	// строки пунктов — от начала строк карты (с блоком стилей)
+	const shift = bodyLines.length - listLines.length;
+	if (shift) for (const n of doc.walk()) if (n.srcLine >= 0) n.srcLine += shift;
 	doc.styles = parseStyleLines(styleSrc);
 	return doc;
 }
@@ -208,7 +213,8 @@ function parseItems(listLines: string[], opts: ParseOptions & { title?: string }
 	let lastNode: MapNode | null = null;
 	const indentOf = new Map<MapNode, number>();
 
-	for (const line of listLines) {
+	for (let lineNo = 0; lineNo < listLines.length; lineNo++) {
+		const line = listLines[lineNo];
 		if (isBlank(line)) {
 			pendingBlank++;
 			continue;
@@ -218,6 +224,9 @@ function parseItems(listLines: string[], opts: ParseOptions & { title?: string }
 			const node = new MapNode("");
 			node.marker = m.marker;
 			let rest = m.rest;
+			// id узла стоит последним, после пометок; написанный руками до них — тоже id
+			let bid = BLOCK_ID_RE.exec(rest);
+			if (bid) rest = rest.slice(0, bid.index);
 			const marks = MARKS_RE.exec(rest);
 			if (marks) {
 				rest = rest.slice(0, marks.index);
@@ -228,6 +237,12 @@ function parseItems(listLines: string[], opts: ParseOptions & { title?: string }
 				node.free = p.free;
 				node.deco = p.deco;
 			}
+			if (!bid) {
+				bid = BLOCK_ID_RE.exec(rest);
+				if (bid) rest = rest.slice(0, bid.index);
+			}
+			if (bid) node.bid = bid[1];
+			node.srcLine = lineNo;
 			const t = TASK_RE.exec(rest);
 			if (t) {
 				node.task = t[1];
@@ -376,8 +391,9 @@ function emitGroup(out: string[], items: MapNode[], indentStr: string, style: Ma
 		const task = item.task !== null ? `[${item.task}] ` : "";
 		const layout = marksComment(item);
 		const line = `${indentStr}${marker} ${task}${item.text}`;
-		const body = item.text === "" && !task && !layout ? line : line.replace(/[ \t]+$/, "");
-		out.push(layout ? `${body} ${layout}` : body);
+		const body = item.text === "" && !task && !layout && !item.bid ? line : line.replace(/[ \t]+$/, "");
+		const withMarks = layout ? `${body} ${layout}` : body;
+		out.push(item.bid ? `${withMarks} ^${item.bid}` : withMarks);
 		const inner = childIndent(indentStr, marker, style);
 		emitExtras(out, item.extra, inner);
 		emitGroup(out, item.children, inner, style);

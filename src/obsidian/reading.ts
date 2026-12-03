@@ -59,6 +59,7 @@ export function registerReading(plugin: MappaPlugin) {
 			onError: (m) => new Notice(`Mappa: ${m}`),
 			linkExists: (t) => plugin.linkExists(t, ctx.sourcePath),
 			doorOf: (t) => plugin.doorInfo(t, ctx.sourcePath),
+			taskCounts: (d) => plugin.binder?.taskCounts(d, ctx.sourcePath) ?? new Map(),
 			onOpenDoor: (t, path) => {
 				if (file instanceof TFile) void plugin.openDoorFrom(file, block.index, doc, path, t);
 			},

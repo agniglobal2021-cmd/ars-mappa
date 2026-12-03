@@ -23,6 +23,8 @@ export interface CanvasOptions extends InlineContext {
 	interactive: boolean;
 	/** ведёт ли ссылка [[…]] в отдельное древо */
 	doorOf?: (target: string) => DoorInfo | null;
+	/** открытые задачи у карточек — по ветке (id карточки → число) */
+	taskCounts?: (doc: MapDoc) => Map<number, number>;
 }
 
 const DOOR_ICON = ["M1.5 4.5h9v8h-9z", "M4.5 4.5v-3h9v8h-3"];
@@ -109,6 +111,8 @@ export class MapCanvas {
 	selectedId: number | null = null;
 	/** «Фокус»: эта карточка, её ветка и путь к центру яркие, остальное приглушено */
 	focusId: number | null = null;
+	/** открытые задачи по веткам — считаются при пересборке */
+	private counts: Map<number, number> | null = null;
 
 	constructor(
 		parent: HTMLElement,
@@ -142,6 +146,7 @@ export class MapCanvas {
 		this.rootLn = null;
 		if (!this.doc) return false;
 		this.styles = effectiveStyles(this.doc.styles);
+		this.counts = this.opts.taskCounts?.(this.doc) ?? null;
 		const build = (node: MapNode, inherited: { branch: string; line: Entry["line"]; fork: Fork }): LNode => {
 			const el = this.stage.ownerDocument.createElement("div");
 			this.stage.appendChild(el);
@@ -186,6 +191,11 @@ export class MapCanvas {
 	}
 
 	/** как выглядит мысль: стиль и своё оформление */
+	/** открытые задачи ветки этой карточки */
+	taskCountOf(id: number): number {
+		return this.counts?.get(id) ?? 0;
+	}
+
 	lookOf(node: MapNode): Look {
 		return resolveLook(node.deco, this.styles);
 	}
@@ -264,6 +274,17 @@ export class MapCanvas {
 			b.appendChild(doorIcon(d));
 			b.appendChild(d.createTextNode(String(door.info.count)));
 			const label = `Войти в древо «${door.info.title}» · ${door.info.count}`;
+			b.setAttribute("aria-label", label);
+			b.title = label;
+			el.appendChild(b);
+		}
+		// открытые задачи ветки — счётчик в углу карточки
+		const tasks = node.isNote ? 0 : (this.counts?.get(node.id) ?? 0);
+		if (tasks > 0) {
+			const b = d.createElement("span");
+			b.className = "mappa-tasks";
+			b.textContent = String(tasks);
+			const label = `Открытых задач в ветке: ${tasks}`;
 			b.setAttribute("aria-label", label);
 			b.title = label;
 			el.appendChild(b);

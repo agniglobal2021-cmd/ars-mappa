@@ -21,6 +21,8 @@ export interface FigureHost {
 	onSaveImage?(png: Uint8Array, title: string): Promise<string | null>;
 	/** картинку сохранить не вышло */
 	onError?(message: string): void;
+	/** открытые задачи по веткам (0.6.0) */
+	taskCounts?(doc: MapDoc): Map<number, number>;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -72,6 +74,7 @@ export class MapFigure {
 			interactive: false,
 			linkExists: host.linkExists,
 			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
+			taskCounts: host.taskCounts ? (doc) => host.taskCounts!(doc) : undefined,
 		});
 
 		// касание ловим сами и гасим touchend: иначе iPad ставит курсор в заметку рядом с вклейкой,
@@ -197,6 +200,12 @@ export class MapFigure {
 	/** есть ли на карте ссылки — только такие могут стать дверями */
 	get hasLinks(): boolean {
 		for (const n of this.doc.walk()) if (n.text.includes("[[")) return true;
+		return false;
+	}
+
+	/** есть ли на карте узлы с id — только у них бывают задачи */
+	get hasIds(): boolean {
+		for (const n of this.doc.walk()) if (n.bid || n.text.includes("[[")) return true;
 		return false;
 	}
 

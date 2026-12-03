@@ -40,6 +40,10 @@ export class MapNode {
 	free = false;
 	/** оформление: стиль, цвет, форма, линия, пояснение, область (см. deco.ts) */
 	deco: Deco = {};
+	/** id узла для ссылок `[[Карта#^id]]` — блок-id Obsidian в конце строки; ставится, когда узел впервые привязывают */
+	bid: string | null = null;
+	/** строка пункта в разобранном тексте (от начала строк карты); -1 — узел создан в правке */
+	srcLine = -1;
 
 	constructor(text = "", id?: number) {
 		this.text = text;
@@ -338,6 +342,8 @@ export class MapDoc {
 			c.dir = n.dir;
 			c.free = n.free;
 			c.deco = cloneDeco(n.deco);
+			c.bid = n.bid;
+			c.srcLine = n.srcLine;
 			c.parent = parent;
 			c.children = n.children.map((ch) => copy(ch, c));
 			return c;

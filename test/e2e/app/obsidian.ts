@@ -329,6 +329,26 @@ class FileManager {
 	async renameFile(f: TFile, path: string) {
 		this.app.vault.rename(f, path);
 	}
+	/** свойства заметки — простой YAML: строки и списки строк */
+	async processFrontMatter(f: TFile, fn: (fm: Record<string, unknown>) => void) {
+		const text = this.app.vault.data.get(f.path) ?? "";
+		const m = /^---\n([\s\S]*?)\n---\n?/.exec(text);
+		const fm: Record<string, unknown> = {};
+		let key = "";
+		for (const l of m ? m[1].split("\n") : []) {
+			const kv = /^([^\s:][^:]*):\s*(.*)$/.exec(l);
+			const item = /^\s+-\s+(.*)$/.exec(l);
+			const un = (v: string) => (/^".*"$/.test(v) ? JSON.parse(v) : v);
+			if (kv) {
+				key = kv[1];
+				fm[key] = kv[2] === "" ? [] : un(kv[2]);
+			} else if (item && key) (fm[key] as unknown[]).push(un(item[1]));
+		}
+		fn(fm);
+		const out = Object.entries(fm).map(([k, v]) => (Array.isArray(v) ? `${k}:\n${v.map((x) => `  - ${JSON.stringify(x)}`).join("\n")}` : `${k}: ${JSON.stringify(v)}`));
+		const body = m ? text.slice(m[0].length) : text;
+		await this.app.vault.modify(f, `---\n${out.join("\n")}\n---\n${body}`);
+	}
 }
 
 // ── виды и вкладки (как в Obsidian 1.10) ──
@@ -505,7 +525,26 @@ export class MarkdownView extends TextFileView {
 	setViewData(d: string) {
 		this.data = d;
 		this.contentEl.empty();
-		this.contentEl.createDiv({ cls: "markdown-preview-view", text: d });
+		// режим чтения: строка — абзац, [[ссылки]] — ссылки Obsidian; потом — обработчики плагинов
+		const box = this.contentEl.createDiv({ cls: "markdown-preview-view" });
+		for (const line of d.split("\n")) {
+			const p = box.createDiv({ cls: "mock-line" });
+			for (const part of line.split(/(\[\[[^\]]+\]\])/)) {
+				const m = /^\[\[([^\]|]+)(?:\|([^\]]*))?\]\]$/.exec(part);
+				if (!m) {
+					p.appendChild(document.createTextNode(part));
+					continue;
+				}
+				const a = document.createElement("a");
+				a.className = "internal-link";
+				a.dataset.href = m[1];
+				a.setAttribute("href", m[1]);
+				a.textContent = m[2] ?? m[1];
+				p.appendChild(a);
+			}
+		}
+		const ctx = { sourcePath: this.file?.path ?? "", getSectionInfo: () => null, addChild: () => {} };
+		for (const fn of this.app.postProcessors) fn(box, ctx);
 	}
 	getViewData() {
 		return this.data;
@@ -645,6 +684,14 @@ export class App {
 	viewRegistry = new Map<string, (leaf: WorkspaceLeaf) => View>();
 	ribbon: { icon: string; title: string; cb: () => void }[] = [];
 	commands = new Map<string, { name: string; callback?: () => void }>();
+	/** обработчики режима чтения и расширения редактора от плагинов */
+	postProcessors: ((el: HTMLElement, ctx: unknown) => void)[] = [];
+	editorExtensions: unknown[] = [];
+	/** встроенные плагины Obsidian: «Ежедневные заметки» — как настроены у меня */
+	internalPlugins = {
+		getPluginById: (id: string) =>
+			id === "daily-notes" ? { instance: { options: { folder: "04 Personal/Daily Notes", format: "DD MMMM YYYY", template: "06 Other/Templates/Шаблон ежедневной заметки" } } } : null,
+	};
 	constructor() {
 		this.workspace = new Workspace(this);
 		this.viewRegistry.set("markdown", (leaf) => new MarkdownView(leaf));
@@ -683,8 +730,12 @@ export class Plugin extends Component {
 	registerView(type: string, creator: (leaf: WorkspaceLeaf) => View) {
 		this.app.viewRegistry.set(type, creator);
 	}
-	registerEditorExtension() {}
-	registerMarkdownPostProcessor() {}
+	registerEditorExtension(ext: unknown) {
+		this.app.editorExtensions.push(ext);
+	}
+	registerMarkdownPostProcessor(fn: (el: HTMLElement, ctx: unknown) => void) {
+		this.app.postProcessors.push(fn);
+	}
 	addSettingTab() {}
 }
 
@@ -715,6 +766,58 @@ export class Modal {
 	}
 	onOpen() {}
 	onClose() {}
+}
+
+/** окно выбора с поиском, как у Obsidian: поле сверху, варианты под ним, касание — выбор */
+export abstract class SuggestModal<T> extends Modal {
+	inputEl: HTMLInputElement;
+	resultContainerEl: HTMLElement;
+	limit = 100;
+	constructor(app: App) {
+		super(app);
+		this.modalEl.addClass("prompt");
+		this.inputEl = document.createElement("input");
+		this.inputEl.className = "prompt-input";
+		this.modalEl.insertBefore(this.inputEl, this.contentEl);
+		this.resultContainerEl = this.modalEl.createDiv("prompt-results");
+		this.inputEl.addEventListener("input", () => this.updateList());
+	}
+	setPlaceholder(p: string) {
+		this.inputEl.placeholder = p;
+	}
+	setInstructions(_i: unknown) {}
+	onOpen() {
+		this.updateList();
+		this.inputEl.focus();
+	}
+	private updateList() {
+		const items = this.getSuggestions(this.inputEl.value).slice(0, this.limit);
+		this.resultContainerEl.empty();
+		for (const it of items) {
+			const el = this.resultContainerEl.createDiv("suggestion-item");
+			this.renderSuggestion(it, el);
+			el.addEventListener("click", (e) => {
+				this.close();
+				this.onChooseSuggestion(it, e);
+			});
+		}
+	}
+	abstract getSuggestions(q: string): T[];
+	abstract renderSuggestion(v: T, el: HTMLElement): void;
+	abstract onChooseSuggestion(v: T, e: Event): void;
+}
+
+/** moment для стенда: всегда 3 декабря 2026, месяцы по-русски — как в моих ежедневных заметках */
+const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+export function moment() {
+	const d = new Date(2026, 11, 3, 14, 5);
+	const two = (n: number) => String(n).padStart(2, "0");
+	return {
+		format: (f: string) =>
+			f.replace(/YYYY|MMMM|MM|DD|HH|mm/g, (t) =>
+				t === "YYYY" ? String(d.getFullYear()) : t === "MMMM" ? MONTHS[d.getMonth()] : t === "MM" ? two(d.getMonth() + 1) : t === "DD" ? two(d.getDate()) : t === "HH" ? two(d.getHours()) : two(d.getMinutes()),
+			),
+	};
 }
 
 export class Notice {

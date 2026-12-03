@@ -1,9 +1,9 @@
 {
 	"id": "ars-mappa",
 	"name": "Mappa",
-	"version": "0.5.1",
+	"version": "0.6.0",
 	"minAppVersion": "1.8.7",
-	"description": "Карты мыслей из обычных списков Markdown: карточки двигаются пальцем, оформление пигментами и стилями, ветка вырастает в отдельное древо, импорт из XMind, OPML и FreeMind.",
+	"description": "Карты мыслей из обычных списков Markdown: карточки двигаются пальцем, оформление пигментами и стилями, ветка вырастает в отдельное древо, импорт из XMind, OPML и FreeMind, привязка задач и заметок к узлам.",
 	"author": "NOEASY",
 	"authorUrl": "https://noeasy.xyz",
 	"isDesktopOnly": false

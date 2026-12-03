@@ -3,6 +3,7 @@
 // Каждое изменение через ~⅓ секунды ложится в заметку своего древа.
 // Модуль не знает про Obsidian: заметки читает и пишет SessionStore, R — его ссылка на карту.
 
+import { BranchTask } from "./binding";
 import { EditorOptions, MapEditor, TrailItem } from "./editor";
 import { plainText } from "./inline";
 import { MapDoc, MapNode } from "./model";
@@ -28,6 +29,13 @@ export interface SessionStore<R> {
 	linkExists?(target: string, from: R): boolean;
 	grow?(from: R, node: MapNode, doc: MapDoc): Promise<{ link: string; token: string } | null>;
 	unGrow?(token: string): void;
+	// ── привязка (0.6.0) ──
+	newBlockId?(): string;
+	taskCounts?(doc: MapDoc, from: R): Map<number, number>;
+	taskFrom?(from: R, node: MapNode, doc: MapDoc, text: string): Promise<string | null>;
+	branchTasks?(from: R, node: MapNode, doc: MapDoc): BranchTask[];
+	doneTask?(task: BranchTask): Promise<void>;
+	copyLink?(from: R, node: MapNode, doc: MapDoc): Promise<string | null>;
 }
 
 export interface SessionHost<R> {
@@ -39,6 +47,8 @@ export interface SessionHost<R> {
 	/** «Картинкой»: сохранить PNG карты этого древа; вернуть, где он лежит */
 	onSaveImage?(png: Uint8Array, title: string, ref: R): Promise<string | null>;
 	onError?(message: string): void;
+	/** открыть заметку с задачей (из списка задач ветки) */
+	onOpenTask?(task: BranchTask): void;
 }
 
 /** древо, которое уже было на пути сюда */
@@ -156,11 +166,24 @@ export class MapSession<R> {
 		return this.navigate([...this.frames], path);
 	}
 
-	/** заметки изменились: входы — пересчитать; doors — двери могли появиться или исчезнуть */
-	refresh(doors = true) {
+	/** заметки изменились: входы — пересчитать; doors — двери могли появиться или исчезнуть; tasks — задачи */
+	refresh(doors = true, tasks = false) {
 		if (this.closed || this.busy) return;
 		if (doors) this.editor?.refreshDoors();
+		if (tasks) this.editor?.refreshTasks();
 		this.renderEntrances();
+	}
+
+	/** открыто ли это древо сейчас */
+	shows(match: (ref: R) => boolean): boolean {
+		const cur = this.current;
+		return !this.closed && !!cur && !!this.editor && match(cur.ref);
+	}
+
+	/** поставить id узлу открытого древа (привязали из заметки): в заметку ляжет со своей записью */
+	assignBlockId(match: (ref: R) => boolean, path: number[], bid: string): string | null {
+		if (!this.shows(match) || this.busy) return null;
+		return this.editor!.assignBlockId(path, bid);
 	}
 
 	// ── переходы ──
@@ -189,6 +212,13 @@ export class MapSession<R> {
 				onUndoGrow: store.unGrow ? (token) => store.unGrow!(token) : undefined,
 				onTrail: (i) => void this.goTrail(i),
 				onSaveImage: this.host.onSaveImage ? (png, title) => this.host.onSaveImage!(png, title, ref) : undefined,
+				newBlockId: store.newBlockId ? () => store.newBlockId!() : undefined,
+				taskCounts: store.taskCounts ? (d) => store.taskCounts!(d, ref) : undefined,
+				onTaskFrom: store.taskFrom ? (node, d, text) => store.taskFrom!(ref, node, d, text) : undefined,
+				branchTasks: store.branchTasks ? (node, d) => store.branchTasks!(ref, node, d) : undefined,
+				onDoneTask: store.doneTask ? (t) => store.doneTask!(t) : undefined,
+				onOpenTask: this.host.onOpenTask ? (t) => this.host.onOpenTask!(t) : undefined,
+				onCopyLink: store.copyLink ? (node, d) => store.copyLink!(ref, node, d) : undefined,
 			},
 			opts,
 		);

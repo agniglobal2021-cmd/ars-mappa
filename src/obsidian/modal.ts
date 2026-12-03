@@ -4,6 +4,7 @@
 import { Modal, Notice, TFile } from "obsidian";
 import { EditorOptions } from "../core/editor";
 import { sanitizeFileName } from "../core/inline";
+import { BranchTask } from "../core/binding";
 import { MapDoc, MapNode } from "../core/model";
 import { serializeDoc } from "../core/parse";
 import { MapSession, ParentFrame, SessionStore } from "../core/session";
@@ -69,6 +70,40 @@ export class VaultStore implements SessionStore<MapTarget> {
 
 	unGrow(token: string) {
 		void this.plugin.unGrow(token);
+	}
+
+	// ── привязка (0.6.0) ──
+
+	newBlockId(): string {
+		return this.plugin.binder.newId();
+	}
+
+	taskCounts(doc: MapDoc, from: MapTarget): Map<number, number> {
+		return this.plugin.binder.taskCounts(doc, from.file?.path ?? "");
+	}
+
+	async taskFrom(from: MapTarget, node: MapNode, doc: MapDoc, text: string): Promise<string | null> {
+		if (!from.file) await this.fileReady;
+		// id узла должен лечь в карту раньше, чем ссылка на него — в заметку: записать сразу
+		await this.save(from, doc);
+		// и сразу в указатель: окно «Привязать к…» и плашки должны знать новый id
+		if (from.file) await this.plugin.index.update(from.file);
+		return this.plugin.binder.taskFrom(from.file, doc, node, text);
+	}
+
+	branchTasks(from: MapTarget, node: MapNode, doc: MapDoc): BranchTask[] {
+		return this.plugin.binder.branchTasks(doc, node, from.file?.path ?? "");
+	}
+
+	doneTask(task: BranchTask): Promise<void> {
+		return this.plugin.binder.doneTask(task);
+	}
+
+	async copyLink(from: MapTarget, node: MapNode, doc: MapDoc): Promise<string | null> {
+		if (!from.file) await this.fileReady;
+		await this.save(from, doc);
+		if (from.file) await this.plugin.index.update(from.file);
+		return this.plugin.binder.copyLink(from.file, doc, node);
 	}
 }
 
@@ -139,6 +174,13 @@ export class MapModal extends Modal {
 			// окно поверх: картинка открывается во вкладке под ним — видно после «Готово»
 			onSaveImage: async (png, title, ref) => `${await m.plugin.saveMapImage(png, title, ref.file?.path ?? "")} — во вкладке под этим окном`,
 			onError: (message) => new Notice(`Mappa: ${message}`),
+			// задача из списка ветки: окно закрывается, заметка открывается на строке задачи
+			onOpenTask: (task) => {
+				m.closedBy = { kind: "link" };
+				const saved = m.session?.close() ?? Promise.resolve();
+				this.close();
+				void saved.then(() => m.plugin.binder.openTask(task));
+			},
 		});
 		m.session = session;
 		const { isNew: _n, fileReady: _f, parents, afterClose: _a, ...editorOpts } = m.opts;

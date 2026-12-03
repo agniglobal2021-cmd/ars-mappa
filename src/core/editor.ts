@@ -5,6 +5,7 @@
 // Один палец по пустому месту двигает карту, два — масштаб. Двойное касание пустого места — новая карточка там.
 // Этот модуль не знает про Obsidian: всё внешнее приходит через EditorHost.
 
+import { BranchTask, carryIds } from "./binding";
 import { CardInput } from "./cardInput";
 import { Dir, effectiveStyles } from "./deco";
 import { mapImage } from "./exportImage";
@@ -36,6 +37,21 @@ export interface EditorHost {
 	onTrail?(index: number): void;
 	/** «Картинкой»: сохранить PNG; вернуть, где он лежит (или null — не сохранили) */
 	onSaveImage?(png: Uint8Array, title: string): Promise<string | null>;
+	// ── привязка (0.6.0) ──
+	/** новый id узла — свободный во всём хранилище */
+	newBlockId?(): string;
+	/** открытые задачи по веткам: id карточки → число */
+	taskCounts?(doc: MapDoc): Map<number, number>;
+	/** «Задача отсюда»: строка задачи в ежедневную заметку; вернуть, куда легла (null — не вышло) */
+	onTaskFrom?(node: MapNode, doc: MapDoc, text: string): Promise<string | null>;
+	/** открытые задачи ветки */
+	branchTasks?(node: MapNode, doc: MapDoc): BranchTask[];
+	/** отметить задачу сделанной */
+	onDoneTask?(task: BranchTask): Promise<void>;
+	/** открыть заметку с задачей на её строке */
+	onOpenTask?(task: BranchTask): void;
+	/** «Скопировать ссылку»: ссылка [[Карта#^id|…]] в буфер; вернуть её */
+	onCopyLink?(node: MapNode, doc: MapDoc): Promise<string | null>;
 }
 
 /** звено пути над картой: прошлое древо или мысль в нём */
@@ -81,6 +97,8 @@ type Drop =
 	| { kind: "none" };
 
 const MOVE_SLOP = 8;
+/** долгое касание карточки, мс */
+const LONG_PRESS = 550;
 
 const DIR_HINT: Record<Dir, string> = { right: "вправо", left: "влево", down: "вниз", up: "вверх", column: "столбиком" };
 const MIN_SCALE = 0.25;
@@ -204,6 +222,7 @@ export class MapEditor {
 			interactive: true,
 			linkExists: host.linkExists,
 			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
+			taskCounts: host.taskCounts ? (d) => host.taskCounts!(d) : undefined,
 		});
 
 		this.input = new CardInput({
@@ -246,6 +265,7 @@ export class MapEditor {
 		if (host.onGrow || host.onOpenDoor) this.buttons.tree = this.button(bottom, "В древо", "mappa-btn mappa-tree-btn", () => this.treeAction(), "Вырастить в отдельное древо");
 		this.buttons.remove = this.button(bottom, "Удалить", "mappa-btn mod-warning", () => this.removeSelected());
 		this.buttons.format = this.button(bottom, "Оформить", "mappa-btn mappa-format-btn", () => this.toggleFormat(), "Оформить выбранную карточку");
+		if (host.onTaskFrom) this.buttons.tasks = this.button(bottom, "Задачи", "mappa-btn mappa-tasks-btn", () => this.openSheet("menu"), "Задача отсюда и задачи ветки");
 		this.el.appendChild(bottom);
 		this.format = new FormatPanel(this.el, bottom, {
 			selected: () => this.selected,
@@ -300,6 +320,7 @@ export class MapEditor {
 
 	destroy() {
 		this.destroyed = true;
+		window.clearTimeout(this.pressTimer);
 		this.input.detach();
 		if (this.autoPanRaf !== null) cancelAnimationFrame(this.autoPanRaf);
 		for (const c of this.cleanups) c();
@@ -344,6 +365,181 @@ export class MapEditor {
 	private markNarrow() {
 		const w = this.el.clientWidth;
 		if (w) this.el.classList.toggle("is-narrow", w < 640);
+	}
+
+	// ── привязка: «Задача отсюда», задачи ветки, ссылка на узел (0.6.0) ──
+
+	private sheetEl: HTMLElement | null = null;
+	private sheetFor: { node: MapNode; mode: "menu" | "tasks" } | null = null;
+	/** что напечатано в поле «Что сделать» — не теряется, пока лист открыт */
+	private taskDraft = "";
+
+	/** к узлу можно привязывать: центр в файле или мысль, но не придуманный центр и не пояснение */
+	private canBind(node: MapNode | null): boolean {
+		if (!node || !this.host.onTaskFrom) return false;
+		if (node.isRoot && this.doc.virtual) return false;
+		return !node.isNote && !!plainText(node.text);
+	}
+
+	/** у узла есть id — поставить, если ещё нет (в заметку ляжет со следующей записью) */
+	private ensureBid(node: MapNode): string | null {
+		if (node.bid) return node.bid;
+		if (!this.host.newBlockId) return null;
+		node.bid = this.host.newBlockId();
+		this.changed();
+		return node.bid;
+	}
+
+	/** id узлу по пути (привязали из заметки, пока карта открыта); вернуть id */
+	assignBlockId(path: number[], bid: string): string | null {
+		const node = this.doc.byPath(path);
+		if (!node || (node.isRoot && this.doc.virtual)) return null;
+		if (node.bid) return node.bid;
+		node.bid = bid;
+		this.changed();
+		return bid;
+	}
+
+	/** лист узла: «Задача отсюда», «Задачи ветки», «Скопировать ссылку» */
+	openSheet(mode: "menu" | "tasks", node: MapNode | null = this.selected) {
+		if (!node || !this.canBind(node)) return;
+		if (this.editing) this.commitEdit();
+		if (this.format?.visible) this.toggleFormat();
+		if (this.sheetFor?.node !== node) this.taskDraft = "";
+		this.sheetFor = { node, mode };
+		this.renderSheet();
+	}
+
+	closeSheet() {
+		this.sheetFor = null;
+		this.sheetEl?.remove();
+		this.sheetEl = null;
+		this.el.classList.remove("has-sheet");
+	}
+
+	private renderSheet() {
+		const st = this.sheetFor;
+		if (!st || this.destroyed) return;
+		if (!this.doc.find(st.node.id)) return this.closeSheet();
+		const d = this.el.ownerDocument;
+		if (!this.sheetEl) {
+			this.sheetEl = el(d, "div", "mappa-sheet");
+			this.sheetEl.setAttribute("role", "dialog");
+			// касания листа не двигают карту
+			this.sheetEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+			this.el.appendChild(this.sheetEl);
+		}
+		this.el.classList.add("has-sheet");
+		const box = this.sheetEl;
+		while (box.firstChild) box.removeChild(box.firstChild);
+		const node = st.node;
+		const label = plainText(node.text) || "…";
+		const head = el(d, "div", "mappa-sheet-head");
+		if (st.mode === "tasks") {
+			const back = el(d, "button", "mappa-btn mappa-sheet-back", "← Узел");
+			back.type = "button";
+			bindTap(back, () => this.openSheet("menu", node));
+			head.appendChild(back);
+		}
+		head.appendChild(el(d, "div", "mappa-sheet-title", st.mode === "tasks" ? `Задачи · ${label}` : label));
+		const close = el(d, "button", "mappa-btn mappa-sheet-close", "✕");
+		close.type = "button";
+		close.setAttribute("aria-label", "Закрыть");
+		close.title = "Закрыть";
+		bindTap(close, () => this.closeSheet());
+		head.appendChild(close);
+		box.appendChild(head);
+		const count = this.canvas.taskCountOf(node.id);
+		if (st.mode === "menu") {
+			const row = el(d, "div", "mappa-sheet-row");
+			const input = el(d, "input", "mappa-sheet-input");
+			input.type = "text";
+			input.placeholder = "Что сделать — можно пусто";
+			input.value = this.taskDraft;
+			input.setAttribute("aria-label", "Текст задачи");
+			input.addEventListener("input", () => (this.taskDraft = input.value));
+			input.addEventListener("keydown", (e) => {
+				e.stopPropagation();
+				if (e.key === "Enter" && !e.isComposing) {
+					e.preventDefault();
+					void this.taskFrom(node, input.value);
+				}
+				if (e.key === "Escape") this.closeSheet();
+			});
+			const add = el(d, "button", "mappa-btn mod-cta mappa-sheet-add", "Задача отсюда");
+			add.type = "button";
+			add.title = "Строка задачи со ссылкой на этот узел — в сегодняшнюю ежедневную заметку";
+			bindTap(add, () => void this.taskFrom(node, input.value));
+			row.append(input, add);
+			box.appendChild(row);
+			const list = el(d, "button", "mappa-btn mappa-sheet-item", count ? `Задачи ветки · ${count}` : "Задачи ветки");
+			list.type = "button";
+			bindTap(list, () => this.openSheet("tasks", node));
+			const copy = el(d, "button", "mappa-btn mappa-sheet-item", "Скопировать ссылку");
+			copy.type = "button";
+			copy.title = "Ссылка [[Карта#^id|…]] на этот узел — вставь её в любую заметку";
+			bindTap(copy, () => void this.copyLink(node));
+			if (this.host.branchTasks) box.appendChild(list);
+			if (this.host.onCopyLink) box.appendChild(copy);
+			box.appendChild(el(d, "div", "mappa-sheet-note", "Задача ляжет в сегодняшнюю ежедневную заметку со ссылкой на этот узел. Карта не меняется: задачи — строки в заметках."));
+			return;
+		}
+		const tasks = this.host.branchTasks?.(node, this.doc) ?? [];
+		if (!tasks.length) {
+			box.appendChild(el(d, "div", "mappa-sheet-note", "В этой ветке открытых задач нет. «← Узел» → «Задача отсюда» — новая."));
+			return;
+		}
+		const ul = el(d, "div", "mappa-sheet-tasks");
+		for (const t of tasks) {
+			const row = el(d, "div", "mappa-sheet-task");
+			const check = el(d, "button", "mappa-sheet-check");
+			check.type = "button";
+			check.setAttribute("aria-label", "Сделано");
+			check.title = "Сделано";
+			bindTap(check, () => {
+				row.classList.add("is-done");
+				void this.host.onDoneTask?.(t);
+			});
+			const body = el(d, "button", "mappa-sheet-task-body");
+			body.type = "button";
+			body.appendChild(el(d, "span", "mappa-sheet-task-text", t.text || "(без текста)"));
+			body.appendChild(el(d, "span", "mappa-sheet-task-where", `${t.where} · ${t.node}`));
+			body.title = `Открыть «${t.where}»`;
+			bindTap(body, () => {
+				this.flush();
+				this.host.onOpenTask?.(t);
+			});
+			row.append(check, body);
+			ul.appendChild(row);
+		}
+		box.appendChild(ul);
+	}
+
+	private async taskFrom(node: MapNode, text: string) {
+		if (!this.host.onTaskFrom || !this.ensureBid(node)) return;
+		const where = await this.host.onTaskFrom(node, this.doc, text);
+		if (this.destroyed) return;
+		if (where) {
+			this.taskDraft = "";
+			this.closeSheet();
+			this.flash(`Задача в «${where}»`, 4000);
+		} else this.flash("Задачу записать не вышло", 4000);
+	}
+
+	private async copyLink(node: MapNode) {
+		if (!this.host.onCopyLink || !this.ensureBid(node)) return;
+		const link = await this.host.onCopyLink(node, this.doc);
+		if (this.destroyed) return;
+		this.closeSheet();
+		this.flash(link ? `Скопировано: ${link}` : "Скопировать не вышло", 4000);
+	}
+
+	/** задачи в заметках поменялись — счётчики и открытый список */
+	refreshTasks() {
+		if (this.destroyed || this.editing || this.gesture.kind !== "none") return;
+		this.rebuildKeeping(this.selected ?? this.doc.root);
+		this.updateChrome();
+		if (this.sheetFor?.mode === "tasks") this.renderSheet();
 	}
 
 	// ── фокус ──
@@ -423,6 +619,7 @@ export class MapEditor {
 		this.el.classList.toggle("is-typing", !!this.editing);
 		this.buttons.format.setAttribute("aria-pressed", this.format?.visible ? "true" : "false");
 		this.buttons.remove.disabled = !sel || sel.isRoot;
+		if (this.buttons.tasks) this.buttons.tasks.disabled = !this.canBind(sel);
 		const door = sel ? this.doorTarget(sel) : null;
 		const tree = this.buttons.tree;
 		if (tree) {
@@ -595,6 +792,8 @@ export class MapEditor {
 	// ── выбор и правка ──
 
 	private select(node: MapNode | null) {
+		// лист узла — про выбранную карточку: выбрали другую — лист закрывается
+		if (this.sheetFor && this.sheetFor.node !== node) this.closeSheet();
 		this.selected = node;
 		this.canvas.setSelected(node ? node.id : null);
 		// фокус идёт за выбором; касание пустого места фокус не сбрасывает
@@ -801,6 +1000,8 @@ export class MapEditor {
 		}
 		if (this.editing) this.commitEdit();
 		node.text = res.link;
+		// id ушёл с веткой в новое древо (там он у центра) — у двери своего нет
+		node.bid = null;
 		node.children = [];
 		node.extra = [];
 		node.tail = [];
@@ -1023,6 +1224,7 @@ export class MapEditor {
 
 	private toggleFormat() {
 		if (this.editing) this.stopEditing();
+		if (!this.format.visible) this.closeSheet();
 		this.format.show(!this.format.visible);
 		this.updateChrome();
 		// панель отняла высоту у карты — выбранная карточка должна остаться видна
@@ -1158,6 +1360,8 @@ export class MapEditor {
 		}
 		const prev = this.history.pop();
 		if (!prev) return this.updateChrome();
+		// id, раз поставленный, отмена не снимает: на него уже ведут ссылки
+		carryIds(this.doc, prev.doc);
 		this.restore(prev.doc, true);
 		if (prev.grown) this.host.onUndoGrow?.(prev.grown);
 	}
@@ -1424,7 +1628,23 @@ export class MapEditor {
 		const hitId = hitEl?.dataset.id ? Number(hitEl.dataset.id) : NaN;
 		const node = (isFinite(hitId) ? this.doc.find(hitId) : null) ?? this.canvas.nodeAt(p.x, p.y, e.pointerType === "mouse" ? 2 : 8);
 		this.gesture = { kind: "pending", id: e.pointerId, x0: e.clientX, y0: e.clientY, tx0: this.tx, ty0: this.ty, node, target: e.target as Element };
+		// долгое касание карточки — лист узла: «Задача отсюда», задачи ветки
+		window.clearTimeout(this.pressTimer);
+		this.pressFired = false;
+		if (node && !this.editing && this.canBind(node)) {
+			const id = e.pointerId;
+			this.pressTimer = window.setTimeout(() => {
+				const g = this.gesture;
+				if (this.destroyed || g.kind !== "pending" || g.id !== id || g.node !== node) return;
+				this.pressFired = true;
+				this.select(node);
+				this.openSheet("menu", node);
+			}, LONG_PRESS);
+		}
 	}
+
+	private pressTimer = 0;
+	private pressFired = false;
 
 	private onMove(e: PointerEvent) {
 		const pt = this.pointers.get(e.pointerId);
@@ -1455,6 +1675,8 @@ export class MapEditor {
 			if (g.kind === "pending") {
 				const slop = e.pointerType === "mouse" ? 4 : MOVE_SLOP;
 				if (Math.hypot(dx, dy) < slop) return;
+				window.clearTimeout(this.pressTimer);
+				if (this.pressFired) return;
 				// по карточке — тянем карточку, по пустому месту и по центру — двигаем карту
 				if (g.node && !g.node.isRoot && !g.target?.closest?.(".mappa-fold, .mappa-door")) {
 					this.startDrag(g.node, g.x0, g.y0, g.id);
@@ -1490,6 +1712,12 @@ export class MapEditor {
 		}
 		if (g.kind === "pending" && e.pointerId === g.id) {
 			this.gesture = { kind: "none" };
+			window.clearTimeout(this.pressTimer);
+			// долгое касание уже открыло лист — это не касание
+			if (this.pressFired) {
+				this.pressFired = false;
+				return;
+			}
 			this.tap(e, g.node, g.target);
 			return;
 		}
@@ -1497,6 +1725,7 @@ export class MapEditor {
 	}
 
 	private onCancel(e: PointerEvent) {
+		window.clearTimeout(this.pressTimer);
 		this.pointers.delete(e.pointerId);
 		if (this.gesture.kind === "drag") this.cancelDrag();
 		if (this.pointers.size === 0) this.gesture = { kind: "none" };
@@ -1512,6 +1741,14 @@ export class MapEditor {
 		if (node?.isNote && target?.closest?.(".mappa-note-fold")) {
 			this.lastTap = { t: 0, x: 0, y: 0 };
 			return this.setNotesFolded([node], true);
+		}
+		// счётчик задач — список задач ветки
+		if (node && target?.closest?.(".mappa-tasks") && this.canBind(node)) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			if (this.editing) this.stopEditing();
+			this.select(node);
+			this.openSheet("tasks", node);
+			return;
 		}
 		const fold = target?.closest?.(".mappa-fold");
 		if (fold && node) {
