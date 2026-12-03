@@ -58,7 +58,8 @@ export function gapY(childDepth: number, u: number): number {
 }
 
 /** зазор между карточкой и пояснением под ней */
-export const noteGap = (u: number) => 0.4 * u;
+// просвет под карточкой — в нём видна пунктирная нить к пояснению
+export const noteGap = (u: number) => 0.75 * u;
 /** поля области вокруг ветки и высота её подписи */
 export const areaPad = (u: number) => 0.6 * u;
 export const areaLabel = (u: number) => 1.15 * u;

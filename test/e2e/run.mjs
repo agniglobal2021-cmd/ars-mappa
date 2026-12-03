@@ -1154,7 +1154,7 @@ for (const [device, theme] of [
 	eq(dots, 3, "точками — линия к «Ртути» и к её веткам");
 
 	// пояснение: наклейка без линии, сворачивается в «i»
-	const paths0 = await page.evaluate(() => document.querySelectorAll(".mappa-editor .mappa-links path").length);
+	const paths0 = await page.evaluate(() => document.querySelectorAll(".mappa-editor .mappa-links path:not(.mappa-note-line)").length);
 	await pick(page, "Соль");
 	await fmtCat(page, "Пояснение");
 	await tapFmt(page, "＋ Пояснение");
@@ -1170,12 +1170,12 @@ for (const [device, theme] of [
 		const sol = [...document.querySelectorAll(".mappa-editor .mappa-node")].find((x) => x.querySelector(".mappa-text")?.textContent === "Соль");
 		const a = n.getBoundingClientRect();
 		const b = sol.getBoundingClientRect();
-		return { below: a.top >= b.bottom - 1, near: a.top - b.bottom < 20, paths: document.querySelectorAll(".mappa-editor .mappa-links path").length };
+		return { below: a.top >= b.bottom - 1, near: a.top - b.bottom < 20, paths: document.querySelectorAll(".mappa-editor .mappa-links path:not(.mappa-note-line)").length, threads: document.querySelectorAll(".mappa-editor .mappa-links path.mappa-note-line").length };
 	});
 	check(note.below && note.near, "наклейка висит под своей карточкой");
-	eq(note.paths, paths0, "к наклейке нет линии");
-	await tapSel(page, ".mappa-editor .mappa-node.is-note");
-	await page.waitForTimeout(60);
+	// 0.4.2: к пояснению — тонкая пунктирная нить, а не линия ветки
+	eq([note.paths, note.threads], [paths0, 1], "к наклейке нет линии ветки, только пунктирная нить");
+	// после Escape пояснение выбрано: «i» под ним сворачивает
 	await tapSel(page, ".mappa-editor .mappa-node.is-note .mappa-note-fold");
 	await page.waitForTimeout(80);
 	s = await state(page);
@@ -1608,6 +1608,132 @@ console.log("15. 0.4.1: пояснения, «+N», «В древо», двер�
 	await page.waitForTimeout(400);
 	const notes = await page.evaluate(() => window.notes);
 	eq([notes["Путь"][2], notes["Сон"]?.[0]], ["\t- [[Сон]]", "- Сон %%@область:ярь%%"], "«В древо»: область уходит с веткой в новое древо, на двери её нет");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 16. 0.4.2: кнопки вверху, фон, «Фокус», тихие пояснения ──
+const WAR = ["- Путь воина", "\t- Тело %%@стиль:Раздел%%", "\t\t- бокс", "\t\t\t- джеб", "\t\t- фехтование", "\t\t\t- держать дистанцию %%@пояснение%%", "\t\t\t- длинный меч", "\t\t\t- сабля", "\t- Дух %%@цвет:лазурь%%", "\t\t- молитва", "\t- Разум %%@<%%", "\t\t- логика", "\t- Ремесло %%@<%%", "\t\t- рисунок"].join("\n");
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`16. 0.4.2: кнопки вверху, фон, «Фокус», тихие пояснения (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const { page, ctx, errors } = await open(device, theme);
+	await page.evaluate((l) => window.mountEditor(l), WAR);
+	await page.waitForSelector(".mappa-editor .mappa-node");
+	await page.waitForTimeout(150);
+	if (device === "iphone") await showAll(page, 0.5);
+
+	// кнопки вверху: пиксельный значок маской; на iPad с названием, на iPhone — только значок, название карты не обрезано
+	const top = await page.evaluate(() => {
+		const bs = [...document.querySelectorAll(".mappa-top .mappa-top-btn")];
+		const title = document.querySelector(".mappa-editor .mappa-title");
+		return {
+			names: bs.map((b) => b.querySelector(".mappa-top-label").textContent),
+			icons: bs.every((b) => {
+				const p = b.querySelector(".mappa-pix");
+				const cs = getComputedStyle(p);
+				const mask = cs.maskImage || cs.webkitMaskImage;
+				return mask && mask !== "none" && p.getBoundingClientRect().width === 18 && cs.backgroundColor !== "rgba(0, 0, 0, 0)";
+			}),
+			labels: bs.map((b) => getComputedStyle(b.querySelector(".mappa-top-label")).display !== "none"),
+			titleFits: title.scrollWidth <= title.clientWidth + 1,
+		};
+	});
+	eq(top.names, ["Выровнять", "Фокус", "Отменить", "Списком"], "вверху «Выровнять», «Фокус», «Отменить», «Списком»");
+	check(top.icons, "у каждой кнопки вверху виден пиксельный значок");
+	eq(top.labels, device === "iphone" ? [false, false, false, false] : [true, true, true, true], device === "iphone" ? "на iPhone вверху только значки" : "на iPad вверху значки с названиями");
+	check(top.titleFits, "название «Путь воина» помещается целиком");
+
+	// фон: шум и сетка точек; сетка едет вместе с картой
+	const g0 = await page.evaluate(() => {
+		const grid = document.querySelector(".mappa-editor .mappa-grid");
+		const grain = document.querySelector(".mappa-editor .mappa-grain");
+		return { size: grid.style.backgroundSize, pos: grid.style.backgroundPosition, grain: getComputedStyle(grain).animationName, image: getComputedStyle(grid).backgroundImage.startsWith("radial-gradient") };
+	});
+	check(g0.image && /px/.test(g0.size) && g0.grain === "mappa-grain", `под картой сетка точек и мерцающий шум (${JSON.stringify(g0)})`);
+	const vp = await page.evaluate(() => { const r = document.querySelector(".mappa-viewport").getBoundingClientRect(); return { x: r.left + 30, y: r.top + 40 }; });
+	const cdp = await ctx.newCDPSession(page);
+	await touch(cdp, "touchStart", [vp]);
+	for (let i = 1; i <= 5; i++) await touch(cdp, "touchMove", [{ x: vp.x + i * 5, y: vp.y + i * 3 }]);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(60);
+	const g1 = await page.evaluate(() => {
+		const e = window.editorApi;
+		const grid = document.querySelector(".mappa-editor .mappa-grid");
+		const step = parseFloat(grid.style.backgroundSize);
+		const ox = e.tx + e.canvas.originX * e.scale;
+		const want = ((ox % step) + step) % step - step / 2;
+		return { moved: grid.style.backgroundPosition, ok: Math.abs(parseFloat(grid.style.backgroundPosition) - want) < 0.2 };
+	});
+	check(g1.moved !== g0.pos && g1.ok, `сетка едет вместе с картой (${g0.pos} → ${g1.moved})`);
+	await page.screenshot({ path: path.join(out, `16-ground-${device}-${theme}.png`) });
+
+	// «Выровнять» — подсказка внизу, что произошло
+	await tapButton(page, "Выровнять и показать всю карту");
+	eq(await page.evaluate(() => document.querySelector(".mappa-hint").textContent), "Выровнено: ветки поровну, вся карта на экране", "после «Выровнять» внизу сказано, что сделано");
+	if (device === "iphone") await showAll(page, 0.5);
+
+	// пояснения тише: полупрозрачные, к ним пунктирная нить; выбранное — яркое
+	const quiet = () =>
+		page.evaluate(() => {
+			const n = document.querySelector(".mappa-editor .mappa-node.is-note");
+			return { opacity: getComputedStyle(n).opacity, thread: !!document.querySelector(".mappa-editor .mappa-links path.mappa-note-line"), shadow: getComputedStyle(n).boxShadow };
+		});
+	let q = await quiet();
+	check(q.opacity === "0.55" && q.thread && q.shadow === "none", `пояснение полупрозрачное, без тени, к нему пунктирная нить (${JSON.stringify(q)})`);
+	await pick(page, "держать дистанцию");
+	await page.waitForTimeout(260);
+	q = await quiet();
+	eq(q.opacity, "1", "выбранное пояснение — яркое");
+
+	// «Фокус»: ветка выбранной и путь к центру яркие, остальное приглушено; фокус идёт за выбором
+	await pick(page, "фехтование");
+	await tapButton(page, "Фокус на выбранной ветке");
+	await page.waitForTimeout(260);
+	const dim = () =>
+		page.evaluate(() => {
+			const all = [...document.querySelectorAll(".mappa-editor .mappa-node")];
+			const t = (n) => n.querySelector(".mappa-text").textContent;
+			return {
+				bright: all.filter((n) => !n.classList.contains("is-dim")).map(t).sort(),
+				dimLines: document.querySelectorAll(".mappa-editor .mappa-links path.is-dim").length,
+				pressed: document.querySelector('.mappa-top-btn[aria-label="Фокус на выбранной ветке"]').getAttribute("aria-pressed"),
+				opacity: getComputedStyle(all.find((n) => t(n) === "Дух")).opacity,
+			};
+		});
+	let f = await dim();
+	eq(f.bright, ["Путь воина", "Тело", "держать дистанцию", "длинный меч", "сабля", "фехтование"], "«Фокус»: яркие выбранная ветка и путь к центру");
+	check(f.pressed === "true" && f.dimLines > 0 && f.opacity === "0.2", `остальное приглушено, кнопка нажата (${JSON.stringify(f)})`);
+	await page.screenshot({ path: path.join(out, `16-focus-${device}-${theme}.png`) });
+	// касание приглушённой карточки — фокус на ней
+	await pick(page, "Дух");
+	f = await dim();
+	eq(f.bright, ["Дух", "Путь воина", "молитва"], "касание другой карточки — фокус на её ветке");
+	await tapButton(page, "Фокус на выбранной ветке");
+	f = await dim();
+	check(f.bright.length === 14 && f.dimLines === 0 && f.pressed === "false", "второе касание «Фокус» — всё снова яркое");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+console.log("16. 0.4.2: касание середины выбранного пояснения на мелкой карте — правка, а не свёртка (iPhone)");
+{
+	const { page, ctx, errors } = await open("iphone", "light");
+	await page.evaluate(() => window.mountEditor("- Tria prima\n\t- Сера\n\t\t- душа\n\t- Соль\n\t\t- кратко %%@пояснение%%\n\t\t- тело\n\t\t- кристалл\n\t- Ртуть\n\t\t- дух"));
+	await page.waitForTimeout(120);
+	await showAll(page);
+	const scale = (await page.evaluate(() => window.editorApi.scale)).toFixed(2);
+	for (const t of ["Соль", "кратко"]) {
+		await pick(page, t);
+		const before = (await state(page)).serialized.join("\n");
+		await tapNode(page, t);
+		await page.waitForTimeout(80);
+		const s = await state(page);
+		check(s.editing && s.serialized.join("\n") === before, `второе касание середины выбранной «${t}» — правка, ничего не свернулось (масштаб ${scale})`);
+		await page.keyboard.press("Escape");
+	}
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }

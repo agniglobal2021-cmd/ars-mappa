@@ -103,6 +103,8 @@ export class MapCanvas {
 	unit = 16;
 	/** выбранная карточка подсвечивается (правка) */
 	selectedId: number | null = null;
+	/** «Фокус»: эта карточка, её ветка и путь к центру яркие, остальное приглушено */
+	focusId: number | null = null;
 
 	constructor(
 		parent: HTMLElement,
@@ -351,6 +353,7 @@ export class MapCanvas {
 		this.stage.style.height = `${this.height}px`;
 		this.drawAreas();
 		this.drawLinks();
+		this.applyFocus();
 		return true;
 	}
 
@@ -417,9 +420,54 @@ export class MapCanvas {
 				else if (child.line.pattern === "dot") dash = `;stroke-dasharray:0 ${(w * 2.2 + 1.5).toFixed(1)}`;
 				path.setAttribute("style", `stroke:${child.branch};stroke-width:${w.toFixed(2)}px${dash}`);
 				if (child.line.pattern) path.dataset.pattern = child.line.pattern;
+				path.dataset.id = String(c.id);
 				this.svg.appendChild(path);
 			}
+			// к пояснениям — тонкая пунктирная нить от карточки (и от пояснения к следующему)
+			let prev = { x0: p.x, x1: p.x + p.w, y: p.y + p.h };
+			for (const c of p.notes ?? []) {
+				const lo = Math.max(prev.x0, c.x);
+				const hi = Math.min(prev.x1, c.x + c.w);
+				const inset = Math.min(this.unit * 0.8, (hi - lo) / 2);
+				const x = hi <= lo ? c.x + c.w / 2 : p.side > 0 ? lo + inset : p.side < 0 ? hi - inset : (lo + hi) / 2;
+				const path = d.createElementNS(SVG_NS, "path");
+				path.setAttribute("d", `M${x} ${prev.y}V${c.y}`);
+				path.setAttribute("style", `stroke:${this.entries.get(c.id)?.branch ?? e.branch}`);
+				path.classList.add("mappa-note-line");
+				path.dataset.id = String(c.id);
+				this.svg.appendChild(path);
+				prev = { x0: c.x, x1: c.x + c.w, y: c.y + c.h };
+			}
 		}
+	}
+
+	/** «Фокус» на карточке (null — выключен) */
+	setFocus(id: number | null) {
+		if (this.focusId === id) return;
+		this.focusId = id;
+		this.applyFocus();
+	}
+
+	private applyFocus() {
+		const f = this.focusId !== null ? this.entries.get(this.focusId)?.node : undefined;
+		let keep: Set<number> | null = null;
+		if (f && !f.isRoot) {
+			const set = new Set<number>();
+			for (let a: MapNode | null = f; a; a = a.parent) set.add(a.id);
+			const walk = (n: MapNode) => {
+				set.add(n.id);
+				n.children.forEach(walk);
+			};
+			walk(f);
+			keep = set;
+		}
+		this.stage.classList.toggle("is-focus", !!keep);
+		for (const e of this.entries.values()) {
+			const dim = !!keep && !keep.has(e.node.id);
+			e.el.classList.toggle("is-dim", dim);
+			e.areaEl?.classList.toggle("is-dim", dim);
+		}
+		this.svg.querySelectorAll<SVGPathElement>("path[data-id]").forEach((p) => p.classList.toggle("is-dim", !!keep && !keep.has(Number(p.dataset.id))));
 	}
 
 	elementOf(id: number): HTMLElement | null {

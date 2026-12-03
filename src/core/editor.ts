@@ -76,34 +76,12 @@ const MOVE_SLOP = 8;
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 2.5;
 const HISTORY_LIMIT = 100;
-const SVG_NS = "http://www.w3.org/2000/svg";
 
 function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
 	const e = doc.createElement(tag);
 	if (cls) e.className = cls;
 	if (text !== undefined) e.textContent = text;
 	return e;
-}
-
-const ICONS: Record<string, string[]> = {
-	undo: ["M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
-	align: ["M3 7V5a2 2 0 0 1 2-2h2", "M17 3h2a2 2 0 0 1 2 2v2", "M21 17v2a2 2 0 0 1-2 2h-2", "M7 21H5a2 2 0 0 1-2-2v-2", "M8 12h8", "M12 8v8"],
-	text: ["M8 6h13", "M8 12h13", "M8 18h13", "M3 6h.01", "M3 12h.01", "M3 18h.01"],
-};
-
-function icon(doc: Document, name: string, size = 20): SVGSVGElement {
-	const svg = doc.createElementNS(SVG_NS, "svg") as SVGSVGElement;
-	svg.setAttribute("viewBox", "0 0 24 24");
-	svg.setAttribute("width", String(size));
-	svg.setAttribute("height", String(size));
-	svg.setAttribute("aria-hidden", "true");
-	svg.classList.add("mappa-svg-icon");
-	for (const d of ICONS[name]) {
-		const p = doc.createElementNS(SVG_NS, "path");
-		p.setAttribute("d", d);
-		svg.appendChild(p);
-	}
-	return svg;
 }
 
 /** кнопка, которая не забирает фокус у поля правки: клавиатура на iPhone и iPad остаётся открытой */
@@ -155,6 +133,8 @@ export class MapEditor {
 	private readonly dropLine: HTMLElement;
 	private readonly handles: HTMLElement;
 	private readonly buttons: Record<string, HTMLButtonElement> = {};
+	/** сетка точек под картой — едет и растёт вместе с ней */
+	private readonly grid: HTMLElement;
 	/** панель «Оформить» */
 	private readonly format: FormatPanel;
 	private doc: MapDoc;
@@ -197,13 +177,21 @@ export class MapEditor {
 		this.titleEl = el(d, "div", "mappa-title");
 		heading.append(this.trailEl, this.titleEl);
 		top.appendChild(heading);
-		this.buttons.align = this.button(top, "", "mappa-btn mappa-icon-btn", () => this.alignAndFit(), "Выровнять и показать всю карту", "align");
-		this.buttons.undo = this.button(top, "", "mappa-btn mappa-icon-btn", () => this.undo(), "Отменить", "undo");
-		if (host.onShowText) this.buttons.text = this.button(top, "", "mappa-btn mappa-icon-btn", () => this.showText(), "Показать списком в заметке", "text");
+		// вверху — значок и название: на iPad видно и то и другое, на iPhone — только пиксельный значок
+		this.buttons.align = this.topButton(top, "Выровнять", "align", () => this.alignAndFit(), "Выровнять и показать всю карту");
+		this.buttons.focus = this.topButton(top, "Фокус", "focus", () => this.toggleFocus(), "Фокус на выбранной ветке");
+		this.buttons.undo = this.topButton(top, "Отменить", "undo", () => this.undo(), "Отменить");
+		if (host.onShowText) this.buttons.text = this.topButton(top, "Списком", "text", () => this.showText(), "Показать списком в заметке");
 		this.el.appendChild(top);
 
 		this.viewport = el(d, "div", "mappa-viewport");
 		this.viewport.tabIndex = -1;
+		// фон: шум листа, как в заметках темы, и сетка точек, которая едет и растёт вместе с картой
+		const ground = el(d, "div", "mappa-ground");
+		ground.appendChild(el(d, "div", "mappa-grain"));
+		this.grid = el(d, "div", "mappa-grid");
+		ground.appendChild(this.grid);
+		this.viewport.appendChild(ground);
 		this.el.appendChild(this.viewport);
 		this.canvas = new MapCanvas(this.viewport, {
 			interactive: true,
@@ -268,6 +256,7 @@ export class MapEditor {
 	/** первый показ: вызывать, когда редактор уже на экране */
 	start() {
 		this.canvas.setDoc(this.doc);
+		this.markNarrow();
 		this.fit(true);
 		const want = this.opts.selectPath ? this.doc.byPath(this.opts.selectPath) : null;
 		this.select(want ?? this.doc.root);
@@ -312,29 +301,71 @@ export class MapEditor {
 
 	/** размер области изменился (клавиатура, поворот) */
 	onResize() {
+		this.markNarrow();
 		this.applyTransform();
 		if (this.editing) this.ensureVisible(this.editing);
 	}
 
 	// ── кнопки ──
 
-	private button(bar: HTMLElement, label: string, cls: string, action: () => void, title?: string, iconName?: string): HTMLButtonElement {
+	private button(bar: HTMLElement, label: string, cls: string, action: () => void, title?: string): HTMLButtonElement {
 		const b = el(bar.ownerDocument, "button", cls, label);
 		b.type = "button";
 		if (title) {
 			b.setAttribute("aria-label", title);
 			b.title = title;
 		}
-		if (iconName) b.appendChild(icon(bar.ownerDocument, iconName));
 		bindTap(b, action);
 		bar.appendChild(b);
 		return b;
+	}
+
+	/** кнопка вверху: пиксельный значок (маской — его не перекрасят и не спрячут правила Obsidian) и название */
+	private topButton(bar: HTMLElement, label: string, iconName: string, action: () => void, title: string): HTMLButtonElement {
+		const b = this.button(bar, "", "mappa-btn mappa-top-btn", action, title);
+		const d = bar.ownerDocument;
+		b.append(el(d, "span", `mappa-pix mappa-pix-${iconName}`), el(d, "span", "mappa-top-label", label));
+		return b;
+	}
+
+	/** узкое окно (iPad в Split View): вверху только значки, без названий */
+	private markNarrow() {
+		const w = this.el.clientWidth;
+		if (w) this.el.classList.toggle("is-narrow", w < 640);
+	}
+
+	// ── фокус ──
+
+	private focusOn = false;
+
+	/** «Фокус»: выбранная ветка (и путь к ней от центра) яркая, остальное приглушено */
+	private toggleFocus() {
+		this.focusOn = !this.focusOn;
+		this.canvas.setFocus(this.focusOn ? (this.selected?.id ?? null) : null);
+		this.flash(this.focusOn ? (this.selected && !this.selected.isRoot ? "Фокус: видна выбранная ветка. Коснись другой карточки — фокус на ней" : "Фокус: выбери карточку — её ветка останется яркой") : "Фокус выключен");
+	}
+
+	// ── короткая подсказка внизу после кнопки ──
+
+	private flashText = "";
+	private flashTimer = 0;
+
+	private flash(text: string) {
+		this.flashText = text;
+		window.clearTimeout(this.flashTimer);
+		this.flashTimer = window.setTimeout(() => {
+			this.flashText = "";
+			if (!this.destroyed) this.updateChrome();
+		}, 2600);
+		this.updateChrome();
 	}
 
 	private updateChrome() {
 		const sel = this.selected;
 		this.titleEl.textContent = plainText(this.doc.rootLabel()) || "Карта";
 		this.buttons.undo.disabled = this.history.length === 0;
+		this.buttons.focus.classList.toggle("is-on", this.focusOn);
+		this.buttons.focus.setAttribute("aria-pressed", this.focusOn ? "true" : "false");
 		this.buttons.edit.disabled = !sel || (sel.isRoot && this.doc.virtual);
 		// у пояснения своих веток не бывает
 		this.buttons.child.disabled = !!sel?.isNote;
@@ -355,7 +386,8 @@ export class MapEditor {
 			tree.disabled = !sel || sel.isRoot || sel.isNote || (door ? !this.host.onOpenDoor : !this.host.onGrow || !plainText(sel.text)) || this.growing;
 		}
 		let hint = "";
-		if (this.gesture.kind === "drag") hint = "На карточку — станет её веткой · в колонку — встанет по порядку · в пустое место — останется там";
+		if (this.flashText && this.gesture.kind !== "drag" && !this.editing) hint = this.flashText;
+		else if (this.gesture.kind === "drag") hint = "На карточку — станет её веткой · в колонку — встанет по порядку · в пустое место — останется там";
 		else if (this.editing) hint = this.editing.isNote ? "Return — новая строка, Return на пустой строке — готово" : "";
 		else if (!sel) hint = "Коснись карточки — выберешь, ещё раз — правка. Двойное касание пустого места — новая карточка";
 		else if (sel.isRoot) hint = "«+» по бокам — новая ветка. Карточки тяни пальцем";
@@ -496,6 +528,8 @@ export class MapEditor {
 	private select(node: MapNode | null) {
 		this.selected = node;
 		this.canvas.setSelected(node ? node.id : null);
+		// фокус идёт за выбором; касание пустого места фокус не сбрасывает
+		if (this.focusOn && node) this.canvas.setFocus(node.id);
 		this.updateChrome();
 	}
 
@@ -915,7 +949,7 @@ export class MapEditor {
 			this.changed();
 		}
 		this.fit(false);
-		this.updateChrome();
+		this.flash("Выровнено: ветки поровну, вся карта на экране");
 	}
 
 	private pushHistory(snapshot: MapDoc, grown?: string) {
@@ -1028,7 +1062,19 @@ export class MapEditor {
 
 	private applyTransform() {
 		this.canvas.stage.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.scale})`;
+		this.placeGrid();
 		this.placeHandles();
+	}
+
+	/** шаг сетки — две клетки текста на холсте; мельче 14 точек экрана — реже, чтобы не рябило */
+	private placeGrid() {
+		let step = this.canvas.unit * 2 * this.scale;
+		while (step < 14) step *= 2;
+		const ox = this.tx + this.canvas.originX * this.scale;
+		const oy = this.ty + this.canvas.originY * this.scale;
+		const mod = (v: number) => ((v % step) + step) % step;
+		this.grid.style.backgroundSize = `${step}px ${step}px`;
+		this.grid.style.backgroundPosition = `${(mod(ox) - step / 2).toFixed(1)}px ${(mod(oy) - step / 2).toFixed(1)}px`;
 	}
 
 	/** вся карта на экране; first — при открытии: не мельче читаемого, центр карты посередине */

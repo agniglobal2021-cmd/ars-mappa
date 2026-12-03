@@ -208,6 +208,7 @@ export default class MappaPlugin extends Plugin {
 
 	onunload() {
 		this.unloading = true;
+		document.querySelectorAll("input.mappa-import-picker").forEach((x) => x.remove());
 		// дашборды снова становятся заметками — без плагина там база Obsidian
 		for (const leaf of [...this.app.workspace.getLeavesOfType(MAPS_VIEW), ...this.app.workspace.getLeavesOfType(MAP_VIEW)]) {
 			const st = leaf.getViewState();
@@ -607,8 +608,11 @@ export default class MappaPlugin extends Plugin {
 	/** «Импорт карты»: выбор файла из «Файлов» — в том же касании, иначе iOS не откроет выбор */
 	pickImportFile() {
 		const d = document;
+		// окно выбора закрыли без файла, а событие «cancel» старый WebView не прислал — убрать прежнее поле
+		d.querySelectorAll("input.mappa-import-picker").forEach((x) => x.remove());
 		const input = d.createElement("input");
 		input.type = "file";
+		input.className = "mappa-import-picker";
 		// без accept: iOS не знает .xmind и .mm и сделал бы такие файлы серыми
 		input.setAttribute("aria-hidden", "true");
 		input.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;";
