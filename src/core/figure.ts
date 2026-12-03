@@ -1,6 +1,7 @@
 // Вклейка карты в заметку: рамка как у картинок темы, карта вписана по ширине, подпись «Карта · …».
 // Касание открывает правку во весь экран, касание ссылки — ссылку.
 
+import { mapImage } from "./exportImage";
 import { plainText } from "./inline";
 import { MapDoc } from "./model";
 import { DoorInfo, MapCanvas } from "./render";
@@ -16,12 +17,17 @@ export interface FigureHost {
 	doorOf?(target: string): DoorInfo | null;
 	/** войти в древо за дверью; path — где дверь на этой карте */
 	onOpenDoor?(target: string, path: number[]): void;
+	/** «Сохранить картинкой»: PNG карты */
+	onSaveImage?(png: Uint8Array, title: string): Promise<string | null>;
+	/** картинку сохранить не вышло */
+	onError?(message: string): void;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS: Record<string, string[]> = {
 	edit: ["M15 3h6v6", "M9 21H3v-6", "M21 3l-7 7", "M3 21l7-7"],
 	text: ["M8 6h13", "M8 12h13", "M8 18h13", "M3 6h.01", "M3 12h.01", "M3 18h.01"],
+	image: ["M3 5h18v14H3z", "M3 17l5-5 4 4 3-3 6 6", "M16 9h.01"],
 };
 
 function icon(doc: Document, name: string): SVGSVGElement {
@@ -121,6 +127,22 @@ export class MapFigure {
 			tapGuard(b, () => fn());
 			actions.appendChild(b);
 		};
+		if (host.onSaveImage) {
+			let busy = false;
+			add("image", "Сохранить картинкой", () => {
+				if (busy || !this.rendered) return;
+				busy = true;
+				const btn = actions.querySelector<HTMLButtonElement>('.mappa-action[aria-label="Сохранить картинкой"]');
+				btn?.setAttribute("aria-busy", "true");
+				void mapImage(this.canvas)
+					.then((img) => host.onSaveImage!(img.png, plainText(this.doc.rootLabel()) || "Карта"))
+					.catch((err) => host.onError?.(`картинку сохранить не вышло: ${err instanceof Error ? err.message : String(err)}`))
+					.finally(() => {
+						busy = false;
+						btn?.removeAttribute("aria-busy");
+					});
+			});
+		}
 		if (host.onShowText) add("text", "Показать списком", () => host.onShowText!());
 		add("edit", "Править во весь экран", () => host.onOpen());
 		this.el.appendChild(frame);

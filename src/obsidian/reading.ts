@@ -1,6 +1,6 @@
 // Режим чтения: список под `%% карта %%` показывается вклейкой карты.
 
-import { MarkdownPostProcessorContext, MarkdownRenderChild, TFile } from "obsidian";
+import { MarkdownPostProcessorContext, MarkdownRenderChild, Notice, TFile } from "obsidian";
 import { MapFigure } from "../core/figure";
 import { MapBlock, findMapBlocks, headingAbove, parseList, splitLines } from "../core/parse";
 import type MappaPlugin from "../main";
@@ -51,6 +51,12 @@ export function registerReading(plugin: MappaPlugin) {
 				if (file instanceof TFile) plugin.openEditorForFile(file, block.index, info.text);
 			},
 			onOpenLink: (href, internal) => plugin.openLink(href, internal, ctx.sourcePath),
+			onSaveImage: async (png, title) => {
+				const p = await plugin.saveMapImage(png, title, ctx.sourcePath);
+				new Notice(`Mappa: картинка карты — ${p}`);
+				return p;
+			},
+			onError: (m) => new Notice(`Mappa: ${m}`),
 			linkExists: (t) => plugin.linkExists(t, ctx.sourcePath),
 			doorOf: (t) => plugin.doorInfo(t, ctx.sourcePath),
 			onOpenDoor: (t, path) => {

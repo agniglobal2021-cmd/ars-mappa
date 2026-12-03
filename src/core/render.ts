@@ -706,6 +706,11 @@ export class MapCanvas {
 		return { x: ln.bx - ln.bw! / 2, y: ln.by! - ln.bh! / 2, w: ln.bw!, h: ln.bh! };
 	}
 
+	/** слой линий — для картинки */
+	get links(): SVGSVGElement {
+		return this.svg;
+	}
+
 	/** как ветвится карточка */
 	forkOf(id: number): Fork {
 		return this.entries.get(id)?.fork ?? "curve";

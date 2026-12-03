@@ -16,3 +16,10 @@ export class TFile {}
 export function getLinkpath(s: string): string {
 	return s.split("|")[0].split("#")[0];
 }
+
+/** окошко Obsidian — на стенде пишется в события */
+export class Notice {
+	constructor(message: string) {
+		(window as unknown as { events?: string[] }).events?.push(`notice:${message}`);
+	}
+}

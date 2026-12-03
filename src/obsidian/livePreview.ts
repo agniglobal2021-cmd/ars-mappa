@@ -5,7 +5,7 @@
 
 import { EditorState, Extension, RangeSetBuilder, StateEffect, StateField, Text } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, WidgetType } from "@codemirror/view";
-import { editorInfoField, editorLivePreviewField } from "obsidian";
+import { Notice, editorInfoField, editorLivePreviewField } from "obsidian";
 import { MapFigure } from "../core/figure";
 import { MapBlock, findMapBlocks, headingAbove, parseList } from "../core/parse";
 import type MappaPlugin from "../main";
@@ -86,6 +86,12 @@ export function mapField(plugin: MappaPlugin): Extension {
 			const fig = new MapFigure(wrap, doc, {
 				onOpen: () => plugin.openEditorInView(view, index),
 				onShowText: () => revealInView(view, index),
+				onSaveImage: async (png, title) => {
+					const p = await plugin.saveMapImage(png, title, sourcePath);
+					new Notice(`Mappa: картинка карты — ${p}`);
+					return p;
+				},
+				onError: (m) => new Notice(`Mappa: ${m}`),
 				onOpenLink: (href, internal) => plugin.openLink(href, internal, sourcePath),
 				linkExists: (t) => plugin.linkExists(t, sourcePath),
 				doorOf: (t) => plugin.doorInfo(t, sourcePath),

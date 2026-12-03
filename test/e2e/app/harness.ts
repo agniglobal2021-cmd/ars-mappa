@@ -17,6 +17,7 @@ declare global {
 		command(id: string): void;
 		fileText(path: string): string | null;
 		filePaths(): string[];
+		fileBytes(path: string): { size: number; head: number[] } | null;
 		ownFields(): Record<string, string[]>;
 	}
 }
@@ -61,6 +62,14 @@ window.boot = async (files) => {
 	await plugin.index.ready;
 };
 window.ribbon = (title) => window.app.ribbon.find((r) => r.title === title)!.cb();
-window.command = (id) => window.app.commands.get(id)!.callback!();
+window.command = (id) => {
+	const c = window.app.commands.get(id)! as { callback?: () => void; checkCallback?: (checking: boolean) => boolean };
+	if (c.checkCallback) return void c.checkCallback(false);
+	c.callback!();
+};
+window.fileBytes = (p) => {
+	const b = window.app.vault.binary.get(p);
+	return b ? { size: b.length, head: [...b.slice(0, 8)] } : null;
+};
 window.fileText = (p) => window.app.vault.data.get(p) ?? null;
 window.filePaths = () => [...window.app.vault.data.keys()].sort();

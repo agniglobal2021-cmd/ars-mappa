@@ -159,6 +159,8 @@ let clock = Date.now() - 100000;
 export class Vault extends Events {
 	files = new Map<string, TAbstractFile>();
 	data = new Map<string, string>();
+	/** картинки и прочие двоичные файлы */
+	binary = new Map<string, Uint8Array>();
 	config: Record<string, unknown> = { useTab: true };
 	root: TFolder;
 	constructor() {
@@ -221,6 +223,23 @@ export class Vault extends Events {
 	}
 	async read(f: TFile) {
 		return this.data.get(f.path) ?? "";
+	}
+	async createBinary(path: string, data: ArrayBuffer): Promise<TFile> {
+		if ([...this.files.keys()].some((k) => k.toLowerCase() === path.toLowerCase())) throw new Error("File already exists.");
+		const f = this.make(path, "");
+		this.binary.set(path, new Uint8Array(data.slice(0)));
+		f.stat = { ...f.stat, size: data.byteLength };
+		this.trigger("create", f);
+		return f;
+	}
+	async modifyBinary(f: TFile, data: ArrayBuffer) {
+		this.binary.set(f.path, new Uint8Array(data.slice(0)));
+		f.stat = { ...f.stat, mtime: (clock += 1000), size: data.byteLength };
+		this.trigger("modify", f);
+	}
+	async readBinary(f: TFile): Promise<ArrayBuffer> {
+		const b = this.binary.get(f.path) ?? new Uint8Array(0);
+		return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 	}
 	async cachedRead(f: TFile) {
 		return this.data.get(f.path) ?? "";
@@ -292,7 +311,18 @@ class MetadataCache extends Events {
 }
 
 class FileManager {
+	/** папка вложений из настроек «Файлы и ссылки» */
+	attachments = "06 Other/Archive/Files";
 	constructor(private readonly app: App) {}
+	async getAvailablePathForAttachment(name: string, _source?: string): Promise<string> {
+		const dot = name.lastIndexOf(".");
+		const base = dot > 0 ? name.slice(0, dot) : name;
+		const ext = dot > 0 ? name.slice(dot) : "";
+		const dir = this.attachments;
+		let p = `${dir}/${name}`;
+		for (let i = 1; this.app.vault.getAbstractFileByPath(p); i++) p = `${dir}/${base} ${i}${ext}`;
+		return p;
+	}
 	async trashFile(f: TAbstractFile) {
 		this.app.vault.remove(f);
 	}
@@ -444,6 +474,21 @@ class EmptyView extends ItemView {
 	}
 }
 
+/** картинка во вкладке, как у Obsidian */
+class ImageView extends FileView {
+	getViewType() {
+		return "image";
+	}
+	async onLoadFile(f: TFile) {
+		const b = this.app.vault.binary.get(f.path);
+		if (!b) return;
+		const img = document.createElement("img");
+		img.src = URL.createObjectURL(new Blob([b], { type: "image/png" }));
+		this.contentEl.empty();
+		this.contentEl.appendChild(img);
+	}
+}
+
 export class MarkdownView extends TextFileView {
 	editor = {
 		getValue: () => this.data,
@@ -521,7 +566,8 @@ export class WorkspaceLeaf extends Events {
 		return { type: this.view.getViewType(), state: this.view.getState(), icon: this.view.getIcon(), title: this.view.getDisplayText() };
 	}
 	async openFile(file: TFile, o: { state?: Record<string, unknown>; active?: boolean } = {}) {
-		await this.setViewState({ type: "markdown", state: { ...(o.state ?? {}), file: file.path }, active: o.active });
+		const type = file.extension === "md" ? "markdown" : ["png", "jpg", "jpeg", "gif", "webp"].includes(file.extension) ? "image" : "empty";
+		await this.setViewState({ type, state: { ...(o.state ?? {}), file: file.path }, active: o.active });
 	}
 	getDisplayText() {
 		return this.view.getDisplayText();
@@ -602,6 +648,7 @@ export class App {
 	constructor() {
 		this.workspace = new Workspace(this);
 		this.viewRegistry.set("markdown", (leaf) => new MarkdownView(leaf));
+		this.viewRegistry.set("image", (leaf) => new ImageView(leaf));
 	}
 }
 

@@ -912,6 +912,23 @@ for (const [device, theme] of [
 	eq(tabEd, { tab: true, modal: false, root: "Путь воина", doors: 1, done: false }, "отдельная карта открывается во вкладке правкой карты, без «Готово»");
 	await page.screenshot({ path: path.join(out, `11-map-tab-${device}-${theme}.png`) });
 
+	// 0.5.1: «Картинкой» — PNG во вложения, открыт во вкладке; второй раз — поверх того же файла
+	const imgPath = "06 Other/Archive/Files/Путь воина (карта).png";
+	await tapButton(page, "Сохранить картинкой (PNG)");
+	await page.waitForFunction((p) => !!window.fileBytes(p), imgPath, { timeout: 15000 }).catch(() => {});
+	await page.waitForTimeout(200);
+	const saved1 = await page.evaluate((p) => ({ bytes: window.fileBytes(p), view: window.app.workspace.activeLeaf.view.getViewType(), file: window.app.workspace.activeLeaf.view.file?.path ?? null }), imgPath);
+	check(!!saved1.bytes && saved1.bytes.head.join(",") === "137,80,78,71,13,10,26,10" && saved1.bytes.size > 2000, `картинка лежит в «06 Other/Archive/Files» (${JSON.stringify(saved1.bytes)})`);
+	eq([saved1.view, saved1.file], ["image", imgPath], "и сразу открыта во вкладке");
+	await page.evaluate(() => window.app.workspace.setActiveLeaf(window.app.workspace.getLeavesOfType("mappa-map")[0]));
+	await page.waitForTimeout(150);
+	await page.evaluate(() => window.command("save-map-image"));
+	await page.waitForTimeout(800);
+	const pngs = await page.evaluate(() => window.filePaths().filter((p) => p.endsWith(".png")));
+	eq(pngs, [imgPath], "команда «Сохранить карту картинкой» пишет поверх того же файла, второго не появляется");
+	await page.evaluate(() => window.app.workspace.setActiveLeaf(window.app.workspace.getLeavesOfType("mappa-map")[0]));
+	await page.waitForTimeout(150);
+
 	// правка во вкладке ложится в заметку
 	await tapNode(page, "Дух");
 	await tapNode(page, "Дух");
@@ -1669,9 +1686,9 @@ for (const [device, theme] of [
 			titleFits: title.scrollWidth <= title.clientWidth + 1,
 		};
 	});
-	eq(top.names, ["Выровнять", "Фокус", "Отменить", "Списком"], "вверху «Выровнять», «Фокус», «Отменить», «Списком»");
+	eq(top.names, ["Выровнять", "Фокус", "Отменить", "Картинкой", "Списком"], "вверху «Выровнять», «Фокус», «Отменить», «Картинкой», «Списком»");
 	check(top.icons, "у каждой кнопки вверху виден пиксельный значок");
-	eq(top.labels, device === "iphone" ? [false, false, false, false] : [true, true, true, true], device === "iphone" ? "на iPhone вверху только значки" : "на iPad вверху значки с названиями");
+	eq(top.labels, device === "iphone" ? [false, false, false, false, false] : [true, true, true, true, true], device === "iphone" ? "на iPhone вверху только значки" : "на iPad вверху значки с названиями");
 	check(top.titleFits, "название «Путь воина» помещается целиком");
 
 	// фон: только мерцающий шум, сетки точек нет (0.5.0)
@@ -1910,6 +1927,157 @@ for (const [device, theme] of [
 	check(!!kidLine.d, "его ветки остались с ним");
 	await page.screenshot({ path: path.join(out, `17-detached-${device}-${theme}.png`) });
 	await tapButton(page, "Оформить");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 18. 0.5.1: «Картинкой» — карта целиком в PNG ──
+const RICH = ["- Путь воина %%@ветвление:скруглённо%%", "\t- Тело %%@стиль:Раздел%%", "\t\t- бокс", "\t\t\t- джеб", "\t\t- фехтование %%@область:охра«Клинок»%%", "\t\t\t- держать дистанцию %%@пояснение%%", "\t\t\t- длинный меч", "\t\t\t- [[Сабля]]", "\t- Дух %%@цвет:лазурь%%", "\t\t- молитва каждый день, утром и вечером %%@пояснение%%", "\t\t- [x] пост", "\t\t- **жирно** и ==выделено== и `код`", "\t- Разум %%@< вниз%%", "\t\t- логика %%@стиль:Вопрос%%", "\t\t- риторика %%@цвет:киноварь заливка:сплошная%%", "\t- Ремесло %%@<%%", "\t\t- рисунок %%@значок:книга%%", "\t\t- ~~лень~~", "- На полях %%@свободно 380,260%%"].join("\n");
+
+/** последняя сохранённая картинка: размер, и что в ней там, где на экране карточки и линии */
+const checkImage = (page, figure = false) =>
+	page.evaluate(async (fig) => {
+		const im = window.images[window.images.length - 1];
+		if (!im) return null;
+		const head = [...im.png.slice(0, 8)];
+		const bmp = await createImageBitmap(new Blob([im.png], { type: "image/png" }));
+		const root = fig ? document.querySelector(".mappa-figure") : document.querySelector(".mappa-editor");
+		const stage = root.querySelector(".mappa-stage");
+		const sw = parseFloat(stage.style.width);
+		const sr = stage.getBoundingClientRect();
+		const k = sr.width / sw;
+		const s = bmp.width / sw;
+		const cv = document.createElement("canvas");
+		cv.width = bmp.width;
+		cv.height = bmp.height;
+		const ctx = cv.getContext("2d");
+		ctx.drawImage(bmp, 0, 0);
+		const data = ctx.getImageData(0, 0, cv.width, cv.height).data;
+		const px = (x, y) => {
+			const i = (Math.round(y) * cv.width + Math.round(x)) * 4;
+			return [data[i], data[i + 1], data[i + 2]];
+		};
+		const rgb = (c) => {
+			const p = document.createElement("canvas").getContext("2d");
+			p.fillStyle = "#000";
+			p.fillStyle = c;
+			p.fillRect(0, 0, 1, 1);
+			return [...p.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+		};
+		const dist = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+		const toImg = (r) => ({ x: ((r.left - sr.left) / k) * s, y: ((r.top - sr.top) / k) * s, w: (r.width / k) * s, h: (r.height / k) * s });
+		const probe = document.createElement("span");
+		probe.style.color = "var(--mappa-page)";
+		stage.appendChild(probe);
+		const page = rgb(getComputedStyle(probe).color);
+		probe.remove();
+		const cards = [];
+		for (const n of stage.querySelectorAll(":scope > .mappa-node")) {
+			const t = n.querySelector(".mappa-text");
+			const label = t.textContent;
+			const cs = getComputedStyle(n);
+			const bg = cs.backgroundColor === "rgba(0, 0, 0, 0)" ? null : rgb(cs.backgroundColor);
+			const b = toImg(n.getBoundingClientRect());
+			const tb = toImg(t.getBoundingClientRect());
+			// самый частый цвет в карточке — её фон
+			const counts = new Map();
+			for (let y = b.y + 2 * s; y < b.y + b.h - 2 * s; y += 2)
+				for (let x = b.x + 5 * s; x < b.x + b.w - 5 * s; x += 2) {
+					const c = px(x, y).join(",");
+					counts.set(c, (counts.get(c) ?? 0) + 1);
+				}
+			const top = [...counts.entries()].sort((a, c) => c[1] - a[1])[0]?.[0].split(",").map(Number) ?? [0, 0, 0];
+			// текст: точки, заметно отличные от фона, внутри строки текста; самая левая — где начинается текст
+			let ink = 0;
+			let left = Infinity;
+			for (let y = tb.y; y < tb.y + tb.h; y += 1)
+				for (let x = tb.x - 2; x < tb.x + tb.w + 2; x += 1) {
+					if (dist(px(x, y), top) > 60) {
+						ink++;
+						if (x < left) left = x;
+					}
+				}
+			cards.push({ label, bgOk: !bg || dist(top, bg) <= 4, ink, leftOff: Math.abs(left - tb.x) / s });
+		}
+		// линия — её цветом в середине
+		const path = root.querySelector(".mappa-links path");
+		const pt = path.getPointAtLength(path.getTotalLength() / 2);
+		const stroke = rgb(getComputedStyle(path).stroke);
+		let line = 999;
+		for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) line = Math.min(line, dist(px(pt.x * s + dx, pt.y * s + dy), stroke));
+		return { head, w: bmp.width, h: bmp.height, sw, sh: parseFloat(stage.style.height), scale: s, corner: dist(px(3, 3), page), cards, line, title: im.title };
+	}, figure);
+
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`18. 0.5.1: «Картинкой» — карта целиком в PNG (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const { page, ctx, errors } = await open(device, theme);
+	await page.evaluate((l) => window.mountEditor(l), RICH);
+	await page.waitForSelector(".mappa-editor .mappa-node");
+	await page.waitForTimeout(150);
+	if (device === "iphone") {
+		const t = await page.evaluate(() => { const e = document.querySelector(".mappa-editor .mappa-title"); return e.scrollWidth <= e.clientWidth + 1; });
+		check(t, "на iPhone с пятью значками название «Путь воина» помещается");
+	}
+	if (device === "iphone") await showAll(page, 0.5);
+	await pick(page, "Дух");
+	const selBefore = await page.evaluate(() => document.querySelector(".mappa-editor .mappa-node.is-selected .mappa-text")?.textContent ?? null);
+	await tapButton(page, "Сохранить картинкой (PNG)");
+	await page.waitForFunction(() => window.images.length > 0, null, { timeout: 15000 }).catch(() => {});
+	await page.waitForTimeout(100);
+	const hint = await page.evaluate(() => document.querySelector(".mappa-hint").textContent);
+	check(/^Картинка \d+×\d+: 06 Other\/Archive\/Files\/Путь воина \(карта\)\.png$/.test(hint), `после «Картинкой» внизу — размер и где лежит (${hint})`);
+	const im = await checkImage(page);
+	eq(im?.head, [137, 80, 78, 71, 13, 10, 26, 10], "это PNG");
+	check(!!im && Math.abs(im.scale - 3) < 0.01 && Math.abs(im.w - Math.round(im.sw * 3)) <= 1 && Math.abs(im.h - Math.round(im.sh * 3)) <= 1, `картинка втрое крупнее карты: вся карта, текст читается при увеличении (${im?.w}×${im?.h})`);
+	check(im.corner <= 2, `фон — лист темы (${im.corner})`);
+	const bad = im.cards.filter((c) => !c.bgOk || c.ink < 30 || c.leftOff > 3);
+	check(bad.length === 0, `каждая карточка — своим фоном, текст на своём месте (${JSON.stringify(bad)})`);
+	check(im.line <= 40, `линии — цветом ветки (${im.line})`);
+	const sel = await page.evaluate(() => document.querySelector(".mappa-editor .mappa-node.is-selected .mappa-text")?.textContent ?? null);
+	eq([selBefore, sel], ["Дух", "Дух"], "выбор не сбился");
+	await page.screenshot({ path: path.join(out, `18-image-${device}-${theme}.png`) });
+	const b64 = await page.evaluate(() => { const p = window.images.at(-1).png; let s = ""; for (let i = 0; i < p.length; i += 32768) s += String.fromCharCode.apply(null, p.subarray(i, i + 32768)); return btoa(s); });
+	fs.writeFileSync(path.join(out, `18-map-${device}-${theme}.png`), Buffer.from(b64, "base64"));
+
+	// большая карта: картинка мельче втрое, но не мельче экрана и не больше 24 млн точек
+	if (device === "iphone") {
+		const lines = ["- Большая карта"];
+		for (let a = 1; a <= 8; a++) {
+			lines.push(`\t- Раздел ${a}: длинное название раздела`);
+			for (let b = 1; b <= 6; b++) {
+				lines.push(`\t\t- Тема ${a}.${b} с пояснением подлиннее`);
+				for (let c = 1; c <= 5; c++) lines.push(`\t\t\t- мысль ${a}.${b}.${c}: несколько слов, чтобы карточка была настоящей`);
+			}
+		}
+		await page.evaluate((l) => window.mountEditor(l), lines.join("\n"));
+		await page.waitForTimeout(300);
+		const t0 = Date.now();
+		await page.evaluate(() => window.editorApi.saveImage());
+		const ms = Date.now() - t0;
+		const big = await checkImage(page);
+		check(big.scale >= 1 && big.scale < 3 && big.w * big.h <= 24_500_000, `большая карта: ${big.w}×${big.h}, крупнее экрана в ${big.scale.toFixed(2)} раза (${ms} мс)`);
+		check(big.cards.filter((c) => !c.bgOk || c.ink < 30 || c.leftOff > 3).length === 0, "и в большой все 297 карточек на месте");
+	}
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+console.log("18. 0.5.1: «Сохранить картинкой» у вклейки в заметке (iPad, светлая)");
+{
+	const { page, ctx, errors } = await open("ipad", "light");
+	await page.evaluate((l) => window.mountFigure(l), RICH);
+	await page.waitForSelector(".mappa-figure .mappa-node");
+	await page.waitForTimeout(200);
+	const labels = await page.evaluate(() => [...document.querySelectorAll(".mappa-action")].map((b) => b.getAttribute("aria-label")));
+	eq(labels, ["Сохранить картинкой", "Показать списком", "Править во весь экран"], "у вклейки кнопки: картинкой, списком, во весь экран");
+	await tapSel(page, '.mappa-action[aria-label="Сохранить картинкой"]');
+	await page.waitForFunction(() => window.images.length > 0, null, { timeout: 15000 }).catch(() => {});
+	const im = await checkImage(page, true);
+	check(!!im && Math.abs(im.w - Math.round(im.sw * 3)) <= 1 && im.cards.every((c) => c.bgOk && c.ink >= 30), `вклейка — той же картинкой во всю величину, а не размером вклейки (${im?.w}×${im?.h})`);
+	eq(await page.evaluate(() => window.events.filter((e) => e !== "open")), [], "касание кнопки не открывает правку");
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }

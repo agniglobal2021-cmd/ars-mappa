@@ -30,6 +30,8 @@ declare global {
 		mountSession(start: string, opts?: { selectPath?: number[] }): void;
 		mountBoard(): void;
 		board: MapsBoard | null;
+		/** сохранённые картинки карт: название и PNG */
+		images: { title: string; png: Uint8Array }[];
 		/** стили плагина как их ставит Obsidian (тегом <style>), потом проверка */
 		styleGuard(pluginCss: string | null): string;
 	}
@@ -49,6 +51,13 @@ window.styleGuard = (pluginCss) => {
 
 window.changes = [];
 window.events = [];
+window.images = [];
+
+/** «Картинкой» на стенде: PNG остаётся в памяти страницы */
+const saveImage = async (png: Uint8Array, title: string) => {
+	window.images.push({ title, png });
+	return `06 Other/Archive/Files/${title} (карта).png`;
+};
 window.live = null;
 window.editorApi = null;
 
@@ -76,6 +85,7 @@ window.mountEditor = (list, opts = {}) => {
 			onShowText: () => window.events.push("text"),
 			onOpenLink: (href: string, internal: boolean) => window.events.push(`link:${internal ? "in" : "out"}:${href}`),
 			linkExists,
+			onSaveImage: saveImage,
 		},
 		{ ...opts, inTab: opts.tab },
 	);
@@ -165,6 +175,7 @@ window.mountSession = (start, opts = {}) => {
 		onShowText: (ref) => window.events.push(`text:${ref}`),
 		onOpenLink: (href, internal, from) => window.events.push(`link:${internal ? "in" : "out"}:${href}@${from}`),
 		onError: (m) => window.events.push(`error:${m}`),
+		onSaveImage: (png, title) => saveImage(png, title),
 	});
 	window.session = s;
 	s.start(start, docOf(start), { selectPath: opts.selectPath ?? null });
@@ -226,6 +237,7 @@ window.mountFigure = (list) => {
 		onShowText: () => window.events.push("text"),
 		onOpenLink: (href, internal) => window.events.push(`link:${internal ? "in" : "out"}:${href}`),
 		linkExists,
+		onSaveImage: saveImage,
 	});
 	const p = document.createElement("p");
 	p.textContent = "Схема выросла из учения арабских алхимиков о сере и ртути.";
@@ -238,6 +250,7 @@ const fakePlugin = {
 	openLink: (href: string, internal: boolean) => window.events.push(`link:${internal ? "in" : "out"}:${href}`),
 	openEditorInView: (_v: EditorView, index: number) => window.events.push(`open:${index}`),
 	doorInfo: () => null,
+	saveMapImage: (png: Uint8Array, title: string) => saveImage(png, title),
 };
 
 window.mountLive = (text) => {

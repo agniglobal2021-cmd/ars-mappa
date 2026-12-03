@@ -55,6 +55,9 @@ const DEFAULT_SETTINGS: MappaSettings = {
 
 const NEW_MAP_TITLE = "Новая карта";
 
+/** куда класть картинки карт, если Obsidian не сказал */
+const ATTACHMENTS_FALLBACK = "06 Other/Archive/Files";
+
 // значок: картуш центра и три ветки уступом, как на карте
 const ICON = `<g fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="square" stroke-linejoin="miter">
 <rect x="6" y="37" width="30" height="26"/>
@@ -104,6 +107,17 @@ export default class MappaPlugin extends Plugin {
 		this.addCommand({ id: "open-maps", name: "Открыть карты", icon: "mappa-maps", callback: () => void this.openDashboard() });
 		this.addCommand({ id: "check-dashboard", name: "Проверить дашборд карт", icon: "mappa-maps", callback: () => this.checkDashboard() });
 		this.addCommand({ id: "import-map", name: "Импорт карты", icon: "mappa", callback: () => this.pickImportFile() });
+		this.addCommand({
+			id: "save-map-image",
+			name: "Сохранить карту картинкой",
+			icon: "image",
+			checkCallback: (checking) => {
+				const view = this.app.workspace.activeLeaf?.view;
+				if (!(view instanceof MapView) || !view.mappaCanSaveImage()) return false;
+				if (!checking) view.mappaSaveImage();
+				return true;
+			},
+		});
 		this.addCommand({
 			id: "insert-map",
 			name: "Вставить карту в заметку",
@@ -568,6 +582,35 @@ export default class MappaPlugin extends Plugin {
 		const raw = (this.settings.folder || "").trim();
 		if (!raw || raw === "/") return "";
 		return normalizePath(raw).replace(/^\/+|\/+$/g, "");
+	}
+
+	// ── картинка карты ──
+
+	/** PNG карты — во вложения (папка из настроек Obsidian «Файлы и ссылки»), поверх прошлой картинки
+	 *  той же карты; open — сразу открыть во вкладке. Возвращает путь */
+	async saveMapImage(png: Uint8Array, title: string, sourcePath: string, open = true): Promise<string> {
+		const name = `${sanitizeFileName(title) || "Карта"} (карта).png`;
+		let dir = ATTACHMENTS_FALLBACK;
+		try {
+			const p = await this.app.fileManager.getAvailablePathForAttachment(name, sourcePath);
+			dir = p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
+		} catch {
+			/* папка по умолчанию */
+		}
+		await this.ensureFolder(dir);
+		const path = normalizePath(dir ? `${dir}/${name}` : name);
+		const data = png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer;
+		const existing = this.app.vault.getAbstractFileByPath(path);
+		let file: TFile;
+		if (existing instanceof TFile) {
+			await this.app.vault.modifyBinary(existing, data);
+			file = existing;
+		} else file = await this.app.vault.createBinary(path, data);
+		if (open) {
+			const leaf = this.app.workspace.getLeaf("tab");
+			await leaf.openFile(file, { active: true });
+		}
+		return path;
 	}
 
 	async ensureFolder(folder: string) {

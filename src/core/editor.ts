@@ -7,6 +7,7 @@
 
 import { CardInput } from "./cardInput";
 import { Dir, effectiveStyles } from "./deco";
+import { mapImage } from "./exportImage";
 import { FormatPanel } from "./formatPanel";
 import { plainText } from "./inline";
 import { BACK, colIndent, gapV, gapX } from "./layout";
@@ -33,6 +34,8 @@ export interface EditorHost {
 	onUndoGrow?(token: string): void;
 	/** касание звена пути над картой */
 	onTrail?(index: number): void;
+	/** «Картинкой»: сохранить PNG; вернуть, где он лежит (или null — не сохранили) */
+	onSaveImage?(png: Uint8Array, title: string): Promise<string | null>;
 }
 
 /** звено пути над картой: прошлое древо или мысль в нём */
@@ -140,7 +143,6 @@ export class MapEditor {
 	private readonly dropLine: HTMLElement;
 	private readonly handles: HTMLElement;
 	private readonly buttons: Record<string, HTMLButtonElement> = {};
-	/** сетка точек под картой — едет и растёт вместе с ней */
 	/** панель «Оформить» */
 	private readonly format: FormatPanel;
 	private doc: MapDoc;
@@ -187,6 +189,7 @@ export class MapEditor {
 		this.buttons.align = this.topButton(top, "Выровнять", "align", () => this.alignAndFit(), "Выровнять и показать всю карту");
 		this.buttons.focus = this.topButton(top, "Фокус", "focus", () => this.toggleFocus(), "Фокус на выбранной ветке");
 		this.buttons.undo = this.topButton(top, "Отменить", "undo", () => this.undo(), "Отменить");
+		if (host.onSaveImage) this.buttons.image = this.topButton(top, "Картинкой", "image", () => void this.saveImage(), "Сохранить картинкой (PNG)");
 		if (host.onShowText) this.buttons.text = this.topButton(top, "Списком", "text", () => this.showText(), "Показать списком в заметке");
 		this.el.appendChild(top);
 
@@ -359,14 +362,51 @@ export class MapEditor {
 	private flashText = "";
 	private flashTimer = 0;
 
-	private flash(text: string) {
+	private flash(text: string, ms = 2600) {
 		this.flashText = text;
 		window.clearTimeout(this.flashTimer);
 		this.flashTimer = window.setTimeout(() => {
 			this.flashText = "";
 			if (!this.destroyed) this.updateChrome();
-		}, 2600);
+		}, ms);
 		this.updateChrome();
+	}
+
+	// ── картинка ──
+
+	private exporting = false;
+
+	/** «Картинкой»: вся карта в PNG, крупнее экрана — при увеличении читается весь текст */
+	async saveImage(): Promise<void> {
+		const save = this.host.onSaveImage;
+		if (!save || this.exporting) return;
+		if (this.editing) this.stopEditing();
+		this.exporting = true;
+		const btn = this.buttons.image;
+		if (btn) {
+			btn.disabled = true;
+			btn.setAttribute("aria-busy", "true");
+		}
+		this.flash("Картинка: рисую карту…", 60000);
+		try {
+			const img = await mapImage(this.canvas, {
+				onProgress: (p) => {
+					if (!this.destroyed) this.flash(`Картинка: ${Math.round(p * 100)}%`, 60000);
+				},
+			});
+			if (this.destroyed) return;
+			this.flash("Картинка: сохраняю…", 60000);
+			const where = await save(img.png, plainText(this.doc.rootLabel()) || "Карта");
+			if (!this.destroyed) this.flash(where ? `Картинка ${img.width}×${img.height}: ${where}` : "Картинку не сохранили", 5000);
+		} catch (err) {
+			if (!this.destroyed) this.flash(`Картинку сохранить не вышло: ${err instanceof Error ? err.message : String(err)}`, 6000);
+		} finally {
+			this.exporting = false;
+			if (btn) {
+				btn.disabled = false;
+				btn.removeAttribute("aria-busy");
+			}
+		}
 	}
 
 	private updateChrome() {

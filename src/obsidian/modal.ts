@@ -136,6 +136,8 @@ export class MapModal extends Modal {
 				void saved.then(() => m.plugin.openLink(href, internal, ref.file?.path ?? ""));
 			},
 			onEditor: () => m.updateViewport?.(),
+			// окно поверх: картинка открывается во вкладке под ним — видно после «Готово»
+			onSaveImage: async (png, title, ref) => `${await m.plugin.saveMapImage(png, title, ref.file?.path ?? "")} — во вкладке под этим окном`,
 			onError: (message) => new Notice(`Mappa: ${message}`),
 		});
 		m.session = session;

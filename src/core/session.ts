@@ -36,6 +36,8 @@ export interface SessionHost<R> {
 	onOpenLink(href: string, internal: boolean, from: R): void;
 	/** на экране новый редактор (другое древо) */
 	onEditor?(editor: MapEditor): void;
+	/** «Картинкой»: сохранить PNG карты этого древа; вернуть, где он лежит */
+	onSaveImage?(png: Uint8Array, title: string, ref: R): Promise<string | null>;
 	onError?(message: string): void;
 }
 
@@ -186,6 +188,7 @@ export class MapSession<R> {
 				onGrow: store.grow ? (node, d) => store.grow!(ref, node, d) : undefined,
 				onUndoGrow: store.unGrow ? (token) => store.unGrow!(token) : undefined,
 				onTrail: (i) => void this.goTrail(i),
+				onSaveImage: this.host.onSaveImage ? (png, title) => this.host.onSaveImage!(png, title, ref) : undefined,
 			},
 			opts,
 		);

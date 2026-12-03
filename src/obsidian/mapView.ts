@@ -72,8 +72,27 @@ export class MapView extends TextFileView {
 
 	clear(): void {}
 
+	/** есть ли что сохранить картинкой */
+	mappaCanSaveImage(): boolean {
+		return !!this.mappa.session?.editor;
+	}
+
+	/** «Сохранить картинкой» из меню вкладки и палитры команд */
+	mappaSaveImage() {
+		void this.mappa.session?.editor?.saveImage();
+	}
+
 	onPaneMenu(menu: Menu, source: string): void {
 		const file = this.file;
+		if (file && this.mappa.session?.editor) {
+			menu.addItem((i) =>
+				i
+					.setTitle("Сохранить картинкой")
+					.setIcon("image")
+					.setSection("pane")
+					.onClick(() => this.mappaSaveImage()),
+			);
+		}
 		if (file) {
 			menu.addItem((i) =>
 				i
@@ -112,6 +131,7 @@ export class MapView extends TextFileView {
 				},
 				onOpenLink: (href, internal, ref) => this.mappa.plugin.openLink(href, internal, ref.file?.path ?? ""),
 				onEditor: () => this.mappa.updateKeyboard?.(),
+				onSaveImage: (png, title, ref) => this.mappa.plugin.saveMapImage(png, title, ref.file?.path ?? file.path),
 				onError: (m) => new Notice(`Mappa: ${m}`),
 			});
 			this.mappa.session = session;
