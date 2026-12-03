@@ -236,6 +236,7 @@ export class MapEditor {
 			linkExists: host.linkExists,
 			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
 			taskCounts: host.taskCounts ? (d) => host.taskCounts!(d) : undefined,
+			onShown: () => this.catchUp(),
 		});
 
 		this.input = new CardInput({
@@ -339,7 +340,24 @@ export class MapEditor {
 		this.input.detach();
 		if (this.autoPanRaf !== null) cancelAnimationFrame(this.autoPanRaf);
 		for (const c of this.cleanups) c();
+		this.canvas.destroy();
 		this.el.remove();
+	}
+
+	/** карта менялась, пока была скрыта (вкладка в фоне): собрать заново, как только она на экране,
+	 *  не сдвигая выбранную карточку */
+	private catching = false;
+	private catchUp() {
+		if (this.catching || this.destroyed || !this.canvas.needsCatchUp() || !this.canvas.isShown()) return;
+		// пока правят текст или тянут карточку, карточки не трогаем: догоним, как только это кончится
+		if (this.editing || this.gesture.kind !== "none") return;
+		this.catching = true;
+		try {
+			this.rebuildKeeping(this.selected ?? this.doc.root);
+			this.updateChrome();
+		} finally {
+			this.catching = false;
+		}
 	}
 
 	/** закончить правку текста (перед закрытием) */
@@ -349,6 +367,7 @@ export class MapEditor {
 
 	/** размер области изменился (клавиатура, поворот) */
 	onResize() {
+		this.catchUp();
 		this.markNarrow();
 		this.applyTransform();
 		if (this.editing) this.ensureVisible(this.editing);
@@ -644,6 +663,7 @@ export class MapEditor {
 	}
 
 	private dropGhost() {
+		this.ghost?.canvas.destroy();
 		this.ghost?.el.remove();
 		this.ghost = null;
 	}
@@ -1526,6 +1546,7 @@ export class MapEditor {
 	/** «Выровнять»: карточки на свои места, ветки поровну справа и слева, вся карта на экране */
 	private alignAndFit() {
 		this.commitEdit();
+		this.catchUp();
 		if (this.doc.needsTidy()) {
 			this.pushHistory(this.doc.clone());
 			this.doc.tidy();
@@ -1690,6 +1711,8 @@ export class MapEditor {
 	}
 
 	private applyTransform() {
+		// предохранитель: если карту не успели догнать, то любое движение (щипок, сдвиг) ставит всё на места
+		if (this.canvas.needsCatchUp()) this.catchUp();
 		this.canvas.stage.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.scale})`;
 		this.placeHandles();
 	}

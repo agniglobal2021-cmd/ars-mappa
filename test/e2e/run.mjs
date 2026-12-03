@@ -2456,6 +2456,135 @@ for (const [device, theme] of [
 	await ctx.close();
 }
 
+// ── 21. 0.6.2: карта в фоне — «куча» карточек ──
+// Пока вкладка с картой скрыта, правки заметок (синхронизация, дверь стала настоящей) пересобирали карточки без замеров:
+// карточки сбивались в одну точку, а линии оставались на местах. Теперь скрытая карта не трогается и догоняет сама.
+const BG_VAULT = {
+	"03 Resources/Карты/Развитие.md": "%% карта %%\n- Развитие\n\t- Микрокосм %%@>%%\n\t\t- [[Будущее]]\n\t\t- Дух\n\t- Макрокосм %%@<%%\n\t\t- Работа %%@-200,60%%\n",
+};
+/** места карточек и линий на открытой вкладке */
+const bgProbe = (page) =>
+	page.evaluate(() => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		const nodes = [...c.querySelectorAll(".mappa-viewport > .mappa-stage > .mappa-node")];
+		const spots = nodes.map((n) => `${n.querySelector(".mappa-text")?.textContent}@${n.style.left}|${n.style.top}`);
+		const ed = window.app.workspace.activeLeaf.view.mappa.session.editor;
+		return {
+			n: nodes.length,
+			unset: nodes.filter((n) => !n.style.left || !n.style.top).length,
+			distinct: new Set(nodes.map((n) => `${n.style.left}|${n.style.top}`)).size,
+			paths: c.querySelectorAll(".mappa-stage > .mappa-links path").length,
+			spots,
+			stale: ed.canvas.needsCatchUp(),
+		};
+	});
+/** вкладка ушла на задний план; кадр успевает отрисоваться скрытым, как на устройстве, где вкладка скрыта подолгу */
+const bgHide = async (page) => {
+	await page.evaluate(() => {
+		const leaf = window.app.workspace.activeLeaf.containerEl.closest(".workspace-leaf");
+		window.__bg = leaf;
+		leaf.style.setProperty("display", "none", "important");
+	});
+	await page.waitForTimeout(120);
+};
+const bgShow = (page) => page.evaluate(() => window.__bg.style.removeProperty("display"));
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`21. 0.6.2: карта в фоне — без «кучи» (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const d = devices[device];
+	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true });
+	const page = await ctx.newPage();
+	const errors = [];
+	page.on("pageerror", (e) => errors.push(String(e)));
+	page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+	await page.goto(appUrl);
+	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
+	await page.evaluate((v) => window.boot(v), BG_VAULT);
+	await page.evaluate(async () => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath("03 Resources/Карты/Развитие.md")));
+	await page.waitForSelector(".mappa-map-view .mappa-editor .mappa-node", { timeout: 3000 });
+	await page.waitForTimeout(200);
+	await fitTabView(page);
+	const before = await bgProbe(page);
+	eq([before.n, before.unset, before.distinct, before.paths, before.stale], [6, 0, 6, 5, false], "карта открыта: 6 карточек на своих местах, 5 линий");
+
+	// вкладка ушла на задний план; пока её не видно, указатель сообщил, что двери и задачи поменялись
+	await bgHide(page);
+	await page.evaluate(() => {
+		const ed = window.app.workspace.activeLeaf.view.mappa.session.editor;
+		ed.refreshDoors();
+		ed.refreshTasks();
+	});
+	let mid = await bgProbe(page);
+	eq(mid.spots, before.spots, "пока вкладка скрыта, карточки стоят где стояли (не сбились в кучу)");
+	eq([mid.unset, mid.paths, mid.stale], [0, 5, true], "скрытая карта ждёт пересборки, старые линии и карточки целы");
+
+	// вернулись: карта сама встаёт на места, без «подёргать и покрутить»
+	await bgShow(page);
+	await page.waitForTimeout(400);
+	let after = await bgProbe(page);
+	eq([after.n, after.unset, after.distinct, after.paths, after.stale], [6, 0, 6, 5, false], "вернулись на вкладку: всё на своих местах, пересборка догнала");
+	eq(after.spots, before.spots, "карточки там же, где были");
+
+	// настоящая цепочка: в хранилище появилась заметка-карта — дверь стала настоящей, пока вкладка скрыта
+	await bgHide(page);
+	await page.evaluate(async () => {
+		await window.app.vault.create("03 Resources/Карты/Будущее.md", "%% карта %%\n- Будущее\n\t- Планы\n");
+	});
+	await page.waitForTimeout(2500);
+	mid = await bgProbe(page);
+	eq([mid.unset, mid.paths], [0, 5], "после изменений в хранилище скрытая карта по-прежнему цела");
+	await bgShow(page);
+	await page.waitForTimeout(400);
+	after = await bgProbe(page);
+	eq([after.n, after.unset, after.distinct, after.paths, after.stale], [6, 0, 6, 5, false], "дверь стала настоящей, а карта собралась без кучи");
+	const door = await page.evaluate(() => !!window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-viewport > .mappa-stage > .mappa-node[data-door]"));
+	check(door, "у «Будущее» теперь значок двери — пересборка не потерялась");
+
+	// предохранитель: даже если наблюдатель размера не сработал, любое движение карты ставит всё на места
+	await bgHide(page);
+	await page.evaluate(() => {
+		const ed = window.app.workspace.activeLeaf.view.mappa.session.editor;
+		ed.canvas.watcher.disconnect();
+		ed.refreshDoors();
+	});
+	await bgShow(page);
+	await page.waitForTimeout(150);
+	eq((await bgProbe(page)).stale, true, "наблюдатель отключён — карта ещё ждёт");
+	await page.evaluate(() => window.app.workspace.activeLeaf.view.mappa.session.editor.applyTransform());
+	after = await bgProbe(page);
+	eq([after.unset, after.distinct, after.paths, after.stale], [0, 6, 5, false], "любое движение карты догоняет пересборку");
+
+	// «Выровнять» после всего этого
+	await tapButton(page, "Выровнять и показать всю карту");
+	await page.waitForTimeout(250);
+	after = await bgProbe(page);
+	eq([after.unset, after.distinct, after.paths], [0, 6, 5], "«Выровнять»: карточки на местах, линии при них");
+	await page.screenshot({ path: path.join(out, `21-background-${device}-${theme}.png`) });
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// первая сборка скрытой карты (вкладку открыли в фоне): появится — карточки встанут
+{
+	console.log("21. 0.6.2: карта собрана скрытой, потом показана (iPad, светлая)");
+	const { page, ctx, errors } = await open("ipad", "light");
+	await page.evaluate(() => (document.getElementById("app").style.display = "none"));
+	await page.evaluate((l) => window.mountEditor(l, { tab: true }), TRIA);
+	const hidden = await page.evaluate(() => [...document.querySelectorAll(".mappa-editor .mappa-stage > .mappa-node")].length);
+	eq(hidden, 10, "скрытая карта собрала карточки");
+	await page.evaluate(() => (document.getElementById("app").style.display = ""));
+	await page.waitForTimeout(400);
+	const shown = await page.evaluate(() => {
+		const nodes = [...document.querySelectorAll(".mappa-editor .mappa-stage > .mappa-node")];
+		return { n: nodes.length, unset: nodes.filter((n) => !n.style.left).length, distinct: new Set(nodes.map((n) => `${n.style.left}|${n.style.top}`)).size, paths: document.querySelectorAll(".mappa-editor .mappa-links path").length };
+	});
+	eq(shown, { n: 10, unset: 0, distinct: 10, paths: 9 }, "показали — все 10 карточек на своих местах, 9 линий");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
 await browser.close();
 console.log(`\nпроверок пройдено: ${passed}, не прошло: ${failures.length}`);
 process.exit(failures.length ? 1 : 0);

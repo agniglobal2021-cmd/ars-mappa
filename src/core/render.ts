@@ -25,6 +25,8 @@ export interface CanvasOptions extends InlineContext {
 	doorOf?: (target: string) => DoorInfo | null;
 	/** открытые задачи у карточек — по ветке (id карточки → число) */
 	taskCounts?: (doc: MapDoc) => Map<number, number>;
+	/** холст снова на экране, а пересборка ждёт: сделать её самому (с привязкой вида), иначе холст пересоберётся сам */
+	onShown?: () => void;
 }
 
 const DOOR_ICON = ["M1.5 4.5h9v8h-9z", "M4.5 4.5v-3h9v8h-3"];
@@ -113,6 +115,11 @@ export class MapCanvas {
 	focusId: number | null = null;
 	/** открытые задачи по веткам — считаются при пересборке */
 	private counts: Map<number, number> | null = null;
+	/** пересборка не удалась: холст был скрыт (вкладка в фоне) и мерить было нечего; сделать, когда он появится */
+	private stale = false;
+	/** документ, по которому построены нынешние карточки */
+	private builtDoc: MapDoc | null = null;
+	private watcher: ResizeObserver | null = null;
 
 	constructor(
 		parent: HTMLElement,
@@ -129,6 +136,39 @@ export class MapCanvas {
 		this.svg.setAttribute("aria-hidden", "true");
 		this.stage.appendChild(this.svg);
 		parent.appendChild(this.stage);
+		// скрытый холст не измерить; когда он покажется, размер родителя меняется — тогда и догоняем
+		const Observer = d.defaultView?.ResizeObserver;
+		if (Observer) {
+			this.watcher = new Observer(() => this.onSized());
+			this.watcher.observe(parent);
+		}
+	}
+
+	destroy() {
+		this.watcher?.disconnect();
+		this.watcher = null;
+	}
+
+	/** холст на экране: у скрытого (вкладка в фоне, display:none) нет ни одного прямоугольника */
+	isShown(): boolean {
+		return this.stage.isConnected && this.stage.getClientRects().length > 0;
+	}
+
+	/** пересборка, отложенная из-за скрытого холста, ещё не сделана */
+	needsCatchUp(): boolean {
+		return this.stale;
+	}
+
+	/** сделать отложенную пересборку, если холст уже на экране; true — сделана */
+	catchUp(): boolean {
+		if (!this.stale || !this.isShown()) return false;
+		return this.rebuild();
+	}
+
+	private onSized() {
+		if (!this.stale || !this.isShown()) return;
+		if (this.opts.onShown) this.opts.onShown();
+		else this.rebuild();
 	}
 
 	setDoc(doc: MapDoc): boolean {
@@ -136,18 +176,75 @@ export class MapCanvas {
 		return this.rebuild();
 	}
 
-	/** пересобрать карточки (поменялась структура) и разложить; false — холст ещё не на экране */
+	/** пересобрать карточки (поменялась структура) и разложить; false — холст ещё не на экране.
+	 *  Пересборка целиком или никак: старые карточки и линии остаются, пока новые не расставлены.
+	 *  Скрытый холст не измерить — тогда всё остаётся как было, а пересборка ждёт, когда он появится. */
 	rebuild(): boolean {
+		const doc = this.doc;
+		if (!doc) {
+			this.dropAll();
+			return false;
+		}
+		const was = { entries: this.entries, root: this.rootLn, styles: this.styles, counts: this.counts };
+		const keepOld = was.entries.size > 0 && this.builtDoc === doc;
+		this.entries = new Map();
+		this.rootLn = null;
+		let done = false;
+		let failure: unknown = null;
+		try {
+			done = this.build(doc);
+		} catch (err) {
+			failure = err;
+		}
+		if (done) {
+			for (const e of was.entries.values()) {
+				e.el.remove();
+				e.areaEl?.remove();
+			}
+			this.builtDoc = doc;
+			this.stale = false;
+			return true;
+		}
+		this.stale = true;
+		if (keepOld) {
+			// откатываемся: те же карточки на тех же местах, линии не трогали
+			for (const e of this.entries.values()) {
+				e.el.remove();
+				e.areaEl?.remove();
+			}
+			this.entries = was.entries;
+			this.rootLn = was.root;
+			this.styles = was.styles;
+			this.counts = was.counts;
+		} else {
+			// откатываться не к чему (первая сборка или другой документ): старое убираем, чтобы чужие линии не торчали
+			for (const e of was.entries.values()) {
+				e.el.remove();
+				e.areaEl?.remove();
+			}
+			this.svg.replaceChildren();
+			this.builtDoc = doc;
+		}
+		if (failure) throw failure;
+		return false;
+	}
+
+	private dropAll() {
 		for (const e of this.entries.values()) {
 			e.el.remove();
 			e.areaEl?.remove();
 		}
 		this.entries.clear();
 		this.rootLn = null;
-		if (!this.doc) return false;
-		this.styles = effectiveStyles(this.doc.styles);
-		this.counts = this.opts.taskCounts?.(this.doc) ?? null;
-		const build = (node: MapNode, inherited: { branch: string; line: Entry["line"]; fork: Fork }): LNode => {
+		this.builtDoc = null;
+		this.stale = false;
+	}
+
+	/** построить карточки по документу и разложить */
+	private build(doc: MapDoc): boolean {
+		this.styles = effectiveStyles(doc.styles);
+		this.counts = this.opts.taskCounts?.(doc) ?? null;
+		const make = (node: MapNode, inherited: { branch: string; line: Entry["line"]; fork: Fork }): LNode => {
 			const el = this.stage.ownerDocument.createElement("div");
 			this.stage.appendChild(el);
 			const look = this.lookOf(node);
@@ -182,11 +279,11 @@ export class MapCanvas {
 			const next = { branch: node.isRoot ? own : branch, line, fork };
 			// пояснения висят под карточкой; свёрнутые — значком «i»
 			const notes = node.children.filter((c) => c.isNote && c.deco.note !== "folded");
-			if (notes.length) ln.notes = notes.map((c) => build(c, next));
-			if (!node.collapsed) ln.children = node.children.filter((c) => !c.isNote).map((c) => build(c, next));
+			if (notes.length) ln.notes = notes.map((c) => make(c, next));
+			if (!node.collapsed) ln.children = node.children.filter((c) => !c.isNote).map((c) => make(c, next));
 			return ln;
 		};
-		this.rootLn = build(this.doc.root, { branch: "", line: {}, fork: "curve" });
+		this.rootLn = make(doc.root, { branch: "", line: {}, fork: "curve" });
 		return this.relayout();
 	}
 
@@ -404,7 +501,11 @@ export class MapCanvas {
 				e.natW = e.ln.w;
 				if (e.ln.w > 0) visible = true;
 			}
-			if (!visible) return false;
+			if (!visible) {
+				// холст скрыт: на экране остаётся как было, а когда он появится — пересобрать
+				this.stale = true;
+				return false;
+			}
 		}
 		const opts = { unit: this.unit, padding: Math.round(this.unit * 1.25) };
 		let res = layoutMap(this.rootLn, opts);
