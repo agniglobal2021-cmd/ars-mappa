@@ -2596,6 +2596,343 @@ for (const [device, theme] of [
 	await ctx.close();
 }
 
+// ── 22. 0.6.2: приоткрытая дверь ──
+// Дверь — конечная ветка. Выбрана сама дверь — рядом настоящие карточки первых веток её древа, остальные плавно раздвигаются, дверь стоит.
+// Выбрана карточка выше по ветке — бледные контуры, чем ближе, тем ярче. В заметку и в историю отмены ничего не попадает.
+const PEEK_VAULT = {
+	"03 Resources/Карты/Magnum Opus.md": [
+		"%% карта %%",
+		"- Magnum Opus",
+		"\t- Corpus %%@<%%",
+		"\t\t- Тело",
+		"\t\t- Вода",
+		"\t- Spiritus %%@>%%",
+		"\t\t- Мистика",
+		"\t\t\t- Школы",
+		"\t\t\t\t- [[Патристика]]",
+		"\t\t\t\t- Суфизм",
+		"\t\t\t- Практики",
+		"\t\t- Философия",
+		"\t- Anima %%@<%%",
+		"\t\t- Справедливость",
+		"\t\t\t- Дверь слева [[Левое древо]]",
+		"\t\t\t- Пустая [[Пустое]]",
+		"\t\t\t- С ветками [[Левое древо]]",
+		"\t\t\t\t- Своя ветка",
+		"\t\t- Мудрость",
+		"",
+	].join("\n"),
+	"03 Resources/Карты/Патристика.md": [
+		"%% карта %%",
+		"- Патристика",
+		"\t- Каппадокийцы",
+		"\t\t- Василий Великий",
+		"\t\t- Григорий Богослов",
+		"\t- Августин",
+		"\t\t- Исповедь",
+		"\t- Ориген",
+		"\t- Иоанн Златоуст",
+		"\t- Ефрем Сирин",
+		"\t- Максим Исповедник",
+		"\t- Дионисий Ареопагит",
+		"\t- Иоанн Дамаскин",
+		"",
+	].join("\n"),
+	"03 Resources/Карты/Левое древо.md": ["%% карта %%", "- Левое древо", "\t- Первое", "\t- Второе", "\t\t- Глубже", "\t- Третье", ""].join("\n"),
+	"03 Resources/Карты/Пустое.md": "%% карта %%\n- Пустое\n",
+};
+const PEEK_FILE = "03 Resources/Карты/Magnum Opus.md";
+const PEEK_SEVEN = ["Каппадокийцы", "Августин", "Ориген", "Иоанн Златоуст", "Ефрем Сирин", "Максим Исповедник", "ещё 2"];
+const peekRead = (page) =>
+	page.evaluate(() => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		const st = c.querySelector(".mappa-stage");
+		const cards = [...c.querySelectorAll(".mappa-stage > .mappa-node.is-peek")];
+		const vp = c.querySelector(".mappa-viewport").getBoundingClientRect();
+		return {
+			level: Number(st.style.getPropertyValue("--mappa-peek") || 0),
+			solid: st.classList.contains("is-peek-solid"),
+			peeking: c.querySelector(".mappa-editor").classList.contains("is-peeking"),
+			names: cards.map((n) => n.querySelector(".mappa-text")?.textContent),
+			opacity: cards.map((n) => Math.round(Number(getComputedStyle(n).opacity) * 100) / 100),
+			ghostText: cards[0] ? getComputedStyle(cards[0]).color : null,
+			readOnly: cards.every((n) => getComputedStyle(n).pointerEvents === "none" && !n.querySelector("[contenteditable]") && !n.dataset.door),
+			onScreen: cards.every((n) => {
+				const r = n.getBoundingClientRect();
+				return r.left >= vp.left - 1 && r.right <= vp.right + 1 && r.top >= vp.top - 1 && r.bottom <= vp.bottom + 1;
+			}),
+			handles: [...c.querySelectorAll(".mappa-handle")].map((h) => Number(getComputedStyle(h).opacity)),
+			selected: c.querySelector(".mappa-viewport > .mappa-stage > .mappa-node.is-selected:not(.is-peek) .mappa-text")?.textContent ?? null,
+		};
+	});
+/** карточки на экране вместе (кроме почти невидимых) — не налезают ли друг на друга */
+const peekOverlaps = (page) =>
+	page.evaluate(() => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		const cards = [...c.querySelectorAll(".mappa-stage > .mappa-node")]
+			.filter((n) => Number(getComputedStyle(n).opacity) > 0.05)
+			.map((n) => ({ t: n.querySelector(".mappa-text")?.textContent, r: n.getBoundingClientRect() }));
+		const bad = [];
+		for (let i = 0; i < cards.length; i++)
+			for (let j = i + 1; j < cards.length; j++) {
+				const a = cards[i].r;
+				const b = cards[j].r;
+				if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) bad.push(`${cards[i].t} × ${cards[j].t}`);
+			}
+		return bad;
+	});
+const peekCard = (page, text) =>
+	page.evaluate((t) => {
+		const n = [...window.app.workspace.activeLeaf.containerEl.querySelectorAll(".mappa-stage > .mappa-node.is-peek")].find((x) => x.querySelector(".mappa-text")?.textContent === t);
+		if (!n) return null;
+		const r = n.getBoundingClientRect();
+		return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, right: r.right };
+	}, text);
+const peekCenter = (page, text) =>
+	page.evaluate((t) => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		const ed = window.app.workspace.activeLeaf.view.mappa.session.editor;
+		const n = [...c.querySelectorAll(".mappa-viewport > .mappa-stage > .mappa-node:not(.is-peek)")].find((x) => x.querySelector(".mappa-text")?.textContent === t);
+		ed.centerOn(ed.map.find(Number(n.dataset.id)));
+	}, text);
+const peekTap = async (page, text, wait = 700) => {
+	await tapTab(page, text);
+	await page.waitForTimeout(wait);
+};
+/** выбрать дверь «Патристика»: касание по имени уже выбранной двери входит в неё, поэтому сперва — «Школы» */
+const peekDoor = async (page) => {
+	await peekTap(page, "Школы", 400);
+	await peekTap(page, "Патристика");
+};
+const peekUndoDisabled = (page) => page.evaluate(() => window.app.workspace.activeLeaf.containerEl.querySelector('.mappa-top-btn[aria-label="Отменить"]').disabled);
+const peekFileText = (page) => page.evaluate((p) => window.fileText(p), PEEK_FILE);
+const peekOpen = async (browserCtx, device, theme, vault = PEEK_VAULT) => {
+	const d = devices[device];
+	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true, ...browserCtx });
+	const page = await ctx.newPage();
+	const cdp = await ctx.newCDPSession(page);
+	const errors = [];
+	page.on("pageerror", (e) => errors.push(String(e)));
+	page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+	await page.goto(appUrl);
+	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
+	await page.evaluate((v) => window.boot(v), vault);
+	await page.evaluate(async (f) => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath(f)), PEEK_FILE);
+	await page.waitForSelector(".mappa-map-view .mappa-editor .mappa-node", { timeout: 3000 });
+	await page.waitForTimeout(300);
+	return { page, ctx, cdp, errors };
+};
+
+{
+	console.log("22. 0.6.2: приоткрытая дверь — рядом бледные контуры, у двери настоящие карточки, ничего не пишется (iPad, светлая)");
+	const { page, ctx, cdp, errors } = await peekOpen({}, "ipad", "light");
+	await fitTabView(page);
+	const text0 = await peekFileText(page);
+
+	// ближе к двери — ярче: «Spiritus» (3 шага), «Мистика» (2), «Школы» (1)
+	await peekCenter(page, "Школы");
+	for (const [t, lvl] of [
+		["Spiritus", 0.2],
+		["Мистика", 0.34],
+		["Школы", 0.55],
+	]) {
+		await peekTap(page, t);
+		const ps = await peekRead(page);
+		eq([ps.solid, ps.level, ps.names.length, ps.peeking], [false, lvl, 7, false], `выбрана «${t}»: рядом бледные контуры, видимость ${lvl}`);
+		check(Math.abs(ps.opacity[0] - lvl) < 0.03, `у контуров видимость как заявлена (${ps.opacity[0]} при ${lvl})`);
+		eq(ps.ghostText, "rgba(0, 0, 0, 0)", "в контурах нет текста — только «здесь что-то есть»");
+		check(ps.handles.every((o) => o === 1), "«+» у выбранной карточки на месте (контуры ничего не занимают)");
+		if (lvl === 0.2) await page.screenshot({ path: path.join(out, "22-near-far-ipad-light.png") });
+		if (lvl === 0.55) await page.screenshot({ path: path.join(out, "22-near-ipad-light.png") });
+	}
+	// соседи двери и не та ветка — ничего
+	for (const t of ["Суфизм", "Практики", "Magnum Opus"]) {
+		await peekTap(page, t, 500);
+		eq((await peekRead(page)).names, [], `выбрана «${t}»: рядом с дверью пусто`);
+	}
+
+	// выбрал саму дверь: настоящие карточки; остальные раздвинулись, дверь стоит
+	await peekTap(page, "Школы");
+	const door0 = await nodeBox(page, "Патристика");
+	const sib0 = await nodeBox(page, "Суфизм");
+	await peekTap(page, "Патристика");
+	let ps = await peekRead(page);
+	eq(ps.names, PEEK_SEVEN, "у двери — первые шесть веток её древа и «ещё 2», по порядку из заметки");
+	eq(ps.opacity, [1, 1, 1, 0.5, 0.26, 0.14, 0.5], "первые три чёткие, дальше уходят в прозрачность");
+	eq([ps.solid, ps.level, ps.peeking, ps.readOnly], [true, 1, true, true], "настоящие карточки только для чтения (не ловят пальцы, не правятся, не двери)");
+	check(ps.ghostText !== "rgba(0, 0, 0, 0)", "текст читается");
+	eq(ps.handles, [0], "у раскрытой двери «+» спрятан — новая ветка встала бы поверх чужих карточек");
+	const door1 = await nodeBox(page, "Патристика");
+	const sib1 = await nodeBox(page, "Суфизм");
+	check(Math.abs(door1.x - door0.x) <= 1 && Math.abs(door1.y - door0.y) <= 1, `дверь стоит на месте экрана (${door0.x},${door0.y} → ${door1.x},${door1.y})`);
+	check(Math.abs(sib1.y - sib0.y) > 30, `«Суфизм» разъехался (${Math.round(sib0.y)} → ${Math.round(sib1.y)})`);
+	eq(await peekOverlaps(page), [], "в раздвинутой карте карточки друг на друга не налезают");
+	eq(await peekFileText(page), text0, "в заметку ничего не записано");
+	eq(await peekUndoDisabled(page), true, "в истории отмены ничего не появилось");
+	await page.screenshot({ path: path.join(out, "22-solid-ipad-light.png") });
+
+	// снял выбор — всё возвращается, как было до приоткрытия
+	const e = await emptyPoint(page, { x: 0, y: 0 });
+	await page.touchscreen.tap(e.x, e.y);
+	await page.waitForTimeout(700);
+	const doorC = await nodeBox(page, "Патристика");
+	const sibC = await nodeBox(page, "Суфизм");
+	eq((await peekRead(page)).names, [], "снял выбор — приоткрытое ушло");
+	check(Math.abs(doorC.x - door0.x) <= 1 && Math.abs(doorC.y - door0.y) <= 1, "дверь не сдвинулась и при закрытии");
+	check(Math.abs(sibC.y - sib0.y) <= 1 && Math.abs(sibC.x - sib0.x) <= 1, `«Суфизм» вернулся на своё место (${Math.round(sib0.y)} → ${Math.round(sibC.y)})`);
+	eq(await peekFileText(page), text0, "заметка по-прежнему та же");
+
+	// касание по приоткрытой карточке — «Войти»
+	await fitTabView(page);
+	await peekTap(page, "Патристика");
+	const tapAt = await peekCard(page, "Августин");
+	await page.touchscreen.tap(tapAt.x, tapAt.y);
+	await page.waitForTimeout(1000);
+	let st = await tabState(page);
+	eq([st.title, st.peek], ["Патристика", 0], "касание по ветке приоткрытого древа — вошёл в него");
+	await tapButton(page, "На древо выше");
+	await page.waitForTimeout(1000);
+	st = await tabState(page);
+	eq([st.title, st.selected], ["Magnum Opus", "Патристика"], "«Выше» — обратно к двери");
+
+	// правка текста двери: приоткрытое уходит, потом возвращается
+	await tapButton(page, "Изменить");
+	await page.waitForTimeout(600);
+	ps = await peekRead(page);
+	eq([ps.names.length, ps.peeking], [0, false], "пока правлю текст двери, приоткрытого нет");
+	await page.keyboard.press("Escape");
+	await page.waitForTimeout(800);
+	ps = await peekRead(page);
+	eq([ps.names.length, ps.solid, ps.peeking], [7, true, true], "закончил правку — приоткрытое вернулось");
+	eq(await peekFileText(page), text0, "правка без изменений ничего не записала");
+
+	// тянуть дверь: приоткрытое убирается сразу, карточка идёт за пальцем без «съезжания»
+	await fitTabView(page);
+	await peekDoor(page);
+	const from = await tabNode(page, "Патристика");
+	// в пустое место карты (не на другую карточку): тогда дверь остаётся там, где её отпустили
+	const to = await emptyPoint(page, { x: from.x + 60, y: from.y + 140 });
+	await slide(page, cdp, from, to);
+	await page.waitForTimeout(300);
+	const dragged = await tabNode(page, "Патристика");
+	eq((await peekRead(page)).names, [], "пока дверь в руке, приоткрытого рядом нет");
+	check(Math.abs(dragged.x - to.x) <= 4 && Math.abs(dragged.y - to.y) <= 4, `карточка под пальцем, карта под рукой не едет (${Math.round(dragged.x)},${Math.round(dragged.y)} при пальце ${to.x},${to.y})`);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(900);
+	ps = await peekRead(page);
+	eq([ps.names.length, ps.solid], [7, true], "отпустил — дверь на новом месте, рядом снова её ветки");
+	check(/\[\[Патристика\]\] %%@-?\d+,-?\d+/.test(await peekFileText(page)), "в заметке записано только место двери");
+	await tapButton(page, "Отменить");
+	await page.waitForTimeout(1300);
+	eq(await peekFileText(page), text0, "«Отменить» вернул дверь на место — заметка как была");
+	ps = await peekRead(page);
+	check(ps.names.length === 0 || ps.names.length === 7, `после «Отменить» приоткрытое целое (${ps.names.length} карточек)`);
+	check(new Set(ps.names).size === ps.names.length, "и без повторов");
+
+	// у двери своя ветка: приоткрывать нечего; «Отменить» возвращает как было
+	await fitTabView(page);
+	await peekCenter(page, "Патристика");
+	await peekDoor(page);
+	await tapButton(page, "+ Ветка");
+	await page.keyboard.type("Новая");
+	await page.keyboard.press("Enter");
+	await page.keyboard.press("Enter");
+	await page.waitForTimeout(700);
+	ps = await peekRead(page);
+	eq(ps.names, [], "у двери появилась своя ветка — приоткрывать нечего");
+	await tapButton(page, "Отменить");
+	await page.waitForTimeout(1300);
+	eq(await peekFileText(page), text0, "«Отменить» убрал ветку — заметка как была");
+
+	// левая дверь: ветки налево
+	await fitTabView(page);
+	await peekCenter(page, "Справедливость");
+	await peekTap(page, "Справедливость");
+	ps = await peekRead(page);
+	eq([ps.solid, ps.level, ps.names], [false, 0.55, ["Первое", "Второе", "Третье"]], "рядом с левой дверью — контуры её древа");
+	await peekTap(page, "Дверь слева Левое древо");
+	ps = await peekRead(page);
+	eq([ps.solid, ps.names, ps.opacity], [true, ["Первое", "Второе", "Третье"], [1, 1, 1]], "у левой двери — её ветки, все чёткие (их три)");
+	const leftDoor = await tabNode(page, "Дверь слева Левое древо");
+	const leftEdge = await page.evaluate(() => {
+		const n = [...window.app.workspace.activeLeaf.containerEl.querySelectorAll(".mappa-viewport > .mappa-stage > .mappa-node")].find((x) => x.querySelector(".mappa-text")?.textContent === "Дверь слева Левое древо");
+		return n.getBoundingClientRect().left;
+	});
+	const firstLeft = await peekCard(page, "Первое");
+	check(firstLeft.right <= leftEdge + 2, `у левой двери ветки слева от неё (${Math.round(firstLeft.right)} ≤ ${Math.round(leftEdge)})`);
+	check(!!leftDoor, "левая дверь на месте");
+	eq(await peekOverlaps(page), [], "слева тоже ничего не налезает");
+	await page.screenshot({ path: path.join(out, "22-left-ipad-light.png") });
+	// пустое древо и дверь со своими ветками — приоткрывать нечего
+	for (const [t, why] of [
+		["Пустая Пустое", "древо за ней пустое"],
+		["С ветками Левое древо", "у неё свои ветки"],
+	]) {
+		await peekTap(page, t, 500);
+		eq((await peekRead(page)).names, [], `у двери «${t}» приоткрывать нечего: ${why}`);
+	}
+
+	// вложенное древо поменялось, пока дверь выбрана
+	await fitTabView(page);
+	await peekDoor(page);
+	await page.evaluate(async () => {
+		const f = window.app.vault.getAbstractFileByPath("03 Resources/Карты/Патристика.md");
+		const text = await window.app.vault.read(f);
+		await window.app.vault.modify(f, text.replace("- Патристика\n", "- Патристика\n\t- Новая ветка наверху\n"));
+	});
+	await page.waitForTimeout(3000);
+	ps = await peekRead(page);
+	eq(ps.names[0], "Новая ветка наверху", "вложенную заметку дописали — приоткрытое перестроилось");
+	eq([ps.names.length, ps.solid], [7, true], "всё ещё шесть веток и «ещё»");
+	eq(await peekOverlaps(page), [], "после перестройки ничего не налезает");
+
+	// «Выровнять» при раскрытой двери: всё остаётся на своих местах
+	await tapButton(page, "Выровнять и показать всю карту");
+	await page.waitForTimeout(800);
+	ps = await peekRead(page);
+	eq([ps.names.length, ps.solid, ps.selected], [7, true, "Патристика"], "«Выровнять»: дверь осталась выбранной, рядом её ветки");
+	eq(await peekOverlaps(page), [], "после «Выровнять» ничего не налезает");
+
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+{
+	console.log("22. 0.6.2: «Уменьшение движения» — приоткрытое сразу, без плавности (iPad, светлая)");
+	const { page, ctx, errors } = await peekOpen({ reducedMotion: "reduce" }, "ipad", "light");
+	await fitTabView(page);
+	await peekCenter(page, "Школы");
+	await peekTap(page, "Школы", 150);
+	const sib0 = await nodeBox(page, "Суфизм");
+	await peekTap(page, "Патристика", 150);
+	let ps = await peekRead(page);
+	const sib1 = await nodeBox(page, "Суфизм");
+	eq([ps.solid, ps.opacity.slice(0, 3)], [true, [1, 1, 1]], "карточки у двери сразу чёткие");
+	check(Math.abs(sib1.y - sib0.y) > 30, "остальные раздвинулись сразу, без плавности");
+	await peekTap(page, "Суфизм", 150);
+	ps = await peekRead(page);
+	eq(ps.names, [], "выбрал соседа — приоткрытое сразу ушло");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+{
+	console.log("22. 0.6.2: приоткрытая дверь на iPhone (тёмная)");
+	const { page, ctx, errors } = await peekOpen({}, "iphone", "dark");
+	await fitTabView(page);
+	await peekTap(page, "Патристика");
+	const ps = await peekRead(page);
+	eq([ps.names.length, ps.solid, ps.onScreen], [7, true, true], "на iPhone: рядом с выбранной дверью её ветки, все целиком на экране");
+	eq(await peekOverlaps(page), [], "и ничего не налезает");
+	await page.screenshot({ path: path.join(out, "22-solid-iphone-dark.png") });
+	const tapAt = await peekCard(page, "Каппадокийцы");
+	await page.touchscreen.tap(tapAt.x, tapAt.y);
+	await page.waitForTimeout(1000);
+	eq((await tabState(page)).title, "Патристика", "касание по приоткрытой ветке — вошёл в древо");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
 await browser.close();
 console.log(`\nпроверок пройдено: ${passed}, не прошло: ${failures.length}`);
 process.exit(failures.length ? 1 : 0);

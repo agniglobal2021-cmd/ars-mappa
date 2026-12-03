@@ -617,9 +617,10 @@ export class MapEditor {
 		return !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 	}
 
-	/** приоткрытое можно показывать: не правим текст, не тянем карточку и не щиплем, не летим */
+	/** приоткрытое можно показывать: не правим текст, не тянем карточку, не летим. Щипок его не трогает:
+	 *  карта в это время едет за пальцами, а раздвигание спорило бы с ними */
 	private peekAllowed(): boolean {
-		return !this.destroyed && !this.editing && !this.flying && this.gesture.kind !== "drag" && this.gesture.kind !== "pinch";
+		return !this.destroyed && !this.editing && !this.flying && this.gesture.kind !== "drag";
 	}
 
 	/** поставить силуэт древа за дверью рядом с ней; false — древа нет или оно пустое */
@@ -2149,11 +2150,15 @@ export class MapEditor {
 
 	private startDrag(node: MapNode, clientX: number, clientY: number, pointerId: number) {
 		if (this.editing) this.stopEditing();
-		this.select(node);
+		// карточку взяли рукой: приоткрытое убираем сразу, а саму карточку держим на месте экрана.
+		// Плавно нельзя: пока карта раздвигалась бы обратно, карточка уезжала бы из-под пальца
+		if (this.peek.isOpen()) this.holdWhile(node, () => this.peek.drop(), null);
 		const c = this.canvas.centerOf(node.id);
-		if (!c) return;
+		if (!c) return this.select(node);
 		const p = this.toStage(clientX, clientY);
+		// жест раньше выбора: пока тянем, выбор двери приоткрытое не поднимает
 		this.gesture = { kind: "drag", id: pointerId, node, grabX: p.x - c.x, grabY: p.y - c.y, startX: c.x, startY: c.y };
+		this.select(node);
 		this.canvas.elementOf(node.id)?.classList.add("is-dragging");
 		this.updateChrome();
 	}

@@ -93,6 +93,11 @@ export class PeekView {
 		return this.cur?.solid && this.host.canvas.peekAmountNow > 0.5 ? this.cur.doorId : null;
 	}
 
+	/** карточки приоткрытого сейчас есть на холсте (хоть бледные контуры, хоть настоящие) */
+	isOpen(): boolean {
+		return !!this.cur;
+	}
+
 	/** приоткрытое занимает место рядом с дверью: раскрыто, раскрывается или закрывается («+» у двери в это время прячется) */
 	active(): boolean {
 		return !!this.cur && (this.cur.solid || this.closing || this.raf !== 0 || this.host.canvas.peekAmountNow > 0);
@@ -172,6 +177,8 @@ export class PeekView {
 			host.canvas.setPeek(null);
 			this.cur = null;
 			this.sync();
+			// закрылось насовсем (а не сразу открылось другое): «+» у двери снова на месте
+			if (!this.raf) host.rest();
 		};
 		const door = this.doorNode(cur.doorId);
 		if (!door || host.canvas.peekAmountNow <= 0) return finish();
