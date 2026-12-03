@@ -2293,7 +2293,7 @@ for (const [device, theme] of [
 	await ctx.close();
 }
 
-// ── 20. 0.6.1: один холст — силуэт древа за дверью, влёт и вылет, «Выше», щипок, «Частью древа…», связи ──
+// ── 20. 0.6.1: один холст — влёт и вылет, «Выше», щипок, «Частью древа…», связи (силуэт за дверью — теперь «приоткрытая дверь», раздел 22) ──
 const CANVAS_VAULT = {
 	"03 Resources/Карты/Мой путь.md": "%% карта %%\n- Мой путь\n\t- Microcosmus\n\t- Macrocosmus\n\t\t- [[Работа]]\n",
 	"03 Resources/Карты/Magnum Opus.md": "%% карта %%\n- Magnum Opus\n\t- Corpus\n\t- Spiritus\n\t\t- [[Патристика]]\n\t\t- Каббала\n\t- Anima\n\t\t- Справедливость ^just01\n",
@@ -2308,6 +2308,7 @@ const tabState = (page) =>
 			title: c.querySelector(".mappa-title")?.textContent ?? null,
 			selected: c.querySelector(".mappa-viewport > .mappa-stage > .mappa-node.is-selected .mappa-text")?.textContent ?? null,
 			ghost: c.querySelectorAll(".mappa-ghost").length,
+			peek: c.querySelectorAll(".mappa-stage > .mappa-node.is-peek").length,
 			up: up ? !up.disabled : null,
 			trail: [...c.querySelectorAll(".mappa-trail button")].map((b) => b.textContent),
 		};
@@ -2331,7 +2332,7 @@ for (const [device, theme] of [
 	["ipad", "light"],
 	["iphone", "dark"],
 ]) {
-	console.log(`20. 0.6.1: один холст — силуэт, влёт, «Выше», щипок, «Частью древа…», связи (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	console.log(`20. 0.6.1: один холст — влёт, «Выше», щипок, «Частью древа…», связи (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
 	const d = devices[device];
 	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true });
 	const page = await ctx.newPage();
@@ -2347,23 +2348,31 @@ for (const [device, theme] of [
 	await page.waitForTimeout(200);
 	await fitTabView(page);
 	let st = await tabState(page);
-	eq([st.title, st.up, st.ghost], ["Magnum Opus", false, 0], "вверху «Выше» — пока некуда; силуэтов на карте нет");
+	eq([st.title, st.up, st.ghost, st.peek], ["Magnum Opus", false, 0, 0], "вверху «Выше» — пока некуда; ни силуэтов, ни приоткрытого на карте нет");
 
-	// выбрал дверь — рядом бледный силуэт её древа, без текста; карта сдвигается, чтобы он был виден
+	// выбрал дверь — рядом настоящие карточки первых веток её древа, с названиями; карта сдвигается, чтобы они были видны
 	await tapTab(page, "Патристика");
-	await page.waitForTimeout(400);
-	const gh = await page.evaluate(() => {
-		const g = window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-ghost");
-		if (!g) return null;
-		const n = g.querySelector(".mappa-node");
-		const r = g.getBoundingClientRect();
-		const vp = window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-viewport").getBoundingClientRect();
-		return { nodes: g.querySelectorAll(".mappa-node").length, full: g.classList.contains("is-full"), clear: getComputedStyle(n).color === "rgba(0, 0, 0, 0)", w: r.width, onScreen: r.left >= vp.left && r.right <= vp.right };
+	await page.waitForTimeout(700);
+	const pk = await page.evaluate(() => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		const cards = [...c.querySelectorAll(".mappa-stage > .mappa-node.is-peek")];
+		const vp = c.querySelector(".mappa-viewport").getBoundingClientRect();
+		return {
+			solid: c.querySelector(".mappa-stage").classList.contains("is-peek-solid"),
+			names: cards.map((n) => n.querySelector(".mappa-text")?.textContent),
+			readable: cards.every((n) => getComputedStyle(n).opacity === "1" && getComputedStyle(n).color !== "rgba(0, 0, 0, 0)"),
+			onScreen: cards.every((n) => {
+				const r = n.getBoundingClientRect();
+				return r.left >= vp.left && r.right <= vp.right && r.top >= vp.top && r.bottom <= vp.bottom;
+			}),
+			ghost: c.querySelectorAll(".mappa-ghost").length,
+		};
 	});
-	check(!!gh && gh.nodes === 4 && !gh.full && gh.clear && gh.w > 20 && gh.onScreen, `у выбранной двери — силуэт её древа без текста (${JSON.stringify(gh)})`);
-	await page.screenshot({ path: path.join(out, `20-ghost-${device}-${theme}.png`) });
+	eq(pk, { solid: true, names: ["Каппадокийцы", "Августин"], readable: true, onScreen: true, ghost: 0 }, "у выбранной двери — настоящие карточки первых веток её древа, с названиями, на экране");
+	await page.screenshot({ path: path.join(out, `20-peek-${device}-${theme}.png`) });
 	await tapTab(page, "Каббала");
-	eq((await tabState(page)).ghost, 0, "выбрал не дверь — силуэт ушёл");
+	await page.waitForTimeout(500);
+	eq((await tabState(page)).peek, 0, "выбрал соседа двери — приоткрытое ушло");
 
 	// «Войти» — влёт; «Выше» — вылет к той же двери
 	await tapTab(page, "Патристика");
@@ -2375,7 +2384,9 @@ for (const [device, theme] of [
 	await tapButton(page, "На древо выше");
 	await page.waitForTimeout(900);
 	st = await tabState(page);
-	eq([st.title, st.selected, st.ghost], ["Magnum Opus", "Патристика", 1], "«Выше»: снова Magnum Opus, выбрана дверь, рядом её силуэт");
+	await page.waitForTimeout(500);
+	st = await tabState(page);
+	eq([st.title, st.selected, st.ghost, st.peek], ["Magnum Opus", "Патристика", 0, 2], "«Выше»: снова Magnum Opus, выбрана дверь, рядом её древо приоткрыто");
 
 	// щипок: развёл пальцы на двери — вошёл; свёл на всю карту — вышел
 	const door = await tabNode(page, "Патристика");

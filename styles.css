@@ -1836,3 +1836,53 @@ body.ars-no-grain .mappa-grain { display: none; }
 
 /* на iPhone справа внизу стоит квадратик «Задачи» — подсказка его не заходит под него */
 .is-phone .mappa-hint { right: 60px; }
+
+/* ───────────── приоткрытая дверь (0.6.2): первые ветки вложенного древа рядом с дверью ───────────── */
+
+/* карточки приоткрытого — настоящие, но только для чтения; насколько видны, решает редактор (--mappa-peek) и место в хвосте (--mappa-fade) */
+.mappa-stage .mappa-node.is-peek {
+	pointer-events: none;
+	opacity: calc(var(--mappa-fade, 1) * var(--mappa-peek, 0));
+	transition: opacity .3s ease, background-color .3s ease, border-color .3s ease, box-shadow .3s ease, color .3s ease;
+}
+.mappa-links path.is-peek-link {
+	opacity: calc(var(--mappa-fade, 1) * var(--mappa-peek, 0));
+	transition: opacity .3s ease;
+}
+/* рядом, но не на самой двери: бледные контуры без текста — «здесь есть древо» */
+.mappa-stage:not(.is-peek-solid) .mappa-node.is-peek {
+	background: transparent;
+	box-shadow: none;
+	border-color: var(--mappa-muted);
+	color: transparent;
+}
+.mappa-stage:not(.is-peek-solid) .mappa-node.is-peek > *:not(.mappa-text) { visibility: hidden; }
+.mappa-stage:not(.is-peek-solid) .mappa-node.is-peek .mappa-text * { color: transparent !important; border-color: transparent !important; background: none !important; }
+.mappa-stage:not(.is-peek-solid) .mappa-links path.is-peek-link { stroke: var(--mappa-muted) !important; }
+/* «ещё 12» — не карточка, а подпись хвоста */
+.mappa-stage .mappa-node.is-peek.is-more {
+	background: transparent;
+	border: 0;
+	box-shadow: none;
+	padding: .1em .5em;
+	min-height: 0;
+	font-size: .8em;
+	font-weight: 400;
+	font-style: italic;
+	color: var(--mappa-muted);
+}
+.mappa-stage:not(.is-peek-solid) .mappa-node.is-peek.is-more { opacity: 0; }
+/* у карточек приоткрытого значки «+N» только показывают, что глубже есть ещё */
+.mappa-node.is-peek .mappa-fold { pointer-events: none; }
+/* у раскрытой двери «+» прячется: новая ветка встала бы поверх чужих карточек, а они только для чтения */
+.mappa-handle { transition: opacity .18s ease; }
+.mappa-editor.is-peeking .mappa-handle { opacity: 0; pointer-events: none; }
+/* «ещё N» — подпись хвоста, читается */
+.mappa-stage.is-peek-solid .mappa-node.is-peek.is-more { opacity: calc(.5 * var(--mappa-peek, 0)); }
+/* при влёте приоткрытое уступает место силуэту */
+.mappa-editor.is-flying .mappa-viewport > .mappa-stage > .mappa-node.is-peek { opacity: 0; }
+.mappa-editor.is-flying .mappa-links path.is-peek-link { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+	.mappa-stage .mappa-node.is-peek,
+	.mappa-links path.is-peek-link { transition: none; }
+}

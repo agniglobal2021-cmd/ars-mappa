@@ -13,6 +13,7 @@ import { FormatPanel } from "./formatPanel";
 import { plainText } from "./inline";
 import { BACK, colIndent, gapV, gapX } from "./layout";
 import { MapDoc, MapNode, editText, sameExtra, splitNote } from "./model";
+import { PeekView, Pt } from "./peek";
 import { DoorInfo, MapCanvas, Rect, doorIcon } from "./render";
 
 export interface EditorHost {
@@ -165,6 +166,7 @@ export class MapEditor {
 	readonly el: HTMLElement;
 	private readonly viewport: HTMLElement;
 	private readonly canvas: MapCanvas;
+	private readonly peek: PeekView;
 	/** печать прямо в карточке (см. cardInput.ts) */
 	private readonly input: CardInput;
 	private readonly titleEl: HTMLElement;
@@ -237,6 +239,18 @@ export class MapEditor {
 			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
 			taskCounts: host.taskCounts ? (d) => host.taskCounts!(d) : undefined,
 			onShown: () => this.catchUp(),
+		});
+		// приоткрытая дверь (0.6.2): первые ветки вложенного древа рядом с выбранной дверью
+		this.peek = new PeekView({
+			canvas: this.canvas,
+			selected: () => this.selected,
+			allowed: () => this.peekAllowed(),
+			targetOf: (n) => this.doorTarget(n),
+			doorDoc: (t) => this.host.doorDoc?.(t) ?? null,
+			reduceMotion: () => this.reduceMotion(),
+			holdWhile: (n, fn, by) => this.holdWhile(n, fn, by),
+			rest: () => this.peekRest(),
+			revealShift: (door, box) => this.revealShift(door, box),
 		});
 
 		this.input = new CardInput({
@@ -340,6 +354,8 @@ export class MapEditor {
 		this.input.detach();
 		if (this.autoPanRaf !== null) cancelAnimationFrame(this.autoPanRaf);
 		for (const c of this.cleanups) c();
+		this.peek.drop();
+		this.dropGhost();
 		this.canvas.destroy();
 		this.el.remove();
 	}
@@ -589,8 +605,9 @@ export class MapEditor {
 		if (this.sheetFor?.mode === "tasks") this.renderSheet();
 	}
 
-	// ── один холст: силуэт древа за дверью, влёт и вылет, «Выше» (0.6.1) ──
+	// ── один холст: влёт и вылет, «Выше» (0.6.1), приоткрытая дверь (0.6.2) ──
 
+	/** силуэт древа за дверью — только на время полёта «Войти» / вылета: камера влетает в него, как в само древо */
 	private ghost: { el: HTMLElement; canvas: MapCanvas; target: string; nodeId: number; k: number; x: number; y: number; w: number; h: number } | null = null;
 	private flying = false;
 	/** щипок «взведён»: отпустишь — войти в дверь или выйти выше */
@@ -600,66 +617,45 @@ export class MapEditor {
 		return !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 	}
 
-	/** у выбранной двери — бледный силуэт её древа рядом; у остальных ничего */
-	private syncGhost() {
-		const sel = this.selected;
-		const target = sel && !sel.isRoot && !this.editing && this.gesture.kind !== "drag" ? this.doorTarget(sel) : null;
-		if (!sel || !target || !this.host.doorDoc) return this.dropGhost();
-		let fresh = false;
-		if (!this.ghost || this.ghost.target !== target || this.ghost.nodeId !== sel.id) {
-			const doc = this.host.doorDoc(target);
-			this.dropGhost();
-			if (!doc) return;
-			const d = this.el.ownerDocument;
-			const el = d.createElement("div");
-			el.className = "mappa-ghost";
-			el.setAttribute("aria-hidden", "true");
-			this.canvas.stage.insertBefore(el, this.canvas.stage.firstChild);
-			const canvas = new MapCanvas(el, { interactive: false });
-			canvas.setDoc(doc);
-			if (!canvas.width || !canvas.height) {
-				el.remove();
-				return;
-			}
-			this.ghost = { el, canvas, target, nodeId: sel.id, k: 1, x: 0, y: 0, w: canvas.width, h: canvas.height };
-			fresh = true;
-		}
-		const g = this.ghost;
+	/** приоткрытое можно показывать: не правим текст, не тянем карточку и не щиплем, не летим */
+	private peekAllowed(): boolean {
+		return !this.destroyed && !this.editing && !this.flying && this.gesture.kind !== "drag" && this.gesture.kind !== "pinch";
+	}
+
+	/** поставить силуэт древа за дверью рядом с ней; false — древа нет или оно пустое */
+	private raiseGhost(sel: MapNode, target: string): boolean {
+		this.dropGhost();
+		const doc = this.host.doorDoc?.(target);
 		const r = this.canvas.rectOf(sel.id);
-		if (!r) return;
+		if (!doc || !r) return false;
+		const d = this.el.ownerDocument;
+		const el = d.createElement("div");
+		el.className = "mappa-ghost";
+		el.setAttribute("aria-hidden", "true");
+		this.canvas.stage.insertBefore(el, this.canvas.stage.firstChild);
+		const canvas = new MapCanvas(el, { interactive: false });
+		canvas.setDoc(doc);
+		if (!canvas.width || !canvas.height) {
+			canvas.destroy();
+			el.remove();
+			return false;
+		}
+		const g = { el, canvas, target, nodeId: sel.id, k: 1, x: 0, y: 0, w: canvas.width, h: canvas.height };
+		this.ghost = g;
 		g.k = Math.min(0.4, 170 / g.h, 300 / g.w);
 		const left = this.canvas.sideOf(sel.id) === -1;
 		// за «+» у карточки: он стоит сбоку, силуэт — дальше
 		const gap = (this.handleSize(this.scale).size + 28) / this.scale;
 		g.x = left ? r.x - gap - g.w * g.k : r.x + r.w + gap;
 		g.y = r.y + r.h / 2 - (g.h * g.k) / 2;
-		g.el.style.left = `${g.x}px`;
-		g.el.style.top = `${g.y}px`;
-		g.el.style.width = `${g.w}px`;
-		g.el.style.height = `${g.h}px`;
-		g.el.style.transform = `scale(${g.k})`;
-		// новый силуэт за краем экрана — чуть сдвинуть карту, чтобы видно было и дверь, и древо за ней
-		if (fresh && !this.flying && this.gesture.kind === "none") this.revealGhost();
-	}
-
-	private revealGhost() {
-		const g = this.ghost;
-		const vw = this.viewport.clientWidth;
-		const vh = this.viewport.clientHeight;
-		const door = g ? this.canvas.rectOf(g.nodeId) : null;
-		if (!g || !door || !vw || !vh) return;
-		const x0 = Math.min(g.x, door.x) * this.scale + this.tx;
-		const x1 = Math.max(g.x + g.w * g.k, door.x + door.w) * this.scale + this.tx;
-		const y0 = Math.min(g.y, door.y) * this.scale + this.ty;
-		const y1 = Math.max(g.y + g.h * g.k, door.y + door.h) * this.scale + this.ty;
-		const pad = 16;
-		let dx = 0;
-		let dy = 0;
-		if (x1 - x0 <= vw - 2 * pad) dx = x0 < pad ? pad - x0 : x1 > vw - pad ? vw - pad - x1 : 0;
-		// не влезают вместе — виден весь силуэт, дверь у края
-		else dx = g.x > door.x ? vw - pad - x1 : pad - x0;
-		if (y1 - y0 <= vh - 2 * pad) dy = y0 < pad ? pad - y0 : y1 > vh - pad ? vh - pad - y1 : 0;
-		if (dx || dy) this.animateView({ tx: this.tx + dx, ty: this.ty + dy, scale: this.scale }, 260);
+		el.style.left = `${g.x}px`;
+		el.style.top = `${g.y}px`;
+		el.style.width = `${g.w}px`;
+		el.style.height = `${g.h}px`;
+		el.style.transform = `scale(${g.k})`;
+		// сначала бледные контуры — наливаются уже при полёте
+		void el.offsetWidth;
+		return true;
 	}
 
 	private dropGhost() {
@@ -721,13 +717,15 @@ export class MapEditor {
 	/** вылетели из древа за выбранной дверью: начать вплотную к её силуэту и отлететь на всю карту */
 	private arriveOut() {
 		const sel = this.selected;
-		if (!sel || !this.ghost || this.reduceMotion()) return;
+		const target = sel ? this.doorTarget(sel) : null;
+		if (!sel || !target || this.reduceMotion() || !this.raiseGhost(sel, target)) return;
 		const end = { tx: this.tx, ty: this.ty, scale: this.scale };
 		const from = this.ghostView();
-		if (!from) return;
+		if (!from) return this.dropGhost();
+		this.peek.drop();
 		this.flying = true;
 		this.el.classList.add("is-flying");
-		this.ghost.el.classList.add("is-full");
+		this.ghost!.el.classList.add("is-full");
 		this.tx = from.tx;
 		this.ty = from.ty;
 		this.scale = from.scale;
@@ -738,6 +736,7 @@ export class MapEditor {
 			this.ghost?.el.classList.remove("is-full");
 			this.animateView(end, 460, () => {
 				this.flying = false;
+				this.dropGhost();
 				this.updateChrome();
 			});
 		});
@@ -849,7 +848,8 @@ export class MapEditor {
 		this.hintEl.textContent = hint;
 		this.renderWhy(sel);
 		this.placeHandles();
-		this.syncGhost();
+		this.peek.sync();
+		this.syncPeekClass();
 		this.format?.refresh();
 	}
 
@@ -1165,6 +1165,8 @@ export class MapEditor {
 	refreshDoors() {
 		if (this.destroyed || this.editing || this.gesture.kind !== "none") return;
 		this.rebuildKeeping(this.selected ?? this.doc.root);
+		// вложенное древо могло поменяться — приоткрытое строится заново
+		this.peek.refresh();
 		this.updateChrome();
 	}
 
@@ -1173,9 +1175,13 @@ export class MapEditor {
 		if (!target || !this.host.onOpenDoor || this.flying) return;
 		this.flush();
 		if (this.selected !== node) this.select(node);
-		const view = this.ghost?.nodeId === node.id ? this.ghostView() : null;
-		if (!view || this.reduceMotion()) return this.host.onOpenDoor(target, node);
-		// влёт: силуэт наливается в карту, остальное бледнеет, камера летит в него
+		this.peek.settle();
+		const view = !this.reduceMotion() && this.raiseGhost(node, target) ? this.ghostView() : null;
+		if (!view) {
+			this.dropGhost();
+			return this.host.onOpenDoor(target, node);
+		}
+		// влёт: силуэт наливается в карту, остальное (и приоткрытое) бледнеет, камера летит в него
 		this.flying = true;
 		this.el.classList.add("is-flying");
 		this.ghost!.el.classList.add("is-full");
@@ -1661,6 +1667,59 @@ export class MapEditor {
 		this.applyTransform();
 	}
 
+	/** выполнить fn и оставить карточку на её месте экрана, сдвинув ещё на by (экранные px).
+	 *  На ходу «+» не ищем место заново — это самое дорогое на большой карте; у двери он и так спрятан (см. peekRest) */
+	private holdWhile(node: MapNode, fn: () => void, by: Pt | null) {
+		const at = this.anchorPoint(node);
+		const before = at && by ? { x: at.x + by.x, y: at.y + by.y } : at;
+		fn();
+		this.holdAt(node, before);
+		if (this.canvas.needsCatchUp()) this.catchUp();
+		this.canvas.stage.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.scale})`;
+	}
+
+	/** приоткрытое улеглось: «+» встаёт на место, у раскрытой двери он спрятан */
+	private peekRest() {
+		if (this.destroyed) return;
+		this.syncPeekClass();
+		this.spots.clear();
+		this.placeHandles();
+	}
+
+	private syncPeekClass() {
+		this.el.classList.toggle("is-peeking", this.peek.active());
+	}
+
+	/** на сколько экранных px сдвинуть карту, чтобы дверь и приоткрытое рядом с ней были видны (box — от угла двери) */
+	private revealShift(door: MapNode, box: Rect): Pt {
+		const r = this.screenRect(door);
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		if (!r || !vw || !vh) return { x: 0, y: 0 };
+		const k = this.scale;
+		const left = this.canvas.sideOf(door.id) === -1;
+		// «+» стоит у двери со стороны ветвей
+		const { size, gap } = this.handleSize();
+		const out = size + gap;
+		const door0 = { x: left ? r.x - out : r.x, y: r.y, w: r.w + out, h: r.h };
+		const peek = { x: r.x + box.x * k, y: r.y + box.y * k, w: box.w * k, h: box.h * k };
+		const x0 = Math.min(door0.x, peek.x);
+		const x1 = Math.max(door0.x + door0.w, peek.x + peek.w);
+		const y0 = Math.min(door0.y, peek.y);
+		const y1 = Math.max(door0.y + door0.h, peek.y + peek.h);
+		const pad = 16;
+		// внизу подсказка и «Задачи» — чуть больше места
+		const bottom = 40;
+		let dx = 0;
+		let dy = 0;
+		if (x1 - x0 <= vw - 2 * pad) dx = x0 < pad ? pad - x0 : x1 > vw - pad ? vw - pad - x1 : 0;
+		// вместе не влезают — дверь у края, приоткрытое во всю ширину
+		else dx = left ? vw - pad - x1 : pad - x0;
+		if (y1 - y0 <= vh - pad - bottom) dy = y0 < pad ? pad - y0 : y1 > vh - bottom ? vh - bottom - y1 : 0;
+		else dy = door0.y < pad ? pad - door0.y : door0.y + door0.h > vh - bottom ? vh - bottom - (door0.y + door0.h) : 0;
+		return { x: Math.round(dx), y: Math.round(dy) };
+	}
+
 	private rebuildKeeping(anchor: MapNode | null) {
 		this.keep(anchor, () => this.canvas.rebuild());
 		this.canvas.setSelected(this.selected?.id ?? null);
@@ -1870,6 +1929,8 @@ export class MapEditor {
 		if ((e.target as Element).closest?.(".mappa-handle")) return;
 		if (e.pointerType === "mouse" && e.button !== 0) return;
 		e.preventDefault();
+		// палец тронул карту: что раздвигалось — дошло до конца, чтобы не спорить с рукой
+		this.peek.settle();
 		try {
 			this.viewport.setPointerCapture(e.pointerId);
 		} catch {
@@ -2037,11 +2098,10 @@ export class MapEditor {
 			this.openDoor(node);
 			return;
 		}
-		// касание силуэта древа за выбранной дверью — войти
-		if (!node && this.ghost && this.selected && this.ghost.nodeId === this.selected.id) {
+		// касание приоткрытых карточек за выбранной дверью — войти (править их можно только там)
+		if (!node && this.selected && this.peek.solidDoorId() === this.selected.id) {
 			const p = this.toStage(e.clientX, e.clientY);
-			const g = this.ghost;
-			if (p.x >= g.x && p.x <= g.x + g.w * g.k && p.y >= g.y && p.y <= g.y + g.h * g.k) return this.openDoor(this.selected);
+			if (this.canvas.peekAt(p.x, p.y)) return this.openDoor(this.selected);
 		}
 		if (!node) {
 			const dbl = now - this.lastTap.t < 350 && Math.hypot(e.clientX - this.lastTap.x, e.clientY - this.lastTap.y) < 30;

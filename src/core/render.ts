@@ -4,7 +4,7 @@
 import { Dir, Fork, Look, StyleDef, Tone, effectiveStyles, resolveLook } from "./deco";
 import { glyph } from "./icons";
 import { InlineContext, renderInline, wikilinksOf } from "./inline";
-import { BACK, LNode, colIndent, layoutMap } from "./layout";
+import { BACK, LNode, LayoutResult, colIndent, layoutMap } from "./layout";
 import { MapDoc, MapNode } from "./model";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -71,6 +71,51 @@ interface Entry {
 	natW?: number;
 	/** область под веткой: её рамка */
 	areaEl?: HTMLElement;
+	/** карточка приоткрытого древа за дверью: чужой узел, только чтение; fade — насколько она прозрачна в хвосте */
+	peek?: { fade: number };
+	/** что уже записано в left и top — повторно не пишем (при плавном движении двигается не всё) */
+	px?: number;
+	py?: number;
+	/** что уже отмечено на карточке (кромка, направление, пояснения) */
+	mark?: string;
+}
+
+/** сколько первых веток вложенного древа показывает приоткрытая дверь и как гаснет хвост */
+export const PEEK_MAX = 6;
+const PEEK_FADES = [1, 1, 1, 0.5, 0.26, 0.14, 0.14];
+
+/** где стоял каждый блок в одной раскладке — чтобы плавно перейти из одной в другую */
+interface LPos {
+	cx: number;
+	cy: number;
+	bx: number;
+	by: number;
+	bw: number;
+	bh: number;
+	w: number;
+	box: { x: number; y: number; w: number; h: number } | null;
+}
+interface Snap {
+	ox: number;
+	oy: number;
+	w: number;
+	h: number;
+	at: Map<LNode, LPos>;
+}
+
+type Inherited = { branch: string; line: Entry["line"]; fork: Fork };
+
+/** приоткрытое древо за дверью: первые ветки вложенного древа рядом с дверью */
+interface Peek {
+	doorId: number;
+	doc: MapDoc;
+	/** свои стили вложенного древа */
+	styles: StyleDef[];
+	ids: number[];
+	lns: LNode[];
+	/** раскладка без приоткрытого и с ним */
+	snap0: Snap | null;
+	snap1: Snap | null;
 }
 
 /** цвет палитры как переменная CSS */
@@ -120,6 +165,16 @@ export class MapCanvas {
 	/** документ, по которому построены нынешние карточки */
 	private builtDoc: MapDoc | null = null;
 	private watcher: ResizeObserver | null = null;
+	/** приоткрытое древо за выбранной дверью; насколько остальные раздвинуты (0…1); чёткое ли оно; видимость призрака */
+	/** пути линий прошлой отрисовки по порядку: при плавном движении они остаются, меняется только форма */
+	private linkEls: SVGPathElement[] = [];
+	private linkKey = new WeakMap<SVGPathElement, string>();
+	private linkNext: SVGPathElement[] = [];
+	private linkSame = true;
+	private svgBox = "";
+	private peek: Peek | null = null;
+	private peekAmount = 0;
+	private peekSolid = false;
 
 	constructor(
 		parent: HTMLElement,
@@ -185,14 +240,17 @@ export class MapCanvas {
 			this.dropAll();
 			return false;
 		}
-		const was = { entries: this.entries, root: this.rootLn, styles: this.styles, counts: this.counts };
+		const was = { entries: this.entries, root: this.rootLn, styles: this.styles, counts: this.counts, peek: this.peek };
 		const keepOld = was.entries.size > 0 && this.builtDoc === doc;
+		// приоткрытое древо живёт и после пересборки: оно строится заново вместе с карточками
+		const peekReq = this.peek ? { doorId: this.peek.doorId, doc: this.peek.doc } : null;
 		this.entries = new Map();
 		this.rootLn = null;
+		this.peek = null;
 		let done = false;
 		let failure: unknown = null;
 		try {
-			done = this.build(doc);
+			done = this.build(doc, peekReq);
 		} catch (err) {
 			failure = err;
 		}
@@ -216,6 +274,7 @@ export class MapCanvas {
 			this.rootLn = was.root;
 			this.styles = was.styles;
 			this.counts = was.counts;
+			this.peek = was.peek;
 		} else {
 			// откатываться не к чему (первая сборка или другой документ): старое убираем, чтобы чужие линии не торчали
 			for (const e of was.entries.values()) {
@@ -223,6 +282,7 @@ export class MapCanvas {
 				e.areaEl?.remove();
 			}
 			this.svg.replaceChildren();
+			this.linkEls = [];
 			this.builtDoc = doc;
 		}
 		if (failure) throw failure;
@@ -236,47 +296,55 @@ export class MapCanvas {
 		}
 		this.entries.clear();
 		this.rootLn = null;
+		this.peek = null;
 		this.builtDoc = null;
 		this.stale = false;
 	}
 
+	/** карточка одной мысли: элемент, запись раскладки; next — что наследуют её ветки */
+	private makeEntry(node: MapNode, inherited: Inherited, over?: Partial<LNode>, peek?: { fade: number }): { entry: Entry; next: Inherited } {
+		const el = this.stage.ownerDocument.createElement("div");
+		this.stage.appendChild(el);
+		const look = this.lookOf(node, !!peek);
+		// цвет и узор линии — у ветки и всего, что на ней, пока глубже не задали свои.
+		// Цвет карточки первого уровня красит и её ветку: красная карточка на охристой ветке пестрит
+		const own = look.lineColor && look.lineColor !== "branch" ? toneVar(look.lineColor) : "";
+		const firstTone = node.depth === 1 && look.color && !node.isNote ? toneVar(look.color) : "";
+		const branch = own || firstTone || inherited.branch || branchColor(node);
+		const line = { pattern: look.linePattern ?? inherited.line.pattern, width: look.lineWidth ?? inherited.line.width };
+		const fork = look.fork ?? inherited.fork;
+		const ln: LNode = {
+			id: node.id,
+			depth: node.depth,
+			w: 0,
+			h: 0,
+			children: [],
+			pos: node.isNote ? null : node.pos,
+			flag: node.parent?.isRoot ? node.side : null,
+			own: node.isNote ? null : node.dir,
+			free: !!node.free && !!node.parent?.isRoot,
+			cx: 0,
+			cy: 0,
+			x: 0,
+			y: 0,
+			side: 0,
+			area: node.deco.area && !node.isNote ? { label: !!node.deco.area.label } : null,
+			...over,
+		};
+		const entry: Entry = { node, el, ln, branch: node.isRoot ? "var(--mappa-ink)" : branch, line, fork, peek };
+		this.entries.set(node.id, entry);
+		this.fill(el, node);
+		// у центра цвет ветки свой у каждой ветки первого уровня, если центр не задал общий
+		return { entry, next: { branch: node.isRoot ? own : branch, line, fork } };
+	}
+
 	/** построить карточки по документу и разложить */
-	private build(doc: MapDoc): boolean {
+	private build(doc: MapDoc, peekReq: { doorId: number; doc: MapDoc } | null): boolean {
 		this.styles = effectiveStyles(doc.styles);
 		this.counts = this.opts.taskCounts?.(doc) ?? null;
-		const make = (node: MapNode, inherited: { branch: string; line: Entry["line"]; fork: Fork }): LNode => {
-			const el = this.stage.ownerDocument.createElement("div");
-			this.stage.appendChild(el);
-			const look = this.lookOf(node);
-			// цвет и узор линии — у ветки и всего, что на ней, пока глубже не задали свои.
-			// Цвет карточки первого уровня красит и её ветку: красная карточка на охристой ветке пестрит
-			const own = look.lineColor && look.lineColor !== "branch" ? toneVar(look.lineColor) : "";
-			const firstTone = node.depth === 1 && look.color && !node.isNote ? toneVar(look.color) : "";
-			const branch = own || firstTone || inherited.branch || branchColor(node);
-			const line = { pattern: look.linePattern ?? inherited.line.pattern, width: look.lineWidth ?? inherited.line.width };
-			const fork = look.fork ?? inherited.fork;
-			const ln: LNode = {
-				id: node.id,
-				depth: node.depth,
-				w: 0,
-				h: 0,
-				children: [],
-				pos: node.isNote ? null : node.pos,
-				flag: node.parent?.isRoot ? node.side : null,
-				own: node.isNote ? null : node.dir,
-				free: !!node.free && !!node.parent?.isRoot,
-				cx: 0,
-				cy: 0,
-				x: 0,
-				y: 0,
-				side: 0,
-				area: node.deco.area && !node.isNote ? { label: !!node.deco.area.label } : null,
-			};
-			const entry: Entry = { node, el, ln, branch: node.isRoot ? "var(--mappa-ink)" : branch, line, fork };
-			this.entries.set(node.id, entry);
-			this.fill(el, node);
-			// у центра цвет ветки свой у каждой ветки первого уровня, если центр не задал общий
-			const next = { branch: node.isRoot ? own : branch, line, fork };
+		const make = (node: MapNode, inherited: Inherited): LNode => {
+			const { entry, next } = this.makeEntry(node, inherited);
+			const ln = entry.ln;
 			// пояснения висят под карточкой; свёрнутые — значком «i»
 			const notes = node.children.filter((c) => c.isNote && c.deco.note !== "folded");
 			if (notes.length) ln.notes = notes.map((c) => make(c, next));
@@ -284,7 +352,140 @@ export class MapCanvas {
 			return ln;
 		};
 		this.rootLn = make(doc.root, { branch: "", line: {}, fork: "curve" });
+		if (peekReq) this.buildPeek(peekReq.doorId, peekReq.doc);
+		if (!this.peek) this.peekAmount = 0;
 		return this.relayout();
+	}
+
+	// ── приоткрытая дверь: первые ветки вложенного древа рядом с дверью ──
+
+	/** карточки первых веток вложенного древа — детьми двери (только в раскладке; в документ они не входят) */
+	private buildPeek(doorId: number, doc: MapDoc): boolean {
+		const door = this.entries.get(doorId);
+		if (!door || door.node.isRoot || door.node.isNote || door.peek) return false;
+		// у двери с собственными ветками в этом древе приоткрывать нечего: место занято
+		if (door.node.children.some((c) => !c.isNote)) return false;
+		const first = doc.root.children.filter((c) => !c.isNote && !c.free);
+		if (!first.length) return false;
+		const shown = first.slice(0, PEEK_MAX);
+		const rest = first.length - shown.length;
+		const peek: Peek = { doorId, doc, styles: effectiveStyles(doc.styles), ids: [], lns: [], snap0: null, snap1: null };
+		this.peek = peek;
+		const nodes: MapNode[] = [...shown];
+		// у каждой ветки значок «+N»: за ней есть ещё
+		for (const n of shown) n.collapsed = true;
+		let more: MapNode | null = null;
+		if (rest > 0) {
+			more = new MapNode(`ещё ${rest}`);
+			more.parent = doc.root;
+			nodes.push(more);
+		}
+		nodes.forEach((node, i) => {
+			const fade = PEEK_FADES[Math.min(i, PEEK_FADES.length - 1)];
+			const over: Partial<LNode> = { pos: null, flag: null, own: null, free: false, area: null, depth: door.ln.depth + 1 };
+			const { entry } = this.makeEntry(node, { branch: "", line: {}, fork: "curve" }, over, { fade });
+			const el = entry.el;
+			el.classList.add("is-peek");
+			if (node === more) {
+				el.classList.add("is-more");
+				entry.branch = "var(--mappa-muted)";
+				el.style.setProperty("--mappa-branch", entry.branch);
+			}
+			el.style.setProperty("--mappa-fade", String(fade));
+			el.setAttribute("aria-hidden", "true");
+			// это не дверь этого древа: значок колоды остаётся, но касание ни к чему не ведёт
+			delete el.dataset.door;
+			peek.ids.push(node.id);
+			peek.lns.push(entry.ln);
+		});
+		return true;
+	}
+
+	private removePeek() {
+		const p = this.peek;
+		if (!p) return;
+		for (const id of p.ids) {
+			const e = this.entries.get(id);
+			e?.el.remove();
+			this.entries.delete(id);
+		}
+		const door = this.entries.get(p.doorId);
+		if (door) door.ln.children = door.ln.children.filter((c) => !p.lns.includes(c));
+		this.peek = null;
+		this.peekAmount = 0;
+	}
+
+	/** показать первые ветки вложенного древа рядом с дверью (null — убрать). false — приоткрывать нечего */
+	setPeek(doorId: number | null, doc?: MapDoc | null): boolean {
+		const had = this.peek;
+		// та же дверь, другое содержимое (заметка поменялась): раздвинутость остаётся
+		const keep = had && had.doorId === doorId ? this.peekAmount : 0;
+		if (had) this.removePeek();
+		let ok = false;
+		if (doorId !== null && doc) ok = this.buildPeek(doorId, doc);
+		this.peekAmount = ok ? keep : 0;
+		if (!ok && !had) return false;
+		// остальные карточки не изменились — мерить достаточно новые
+		const fresh = ok && this.peek ? this.peek.ids.map((id) => this.entries.get(id)).filter((e): e is Entry => !!e) : undefined;
+		this.relayout(ok, fresh);
+		return ok;
+	}
+
+	hasPeek(doorId?: number): boolean {
+		return !!this.peek && (doorId === undefined || this.peek.doorId === doorId);
+	}
+
+	/** как приоткрыто: amount — насколько остальные карточки раздвинуты (0 — на местах, 1 — освободили место),
+	 *  solid — настоящие карточки или бледные контуры, level — видимость (0…1) */
+	setPeekState(s: { amount?: number; solid?: boolean; level?: number }) {
+		if (s.solid !== undefined && s.solid !== this.peekSolid) {
+			this.peekSolid = s.solid;
+			this.stage.classList.toggle("is-peek-solid", s.solid);
+		}
+		if (s.level !== undefined) this.stage.style.setProperty("--mappa-peek", String(Math.max(0, Math.min(1, s.level))));
+		if (s.amount !== undefined) {
+			const a = Math.max(0, Math.min(1, s.amount));
+			if (a !== this.peekAmount) {
+				this.peekAmount = a;
+				if (this.peek?.snap0 && this.peek.snap1) this.commit(this.mixPeek(), true);
+			}
+		}
+	}
+
+	get peekAmountNow(): number {
+		return this.peekAmount;
+	}
+
+	/** рамка приоткрытого в полной раскладке — от левого верхнего угла двери; size — размер самой двери */
+	peekBox(): { box: Rect; door: { w: number; h: number } } | null {
+		const p = this.peek;
+		const door = p ? this.entries.get(p.doorId)?.ln : undefined;
+		const df = p?.snap1 && door ? p.snap1.at.get(door) : undefined;
+		if (!p || !door || !df) return null;
+		const left = df.cx - df.w / 2;
+		const top = df.cy - door.h / 2;
+		let x0 = Infinity;
+		let y0 = Infinity;
+		let x1 = -Infinity;
+		let y1 = -Infinity;
+		for (const n of p.lns) {
+			const f = p.snap1!.at.get(n);
+			if (!f) continue;
+			x0 = Math.min(x0, f.cx - f.w / 2);
+			x1 = Math.max(x1, f.cx + f.w / 2);
+			y0 = Math.min(y0, f.cy - n.h / 2);
+			y1 = Math.max(y1, f.cy + n.h / 2);
+		}
+		if (!isFinite(x0)) return null;
+		return { box: { x: x0 - left, y: y0 - top, w: x1 - x0, h: y1 - y0 }, door: { w: df.w, h: door.h } };
+	}
+
+	/** точка холста среди приоткрытых карточек (с запасом для пальца) */
+	peekAt(x: number, y: number, slop = 8): boolean {
+		const p = this.peek;
+		if (!p) return false;
+		for (const n of p.lns) if (x >= n.x - slop && x <= n.x + n.w + slop && y >= n.y - slop && y <= n.y + n.h + slop) return true;
+		return false;
 	}
 
 	/** как выглядит мысль: стиль и своё оформление */
@@ -293,8 +494,9 @@ export class MapCanvas {
 		return this.counts?.get(id) ?? 0;
 	}
 
-	lookOf(node: MapNode): Look {
-		return resolveLook(node.deco, this.styles);
+	lookOf(node: MapNode, peek = !!this.entries.get(node.id)?.peek): Look {
+		// у приоткрытого древа свои стили — те, что в его заметке
+		return resolveLook(node.deco, peek && this.peek ? this.peek.styles : this.styles);
 	}
 
 	private fill(el: HTMLElement, node: MapNode) {
@@ -448,6 +650,9 @@ export class MapCanvas {
 		// кромка — где приходит линия (у свободного блока линии нет); data-dir — куда растут ветки
 		const dir = e.node.isRoot ? null : e.ln.dir ?? null;
 		const side = e.ln.free ? null : dir;
+		const key = `${side ?? ""}|${dir ?? ""}|${e.ln.free ? 1 : 0}|${e.ln.notes?.length ?? 0}|${e.ln.depth}`;
+		if (e.mark === key) return;
+		e.mark = key;
 		const mark = (el: HTMLElement) => {
 			if (side) el.dataset.side = side === "column" ? "right" : side;
 			else delete el.dataset.side;
@@ -483,19 +688,21 @@ export class MapCanvas {
 		this.relayout(false);
 	}
 
-	/** заново разложить; measure — заново измерить карточки. false — холст скрыт и мерить нечего */
-	relayout(measure = true): boolean {
+	/** заново разложить; measure — заново измерить карточки (only — только эти, остальные не менялись).
+	 *  false — холст скрыт и мерить нечего */
+	relayout(measure = true, only?: Entry[]): boolean {
 		if (!this.rootLn) return false;
 		if (measure) {
 			const fs = parseFloat(getComputedStyle(this.stage).fontSize);
 			this.unit = isFinite(fs) && fs > 0 ? fs : 16;
 			let visible = false;
+			const list = only ?? [...this.entries.values()];
 			// мерить без растяжки до ширины блока
-			for (const e of this.entries.values()) {
+			for (const e of list) {
 				e.el.style.width = "";
 				e.el.style.maxWidth = "";
 			}
-			for (const e of this.entries.values()) {
+			for (const e of list) {
 				e.ln.w = e.el.offsetWidth;
 				e.ln.h = e.el.offsetHeight;
 				e.natW = e.ln.w;
@@ -507,9 +714,24 @@ export class MapCanvas {
 				return false;
 			}
 		}
+		const door = this.peek ? this.entries.get(this.peek.doorId) : undefined;
+		let res: LayoutResult;
+		if (this.peek && door) {
+			// две раскладки: без приоткрытого и с ним; остальные карточки переходят из одной в другую
+			door.ln.children = [];
+			this.peek.snap0 = this.snapshot(this.layoutPass(measure));
+			door.ln.children = this.peek.lns;
+			this.peek.snap1 = this.snapshot(this.layoutPass(measure));
+			res = this.mixPeek();
+		} else res = this.layoutPass(measure);
+		this.commit(res);
+		return true;
+	}
+
+	/** одна раскладка; карточка или пояснение растянуты до ширины блока: текст мог лечь в меньше строк — перемерить */
+	private layoutPass(measure: boolean): LayoutResult {
 		const opts = { unit: this.unit, padding: Math.round(this.unit * 1.25) };
-		let res = layoutMap(this.rootLn, opts);
-		// карточка или пояснение растянуты до ширины блока: текст мог лечь в меньше строк — перемерить
+		let res = layoutMap(this.rootLn!, opts);
 		let again = false;
 		for (const e of this.entries.values()) {
 			if (this.stretch(e) && measure) {
@@ -521,24 +743,106 @@ export class MapCanvas {
 			}
 		}
 		if (again) {
-			res = layoutMap(this.rootLn, opts);
+			res = layoutMap(this.rootLn!, opts);
 			for (const e of this.entries.values()) this.stretch(e);
 		}
+		return res;
+	}
+
+	/** поставить карточки и линии по полям раскладки; quick — только сдвиг (плавное движение): фокус и отметки не трогаем */
+	private commit(res: { width: number; height: number; originX: number; originY: number }, quick = false) {
 		this.width = res.width;
 		this.height = res.height;
 		this.originX = res.originX;
 		this.originY = res.originY;
 		for (const e of this.entries.values()) {
-			e.el.style.left = `${e.ln.x}px`;
-			e.el.style.top = `${e.ln.y}px`;
+			// пишем только то, что сдвинулось: на большой карте карточек сотни, а двигаются не все
+			if (e.px !== e.ln.x) {
+				e.el.style.left = `${e.ln.x}px`;
+				e.px = e.ln.x;
+			}
+			if (e.py !== e.ln.y) {
+				e.el.style.top = `${e.ln.y}px`;
+				e.py = e.ln.y;
+			}
 			this.markSide(e);
 		}
-		this.stage.style.width = `${this.width}px`;
-		this.stage.style.height = `${this.height}px`;
+		const w = `${this.width}px`;
+		const h = `${this.height}px`;
+		if (this.stage.style.width !== w) this.stage.style.width = w;
+		if (this.stage.style.height !== h) this.stage.style.height = h;
 		this.drawAreas();
-		this.drawLinks();
-		this.applyFocus();
-		return true;
+		const rebuilt = this.drawLinks();
+		if (rebuilt || !quick) this.applyFocus();
+	}
+
+	/** где каждый блок в этой раскладке (координаты на холсте и размер холста) */
+	private snapshot(res: LayoutResult): Snap {
+		const at = new Map<LNode, LPos>();
+		const walk = (n: LNode) => {
+			at.set(n, { cx: n.cx, cy: n.cy, bx: n.bx ?? n.cx, by: n.by ?? n.cy, bw: n.bw ?? n.w, bh: n.bh ?? n.h, w: n.w, box: n.areaBox ? { ...n.areaBox } : null });
+			n.notes?.forEach(walk);
+			n.children.forEach(walk);
+		};
+		walk(this.rootLn!);
+		return { ox: res.originX, oy: res.originY, w: res.width, h: res.height, at };
+	}
+
+	/** смесь двух раскладок по peekAmount: поля раскладки каждой карточки; приоткрытые карточки висят на двери.
+	 *  Считаем от центра карты: у каждой раскладки своё начало координат на холсте */
+	private mixPeek(): { width: number; height: number; originX: number; originY: number } {
+		const p = this.peek!;
+		const s0 = p.snap0!;
+		const s1 = p.snap1!;
+		const a = this.peekAmount;
+		const m = (x0: number, x1: number) => (a <= 0 ? x0 : a >= 1 ? x1 : x0 + (x1 - x0) * a);
+		// пока идёт раздвигание, начало координат стоит на месте: карточки, что не двигались от центра, не пишутся заново
+		// (сам холст подгоняется при вызове; в покое — точные начала раскладок)
+		const mid = a > 0 && a < 1;
+		const ox = mid ? Math.max(s0.ox, s1.ox) : a <= 0 ? s0.ox : s1.ox;
+		const oy = mid ? Math.max(s0.oy, s1.oy) : a <= 0 ? s0.oy : s1.oy;
+		const half = (v: number) => Math.round(v * 2) / 2;
+		for (const [n, f1] of s1.at) {
+			const f0 = s0.at.get(n);
+			if (!f0) continue;
+			n.cx = ox + m(f0.cx - s0.ox, f1.cx - s1.ox);
+			n.cy = oy + m(f0.cy - s0.oy, f1.cy - s1.oy);
+			n.bx = ox + m(f0.bx - s0.ox, f1.bx - s1.ox);
+			n.by = oy + m(f0.by - s0.oy, f1.by - s1.oy);
+			n.bw = m(f0.bw, f1.bw);
+			n.bh = m(f0.bh, f1.bh);
+			n.w = f1.w;
+			n.x = half(n.cx - n.w / 2);
+			n.y = half(n.cy - n.h / 2);
+			if (f0.box && f1.box) {
+				n.areaBox = {
+					x: ox + m(f0.box.x - s0.ox, f1.box.x - s1.ox),
+					y: oy + m(f0.box.y - s0.oy, f1.box.y - s1.oy),
+					w: m(f0.box.w, f1.box.w),
+					h: m(f0.box.h, f1.box.h),
+				};
+			} else n.areaBox = a < 0.5 ? f0.box : f1.box;
+		}
+		// приоткрытые: на том же расстоянии от двери, что и в полной раскладке
+		const doorLn = this.entries.get(p.doorId)!.ln;
+		const d1 = s1.at.get(doorLn)!;
+		for (const n of p.lns) {
+			const f1 = s1.at.get(n);
+			if (!f1) continue;
+			n.cx = doorLn.cx + (f1.cx - d1.cx);
+			n.cy = doorLn.cy + (f1.cy - d1.cy);
+			n.bx = doorLn.bx! + (f1.bx - d1.bx);
+			n.by = doorLn.by! + (f1.by - d1.by);
+			n.bw = f1.bw;
+			n.bh = f1.bh;
+			n.w = f1.w;
+			n.x = half(n.cx - n.w / 2);
+			n.y = half(n.cy - n.h / 2);
+			n.areaBox = null;
+		}
+		const width = mid ? Math.max(s0.w + (ox - s0.ox), s1.w + (ox - s1.ox)) : a <= 0 ? s0.w : s1.w;
+		const height = mid ? Math.max(s0.h + (oy - s0.oy), s1.h + (oy - s1.oy)) : a <= 0 ? s0.h : s1.h;
+		return { width: Math.ceil(width), height: Math.ceil(height), originX: ox, originY: oy };
 	}
 
 	/** ширина карточки — ширина её блока с пояснениями; true — растянута */
@@ -590,11 +894,18 @@ export class MapCanvas {
 		}
 	}
 
-	private drawLinks() {
-		while (this.svg.firstChild) this.svg.removeChild(this.svg.firstChild);
-		this.svg.setAttribute("width", String(this.width));
-		this.svg.setAttribute("height", String(this.height));
-		this.svg.setAttribute("viewBox", `0 0 ${this.width} ${this.height}`);
+	/** линии по полям раскладки; true — набор путей поменялся (а не только их форма) */
+	private drawLinks(): boolean {
+		const prev = this.linkEls;
+		this.linkNext = [];
+		this.linkSame = true;
+		const box = `${this.width}x${this.height}`;
+		if (box !== this.svgBox) {
+			this.svgBox = box;
+			this.svg.setAttribute("width", String(this.width));
+			this.svg.setAttribute("height", String(this.height));
+			this.svg.setAttribute("viewBox", `0 0 ${this.width} ${this.height}`);
+		}
 		for (const e of this.entries.values()) {
 			const kids = e.ln.children.filter((c) => !c.free);
 			if (!kids.length) continue;
@@ -613,6 +924,14 @@ export class MapCanvas {
 				else this.drawFork(e, dir, list);
 			}
 		}
+		const next = this.linkNext;
+		const same = this.linkSame && prev.length === next.length;
+		if (!same) {
+			while (this.svg.firstChild) this.svg.removeChild(this.svg.firstChild);
+			for (const path of next) this.svg.appendChild(path);
+		}
+		this.linkEls = next;
+		return !same;
 	}
 
 	/** вид линии: цвет, толщина (от глубины родителя и своей), узор */
@@ -637,13 +956,35 @@ export class MapCanvas {
 	}
 
 	private addPath(d: Path, s: { style: string; pattern?: string }, ids: number[], cls?: string) {
+		const idsKey = ids.join(",");
+		// линия к приоткрытой карточке: бледнеет вместе с ней
+		let fade = "";
+		if (this.peek) {
+			const fades = ids.map((id) => this.entries.get(id)?.peek?.fade).filter((f): f is number => f !== undefined);
+			if (fades.length) fade = String(Math.max(...fades));
+		}
+		const key = `${s.style}|${s.pattern ?? ""}|${idsKey}|${cls ?? ""}|${fade}`;
+		const dStr = d.toString();
+		const old = this.linkEls[this.linkNext.length];
+		// тот же путь, что и в прошлый раз, — меняется только форма, и то если сдвинулся
+		if (old && this.linkKey.get(old) === key) {
+			if (old.getAttribute("d") !== dStr) old.setAttribute("d", dStr);
+			this.linkNext.push(old);
+			return;
+		}
+		this.linkSame = false;
 		const path = this.svg.ownerDocument.createElementNS(SVG_NS, "path");
-		path.setAttribute("d", d.toString());
+		path.setAttribute("d", dStr);
 		path.setAttribute("style", s.style);
 		if (s.pattern) path.dataset.pattern = s.pattern;
-		path.dataset.ids = ids.join(",");
+		path.dataset.ids = idsKey;
 		if (cls) path.classList.add(cls);
-		this.svg.appendChild(path);
+		if (fade) {
+			path.classList.add("is-peek-link");
+			path.style.setProperty("--mappa-fade", fade);
+		}
+		this.linkKey.set(path, key);
+		this.linkNext.push(path);
 	}
 
 	/** развилка вправо, влево, вниз или вверх: из середины стороны блока родителя к блокам веток */
@@ -789,11 +1130,13 @@ export class MapCanvas {
 		}
 		this.stage.classList.toggle("is-focus", !!keep);
 		for (const e of this.entries.values()) {
+			// приоткрытое древо гаснет и светится само, а не вместе с фокусом
+			if (e.peek) continue;
 			const dim = !!keep && !keep.has(e.node.id);
 			e.el.classList.toggle("is-dim", dim);
 			e.areaEl?.classList.toggle("is-dim", dim);
 		}
-		this.svg.querySelectorAll<SVGPathElement>("path[data-ids]").forEach((p) => {
+		this.svg.querySelectorAll<SVGPathElement>("path[data-ids]:not(.is-peek-link)").forEach((p) => {
 			const ids = (p.dataset.ids ?? "").split(",").map(Number);
 			p.classList.toggle("is-dim", !!keep && !ids.some((id) => keep!.has(id)));
 		});
@@ -853,7 +1196,7 @@ export class MapCanvas {
 		let best: MapNode | null = null;
 		let bestDist = Infinity;
 		for (const e of this.entries.values()) {
-			if (skip?.(e.node)) continue;
+			if (e.peek || skip?.(e.node)) continue;
 			const { x: nx, y: ny, w, h } = e.ln;
 			if (x < nx - slop || x > nx + w + slop || y < ny - slop || y > ny + h + slop) continue;
 			const dx = Math.max(nx - x, 0, x - (nx + w));
@@ -875,7 +1218,7 @@ export class MapCanvas {
 	}
 
 	visibleNodes(): MapNode[] {
-		return [...this.entries.values()].map((e) => e.node);
+		return [...this.entries.values()].filter((e) => !e.peek).map((e) => e.node);
 	}
 }
 
