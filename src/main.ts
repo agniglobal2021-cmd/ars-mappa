@@ -38,6 +38,7 @@ import { pillField, refreshPills, registerPills } from "./obsidian/pills";
 import { revealInView, mapField } from "./obsidian/livePreview";
 import { MapIndex } from "./obsidian/mapIndex";
 import { MAP_VIEW, MapView } from "./obsidian/mapView";
+import { Attacher } from "./obsidian/attach";
 import { Merger } from "./obsidian/merge";
 import { MapModal, freePath } from "./obsidian/modal";
 import { registerReading } from "./obsidian/reading";
@@ -87,6 +88,8 @@ export default class MappaPlugin extends Plugin {
 	readonly binder = new Binder(this);
 	/** «Влить» (0.6.2): древо за дверью становится частью карты */
 	readonly merger = new Merger(this);
+	/** окна заметок и картинки на карте, «Прикрепить» (0.6.3) */
+	readonly attacher = new Attacher(this);
 	/** открытые правки во весь экран — им говорят, что двери и входы поменялись */
 	readonly sessions = new Set<MapSession<MapTarget>>();
 	/** вклейки на экране — перерисовать, когда двери поменялись */
@@ -261,6 +264,11 @@ export default class MappaPlugin extends Plugin {
 		this.addSettingTab(new MappaSettingTab(this.app, this));
 
 		this.registerEvent(this.index.on("changed", () => this.onIndexChanged()));
+		// окна заметок на картах: заметку поправили — её начало в окнах рисуется заново (0.6.3)
+		this.registerEvent(this.app.vault.on("modify", (f) => f instanceof TFile && this.embedsChanged(f.path, false)));
+		this.registerEvent(this.app.vault.on("create", (f) => f instanceof TFile && this.embedsChanged(f.path, true)));
+		this.registerEvent(this.app.vault.on("delete", (f) => this.embedsChanged(f.path, true)));
+		this.registerEvent(this.app.vault.on("rename", (f, old) => this.embedsChanged(old, true)));
 		this.app.workspace.onLayoutReady(() => {
 			// Obsidian мог поставить styles.css уже после загрузки плагина — проверить ещё раз
 			this.styles.check();
@@ -283,6 +291,7 @@ export default class MappaPlugin extends Plugin {
 	}
 
 	onunload() {
+		if (this.embedTimer !== null) window.clearTimeout(this.embedTimer);
 		this.unloading = true;
 		for (const a of this.mapActionEls) a.remove();
 		this.mapActionEls.clear();
@@ -654,6 +663,23 @@ export default class MappaPlugin extends Plugin {
 				this.mapActionEls.delete(have);
 			}
 		});
+	}
+
+	private embedTimer: number | null = null;
+	private embedFiles = false;
+
+	/** заметки или картинки для окон на картах поменялись — перерисовать окна (не чаще раза в ~⅓ с) */
+	private embedsChanged(path: string, files: boolean) {
+		this.attacher.forget(path);
+		this.embedFiles ||= files;
+		if (this.embedTimer !== null) return;
+		this.embedTimer = window.setTimeout(() => {
+			this.embedTimer = null;
+			const all = this.embedFiles;
+			this.embedFiles = false;
+			for (const s of this.sessions) s.refreshWindows(all);
+			for (const f of this.figures) f.refreshWindows(all);
+		}, 350);
 	}
 
 	private onIndexChanged() {

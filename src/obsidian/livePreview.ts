@@ -95,6 +95,8 @@ export function mapField(plugin: MappaPlugin): Extension {
 				onOpenLink: (href, internal) => plugin.openLink(href, internal, sourcePath),
 				linkExists: (t) => plugin.linkExists(t, sourcePath),
 				doorOf: (t) => plugin.doorInfo(t, sourcePath),
+			embedOf: (t) => plugin.attacher.info(t, sourcePath),
+			fillWindow: (b, t) => plugin.attacher.fill(b, t, sourcePath),
 				taskCounts: (d) => plugin.binder?.taskCounts(d, sourcePath) ?? new Map(),
 				onOpenDoor: (t, path) => {
 					if (file) void plugin.openDoorFrom(file, index, doc, path, t);

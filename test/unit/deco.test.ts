@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { effectiveStyles, parseMarks, plainLook, resolveLook, toggleWrap, tokenize, wrapsOf } from "../../src/core/deco";
+import { decoTokens, effectiveStyles, parseMarks, plainLook, resolveLook, toggleWrap, tokenize, wrapsOf } from "../../src/core/deco";
 import { editText, splitNote } from "../../src/core/model";
 import { findMapBlocks, parseList, parseMapAt, replaceMapBlock, serializeDoc } from "../../src/core/parse";
 
@@ -158,5 +158,32 @@ describe("0.4.1: отмены поверх стиля и прощённые ош
 	it("«+N» у свёрнутой ветки — без пояснений", () => {
 		const doc = parseList(["- Центр", "\t- мысль", "\t\t- пояснение %%@пояснение%%", "\t\t- ветка", "\t\t\t- лист"]);
 		expect(doc.root.children[0].countDescendants()).toBe(2);
+	});
+});
+
+describe("0.6.3: размер уголком — ширина и высота", () => {
+	it("читает и пишет ширину и высоту", () => {
+		const m = parseMarks("> ширина:360 высота:240 цвет:охра");
+		expect(m.deco.box).toEqual({ w: 360, h: 240 });
+		expect(m.deco.unknown).toBeUndefined();
+		expect(decoTokens(m.deco)).toEqual(["цвет:охра", "ширина:360", "высота:240"]);
+	});
+	it("только ширина — у обычной мысли", () => {
+		const m = parseMarks("ширина:200");
+		expect(m.deco.box).toEqual({ w: 200 });
+		expect(decoTokens(m.deco)).toEqual(["ширина:200"]);
+	});
+	it("за пределами — подрезается, мусор — незнакомое слово", () => {
+		expect(parseMarks("ширина:5").deco.box).toEqual({ w: 80 });
+		expect(parseMarks("высота:9999").deco.box).toEqual({ h: 1200 });
+		const bad = parseMarks("ширина:широко");
+		expect(bad.deco.box).toBeUndefined();
+		expect(bad.deco.unknown).toEqual(["ширина:широко"]);
+	});
+	it("строка карты сохраняет размер при разборе и записи", () => {
+		const doc = parseList(["- Центр", "\t- ![[Заказы]] %%@> ширина:320 высота:200%%"], { title: "Т", defaultUseTab: true });
+		const n = doc.root.children[0];
+		expect(n.deco.box).toEqual({ w: 320, h: 200 });
+		expect(serializeDoc(doc).join("\n")).toContain("- ![[Заказы]] %%@> ширина:320 высота:200%%");
 	});
 });

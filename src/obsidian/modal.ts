@@ -136,6 +136,28 @@ export class VaultStore implements SessionStore<MapTarget> {
 		return this.plugin.merger.finish(from, token, result, doorBid, doorPath);
 	}
 
+	// ── вложения (0.6.3) ──
+
+	embedOf(target: string, from: MapTarget) {
+		return this.plugin.attacher.info(target, from.file?.path ?? "");
+	}
+
+	fillWindow(body: HTMLElement, target: string, from: MapTarget) {
+		this.plugin.attacher.fill(body, target, from.file?.path ?? "");
+	}
+
+	pickNote(from: MapTarget) {
+		return this.plugin.attacher.pickNote(from.file?.path ?? "");
+	}
+
+	createNote(from: MapTarget, name: string) {
+		return this.plugin.attacher.createNote(name, from.file?.path ?? "");
+	}
+
+	pickImage(from: MapTarget) {
+		return this.plugin.attacher.pickImage(from.file?.path ?? "");
+	}
+
 	unMerge(token: string) {
 		void this.plugin.merger.undo(token);
 	}
@@ -208,6 +230,13 @@ export class MapModal extends Modal {
 			// окно поверх: картинка открывается во вкладке под ним — видно после «Готово»
 			onSaveImage: async (png, title, ref) => `${await m.plugin.saveMapImage(png, title, ref.file?.path ?? "")} — во вкладке под этим окном`,
 			onError: (message) => new Notice(`Mappa: ${message}`),
+			// окно заметки на карте: правка закрывается, заметка открывается вкладкой
+			onOpenEmbed: (target, ref) => {
+				m.closedBy = { kind: "link" };
+				const saved = m.session?.close() ?? Promise.resolve();
+				this.close();
+				void saved.then(() => m.plugin.attacher.open(target, ref.file?.path ?? ""));
+			},
 			// задача из списка ветки: окно закрывается, заметка открывается на строке задачи
 			onOpenTask: (task) => {
 				m.closedBy = { kind: "link" };

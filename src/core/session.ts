@@ -8,7 +8,7 @@ import { EditorOptions, MapEditor, TrailItem } from "./editor";
 import { GraftResult } from "./graft";
 import { plainText } from "./inline";
 import { MapDoc, MapNode } from "./model";
-import { DoorInfo } from "./render";
+import { DoorInfo, EmbedInfo } from "./render";
 
 /** древо, из которого дверь ведёт сюда */
 export interface Entrance<R> {
@@ -54,6 +54,12 @@ export interface SessionStore<R> {
 	merged?(from: R, token: string, result: GraftResult, doorBid: string | null, doorPath: number[]): Promise<boolean>;
 	/** «Влить» отменили: вернуть заметку и ссылки */
 	unMerge?(token: string): void;
+	// ── вложения (0.6.3) ──
+	embedOf?(target: string, from: R): EmbedInfo | null;
+	fillWindow?(body: HTMLElement, target: string, from: R): void;
+	pickNote?(from: R): Promise<string | null>;
+	createNote?(from: R, name: string): Promise<string | null>;
+	pickImage?(from: R): Promise<string | null>;
 }
 
 export interface SessionHost<R> {
@@ -67,6 +73,8 @@ export interface SessionHost<R> {
 	onError?(message: string): void;
 	/** открыть заметку с задачей (из списка задач ветки) */
 	onOpenTask?(task: BranchTask): void;
+	/** открыть то, что в окне на карте (заметку или картинку) */
+	onOpenEmbed?(target: string, from: R): void;
 }
 
 /** древо, которое уже было на пути сюда */
@@ -195,6 +203,12 @@ export class MapSession<R> {
 		this.renderEntrances();
 	}
 
+	/** заметки в окнах поменялись; files — файлы появились или исчезли */
+	refreshWindows(files = false) {
+		if (this.closed || this.busy) return;
+		this.editor?.refreshWindows(files);
+	}
+
 	/** открыто ли это древо сейчас */
 	shows(match: (ref: R) => boolean): boolean {
 		const cur = this.current;
@@ -270,6 +284,12 @@ export class MapSession<R> {
 					: undefined,
 				onUndoMerge: store.unMerge ? (token) => store.unMerge!(token) : undefined,
 				saveNow: () => this.saveNow(),
+				embedOf: store.embedOf ? (t) => store.embedOf!(t, ref) : undefined,
+				fillWindow: store.fillWindow ? (b, t) => store.fillWindow!(b, t, ref) : undefined,
+				onOpenEmbed: this.host.onOpenEmbed ? (t) => this.host.onOpenEmbed!(t, ref) : undefined,
+				pickNote: store.pickNote ? () => store.pickNote!(ref) : undefined,
+				createNote: store.createNote ? (name) => store.createNote!(ref, name) : undefined,
+				pickImage: store.pickImage ? () => store.pickImage!(ref) : undefined,
 				linkOf: store.nodeLink
 					? (node) => {
 							const l = store.nodeLink!(ref, node);

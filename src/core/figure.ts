@@ -4,7 +4,7 @@
 import { mapImage } from "./exportImage";
 import { plainText } from "./inline";
 import { MapDoc } from "./model";
-import { DoorInfo, MapCanvas } from "./render";
+import { DoorInfo, EmbedInfo, MapCanvas } from "./render";
 
 export interface FigureHost {
 	/** открыть правку во весь экран */
@@ -15,6 +15,9 @@ export interface FigureHost {
 	linkExists?(target: string): boolean;
 	/** ведёт ли ссылка в отдельное древо */
 	doorOf?(target: string): DoorInfo | null;
+	/** вставка ![[…]] на карте: окно заметки или картинка (0.6.3) */
+	embedOf?(target: string): EmbedInfo | null;
+	fillWindow?(body: HTMLElement, target: string): void;
 	/** войти в древо за дверью; path — где дверь на этой карте */
 	onOpenDoor?(target: string, path: number[]): void;
 	/** «Сохранить картинкой»: PNG карты */
@@ -75,6 +78,8 @@ export class MapFigure {
 			linkExists: host.linkExists,
 			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
 			taskCounts: host.taskCounts ? (doc) => host.taskCounts!(doc) : undefined,
+			embedOf: host.embedOf ? (t) => host.embedOf!(t) : undefined,
+			fillWindow: host.fillWindow ? (b, t) => host.fillWindow!(b, t) : undefined,
 		});
 
 		// касание ловим сами и гасим touchend: иначе iPad ставит курсор в заметку рядом с вклейкой,
@@ -214,6 +219,13 @@ export class MapFigure {
 		if (this.destroyed || !this.rendered) return;
 		this.canvas.rebuild();
 		this.refit(false);
+	}
+
+	/** заметки в окнах поменялись; files — файлы появились или исчезли */
+	refreshWindows(files = false) {
+		if (this.destroyed || !this.rendered || !this.canvas.hasEmbeds()) return;
+		if (files) this.refresh();
+		else this.canvas.refreshWindows();
 	}
 
 	setDoc(doc: MapDoc) {

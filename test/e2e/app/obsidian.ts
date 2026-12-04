@@ -257,6 +257,25 @@ export class Vault extends Events {
 	getAbstractFileByPath(path: string) {
 		return this.files.get(path) ?? null;
 	}
+	/** все файлы: заметки, картинки и прочие */
+	getFiles(): TFile[] {
+		return [...this.files.values()].filter((f): f is TFile => f instanceof TFile);
+	}
+	private urls = new Map<string, string>();
+	/** адрес картинки для <img>: на стенде — blob из двоичных данных */
+	getResourcePath(f: TFile): string {
+		const b = this.binary.get(f.path);
+		if (!b) return `app://local/${encodeURI(f.path)}`;
+		const key = `${f.path}@${f.stat.mtime}`;
+		let u = this.urls.get(key);
+		if (!u) {
+			const ext = f.extension.toLowerCase();
+			const type = ext === "svg" ? "image/svg+xml" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : `image/${ext}`;
+			u = URL.createObjectURL(new Blob([b], { type }));
+			this.urls.set(key, u);
+		}
+		return u;
+	}
 	getMarkdownFiles(): TFile[] {
 		return [...this.files.values()].filter((f): f is TFile => f instanceof TFile && f.extension === "md");
 	}
@@ -283,6 +302,17 @@ export class Vault extends Events {
 	}
 }
 
+/** телефон или планшет — как на стенде: класс is-phone у body ставит iPhone */
+export const Platform = {
+	get isPhone() {
+		return document.body.classList.contains("is-phone");
+	},
+	isMobile: true,
+	get isTablet() {
+		return !document.body.classList.contains("is-phone");
+	},
+};
+
 export function normalizePath(p: string) {
 	return p.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/|\/$/g, "") || "/";
 }
@@ -299,7 +329,11 @@ class MetadataCache extends Events {
 	getFirstLinkpathDest(linkpath: string, _source: string): TFile | null {
 		const lp = linkpath.replace(/\.md$/, "");
 		const all = this.vault.getMarkdownFiles();
-		return all.find((f) => f.path.replace(/\.md$/, "") === lp) ?? all.find((f) => f.basename === lp.split("/").pop()) ?? null;
+		const md = all.find((f) => f.path.replace(/\.md$/, "") === lp) ?? all.find((f) => f.basename === lp.split("/").pop()) ?? null;
+		if (md) return md;
+		// картинки и прочие файлы — по пути или имени с расширением
+		const any = this.vault.getFiles().filter((f) => f.extension !== "md");
+		return any.find((f) => f.path === linkpath) ?? any.find((f) => f.name === linkpath.split("/").pop()) ?? null;
 	}
 	fileToLinktext(file: TFile, _source: string, _omit?: boolean) {
 		const same = this.vault.getMarkdownFiles().filter((f) => f.basename === file.basename);
@@ -314,6 +348,12 @@ class FileManager {
 	/** папка вложений из настроек «Файлы и ссылки» */
 	attachments = "06 Other/Archive/Files";
 	constructor(private readonly app: App) {}
+	/** куда ложатся новые заметки: «в ту же папку, что и текущая» */
+	getNewFileParent(source: string): TFolder {
+		const dir = source.includes("/") ? source.slice(0, source.lastIndexOf("/")) : "";
+		const f = dir ? this.app.vault.getAbstractFileByPath(dir) : this.app.vault.root;
+		return f instanceof TFolder ? f : this.app.vault.root;
+	}
 	async getAvailablePathForAttachment(name: string, _source?: string): Promise<string> {
 		const dot = name.lastIndexOf(".");
 		const base = dot > 0 ? name.slice(0, dot) : name;
@@ -642,8 +682,11 @@ class Workspace extends Events {
 		this.setActiveLeaf(leaf);
 		return leaf;
 	}
-	getLeaf(newLeaf?: boolean | string): WorkspaceLeaf {
+	/** сколько раз просили вкладку рядом (split) — стенд проверяет, что окно открылось справа от карты */
+	splits = 0;
+	getLeaf(newLeaf?: boolean | string, _dir?: string): WorkspaceLeaf {
 		if (!newLeaf && this.activeLeaf) return this.activeLeaf;
+		if (newLeaf === "split") this.splits++;
 		return this.add();
 	}
 	getMostRecentLeaf() {

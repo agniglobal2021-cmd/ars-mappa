@@ -16,6 +16,7 @@
 //   свободно — блок ни с чем не связан (пункт первого уровня после древа)
 //   пояснение, пояснение:свёрнуто — мысль-наклейка без линии
 //   область:охра«Подпись»  — цветной фон под веткой с подписью
+//   ширина:360 высота:240  — размер, заданный уголком (в точках карты); без них размер сам
 // Незнакомые слова (от будущих версий) сохраняются как есть.
 //
 // Стили описываются один раз — блоком в начале карты, сразу под `%% карта %%`:
@@ -133,6 +134,8 @@ export interface Deco extends Look {
 	note?: "open" | "folded";
 	/** цветная область под веткой */
 	area?: { color?: Tone; label?: string };
+	/** размер, заданный уголком: ширина и (у окон и картинок) высота, в точках карты */
+	box?: { w?: number; h?: number };
 	/** незнакомые слова — как были */
 	unknown?: string[];
 }
@@ -291,6 +294,14 @@ function readToken(tok: string, d: Deco): boolean {
 			}
 			return ok;
 		}
+		case "ширина":
+		case "высота": {
+			const n = /^\d{1,4}$/.test(v) ? Number(v) : NaN;
+			if (!isFinite(n)) return false;
+			const lim = key === "ширина" ? BOX_W : BOX_H;
+			d.box = { ...d.box, [key === "ширина" ? "w" : "h"]: clampBox(n, lim) };
+			return true;
+		}
 		case "пояснение":
 			d.note = v === "свёрнуто" || v === "свернуто" ? "folded" : "open";
 			return true;
@@ -311,6 +322,14 @@ function readToken(tok: string, d: Deco): boolean {
 		}
 	}
 	return false;
+}
+
+/** пределы размера уголком, в точках карты */
+export const BOX_W = { min: 80, max: 1200 };
+export const BOX_H = { min: 48, max: 1200 };
+
+export function clampBox(n: number, lim: { min: number; max: number }): number {
+	return Math.round(Math.min(lim.max, Math.max(lim.min, n)));
 }
 
 export interface ParsedMarks {
@@ -385,6 +404,8 @@ export function decoTokens(d: Deco): string[] {
 		const l = d.area.label ? `«${d.area.label.replace(/[«»%]/g, "")}»` : "";
 		out.push(c || l ? `область:${c}${l}` : "область");
 	}
+	if (d.box?.w) out.push(`ширина:${Math.round(d.box.w)}`);
+	if (d.box?.h) out.push(`высота:${Math.round(d.box.h)}`);
 	if (d.unknown) out.push(...d.unknown);
 	return out;
 }
@@ -396,6 +417,7 @@ export function isEmptyDeco(d: Deco): boolean {
 export function cloneDeco(d: Deco): Deco {
 	const c: Deco = { ...d };
 	if (d.area) c.area = { ...d.area };
+	if (d.box) c.box = { ...d.box };
 	if (d.unknown) c.unknown = [...d.unknown];
 	return c;
 }

@@ -1897,3 +1897,119 @@ body.ars-no-grain .mappa-grain { display: none; }
 	.mappa-stage .mappa-node.is-peek,
 	.mappa-links path.is-peek-link { transition: none; }
 }
+
+/* ── 0.6.3: окна заметок и картинки на карте, размер уголком ── */
+
+/* окно заметки: шапка с названием, ниже начало заметки; размер задан (по умолчанию или уголком) */
+.mappa-node.is-window {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 0;
+	padding: 0;
+	overflow: hidden;
+	font-weight: 400;
+	line-height: 1.35;
+}
+.mappa-node.is-window > .mappa-icon,
+.mappa-node.is-window > .mappa-check { display: none; }
+.mappa-win-head {
+	display: flex;
+	align-items: center;
+	gap: .4em;
+	flex: none;
+	padding: .38em .65em .34em;
+	font-weight: 700;
+	font-size: .95em;
+	border-bottom: 1px solid var(--mappa-frame);
+	background-color: color-mix(in srgb, var(--mappa-branch) 10%, var(--mappa-card));
+	white-space: nowrap;
+	overflow: hidden;
+}
+.mappa-win-title { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.mappa-win-icon { flex: none; }
+.mappa-win-icon path { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: square; }
+.mappa-win-body {
+	display: block;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: hidden;
+	padding: .4em .65em .5em;
+	font-size: .82em;
+	color: var(--mappa-ink);
+	-webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.6em), transparent);
+	mask-image: linear-gradient(to bottom, #000 calc(100% - 1.6em), transparent);
+	pointer-events: none;
+}
+.mappa-win-body > :first-child { margin-top: 0; }
+.mappa-win-body :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, pre, table) { margin: 0 0 .45em; }
+.mappa-win-body :is(h1, h2, h3, h4, h5, h6) { font-size: 1.05em; line-height: 1.25; }
+.mappa-win-body :is(ul, ol) { padding-left: 1.2em; }
+.mappa-win-body img { max-width: 100%; height: auto; }
+.mappa-win-body .mappa-win-empty { color: var(--mappa-faint, var(--text-faint)); font-style: italic; }
+.mappa-node.is-window.is-missing .mappa-win-body { color: var(--text-faint); font-style: italic; }
+
+/* картинка на карте: рамкой, как картинки темы */
+.mappa-node.is-picture {
+	padding: 3px;
+	gap: 0;
+	overflow: hidden;
+	align-items: stretch;
+}
+.mappa-node.is-picture > .mappa-icon,
+.mappa-node.is-picture > .mappa-check { display: none; }
+.mappa-pic { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.mappa-pic img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; -webkit-user-drag: none; }
+.mappa-pic.is-missing {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: .5em;
+	font-size: .8em;
+	color: var(--text-faint);
+	font-style: italic;
+	border: 1px dashed var(--mappa-frame);
+	text-align: center;
+}
+
+/* строка вставки видна только при правке: тогда окно и картинка прячутся */
+.mappa-node:is(.is-window, .is-picture) > .mappa-embed-src { display: none; }
+.mappa-node:is(.is-window, .is-picture).is-editing > :is(.mappa-win-head, .mappa-win-body, .mappa-pic) { display: none; }
+.mappa-node:is(.is-window, .is-picture).is-editing > .mappa-embed-src { display: block; padding: .4em .65em; }
+
+/* уголок: тянуть — размер карточки; двойное касание — размер снова сам */
+.mappa-resize {
+	position: absolute;
+	width: 18px;
+	height: 18px;
+	z-index: 3;
+	touch-action: none;
+	cursor: nwse-resize;
+	display: none;
+}
+.mappa-resize::before {
+	content: "";
+	position: absolute;
+	right: 2px;
+	bottom: 2px;
+	width: 10px;
+	height: 10px;
+	border-right: 3px solid var(--mappa-ink);
+	border-bottom: 3px solid var(--mappa-ink);
+	background: none;
+}
+/* зона касания — 44 точки */
+.mappa-resize::after { content: ""; position: absolute; inset: -13px; }
+.mappa-resize.is-shown { display: block; }
+.mappa-resize.is-active::before { border-color: var(--interactive-accent, var(--mappa-ink)); }
+.mappa-pv { display: block; margin: 0 0 .22em; overflow-wrap: anywhere; }
+.mappa-pv-h { font-weight: 700; font-size: 1.04em; margin-bottom: .3em; }
+.mappa-pv-li, .mappa-pv-task { position: relative; padding-left: .9em; }
+.mappa-pv-mark { position: absolute; left: 0; width: .9em; opacity: .75; }
+.mappa-pv-task .mappa-pv-mark { font-size: .95em; }
+.mappa-pv.is-done .mappa-pv-text { text-decoration: line-through; opacity: .6; }
+.mappa-pv-q { border-left: 2px solid var(--mappa-frame); padding-left: .5em; font-style: italic; }
+
+/* лист узла: «Прикрепить» — три кнопки в ряд */
+.mappa-sheet-label { font-size: .78em; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin: .5em 0 .25em; }
+.mappa-sheet-attach { display: flex; flex-wrap: wrap; gap: 6px; }
+.mappa-sheet-attach > .mappa-sheet-item { flex: 1 1 auto; margin: 0; }

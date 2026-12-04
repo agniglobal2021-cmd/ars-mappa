@@ -8,7 +8,7 @@
 import { BranchTask, carryIds } from "./binding";
 import { plural } from "./board";
 import { CardInput } from "./cardInput";
-import { Dir, effectiveStyles } from "./deco";
+import { BOX_H, BOX_W, Dir, clampBox, effectiveStyles } from "./deco";
 import { mapImage } from "./exportImage";
 import { FormatPanel } from "./formatPanel";
 import { GraftResult, graftAt } from "./graft";
@@ -16,7 +16,7 @@ import { plainText } from "./inline";
 import { BACK, colIndent, gapV, gapX } from "./layout";
 import { MapDoc, MapNode, editText, sameExtra, splitNote } from "./model";
 import { PeekView, Pt } from "./peek";
-import { DoorInfo, MapCanvas, Rect, doorIcon } from "./render";
+import { DoorInfo, EmbedInfo, MapCanvas, Rect, doorIcon, soleEmbed } from "./render";
 
 export interface EditorHost {
 	/** карта изменилась — записать в заметку */
@@ -45,6 +45,19 @@ export interface EditorHost {
 	newBlockId?(): string;
 	/** открытые задачи по веткам: id карточки → число */
 	taskCounts?(doc: MapDoc): Map<number, number>;
+	/** вставка ![[…]] на карте: заметка (окно) или картинка; null — такой нет */
+	embedOf?(target: string): EmbedInfo | null;
+	/** начало заметки в окне на карте */
+	fillWindow?(body: HTMLElement, target: string): void;
+	/** касание выбранного окна или картинки — открыть заметку (картинку) */
+	onOpenEmbed?(target: string): void;
+	/** «Прикрепить → Заметку…»: выбрать заметку хранилища; текст ссылки для ![[…]] или null */
+	pickNote?(): Promise<string | null>;
+	/** «Прикрепить → Новую заметку…»: создать заметку с этим именем; текст ссылки или null */
+	createNote?(name: string): Promise<string | null>;
+	/** «Прикрепить → Картинку…»: из «Фото» или «Файлов» в папку вложений; текст ссылки или null.
+	 *  Выбор файла открывается только в том же касании — вызывать сразу */
+	pickImage?(): Promise<string | null>;
 	/** «Задача отсюда»: строка задачи в ежедневную заметку; вернуть, куда легла (null — не вышло) */
 	onTaskFrom?(node: MapNode, doc: MapDoc, text: string): Promise<string | null>;
 	/** открытые задачи ветки */
@@ -142,6 +155,8 @@ function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls?: 
 }
 
 /** кнопка, которая не забирает фокус у поля правки: клавиатура на iPhone и iPad остаётся открытой */
+type SheetMode = "menu" | "tasks" | "merge" | "note";
+
 function bindTap(b: HTMLElement, action: () => void) {
 	let pressed: number | null = null;
 	let fired = 0;
@@ -190,6 +205,23 @@ export class MapEditor {
 	private readonly hintEl: HTMLElement;
 	private readonly dropLine: HTMLElement;
 	private readonly handles: HTMLElement;
+	/** уголок выбранной карточки: тянуть — размер, двойное касание — размер сам */
+	private readonly resizeEl: HTMLElement;
+	private resizing: {
+		node: MapNode;
+		pid: number;
+		x0: number;
+		y0: number;
+		w0: number;
+		h0: number;
+		/** что тянется: ширина (мысль, картинка) или ширина и высота (окно) */
+		mode: "w" | "wh";
+		snap: MapDoc;
+		moved: boolean;
+		last: { x: number; y: number } | null;
+		frame: number | null;
+	} | null = null;
+	private resizeTapAt = 0;
 	private readonly buttons: Record<string, HTMLButtonElement> = {};
 	/** панель «Оформить» */
 	private readonly format: FormatPanel;
@@ -255,6 +287,12 @@ export class MapEditor {
 			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
 			taskCounts: host.taskCounts ? (d) => host.taskCounts!(d) : undefined,
 			onShown: () => this.catchUp(),
+			onResized: () => {
+				this.spots.clear();
+				this.applyTransform();
+			},
+			embedOf: host.embedOf ? (t) => host.embedOf!(t) : undefined,
+			fillWindow: host.fillWindow ? (b, t) => host.fillWindow!(b, t) : undefined,
 		});
 		// приоткрытая дверь (0.6.2): первые ветки вложенного древа рядом с выбранной дверью
 		this.peek = new PeekView({
@@ -293,6 +331,12 @@ export class MapEditor {
 
 		this.handles = el(d, "div", "mappa-handles");
 		this.viewport.appendChild(this.handles);
+		this.resizeEl = el(d, "div", "mappa-resize");
+		this.resizeEl.setAttribute("role", "button");
+		this.resizeEl.setAttribute("aria-label", "Размер карточки: тяни уголок · двойное касание — размер сам");
+		this.resizeEl.title = "Тяни — размер карточки. Двойное касание — размер снова сам";
+		this.viewport.appendChild(this.resizeEl);
+		this.bindResize();
 
 		this.hintEl = el(d, "div", "mappa-hint");
 		this.viewport.appendChild(this.hintEl);
@@ -436,7 +480,7 @@ export class MapEditor {
 	// ── привязка: «Задача отсюда», задачи ветки, ссылка на узел (0.6.0) ──
 
 	private sheetEl: HTMLElement | null = null;
-	private sheetFor: { node: MapNode; mode: "menu" | "tasks" | "merge" } | null = null;
+	private sheetFor: { node: MapNode; mode: SheetMode } | null = null;
 	/** что напечатано в поле «Что сделать» — не теряется, пока лист открыт */
 	private taskDraft = "";
 
@@ -479,8 +523,96 @@ export class MapEditor {
 		return bid;
 	}
 
+	// ── «Прикрепить»: заметка, новая заметка, картинка — веткой под узлом, окном на карте (0.6.3) ──
+
+	private noteDraft = "";
+
+	private renderAttachRow(box: HTMLElement, node: MapNode) {
+		const h = this.host;
+		if (!h.pickNote && !h.createNote && !h.pickImage) return;
+		const d = box.ownerDocument;
+		box.appendChild(el(d, "div", "mappa-sheet-label", "Прикрепить"));
+		const row = el(d, "div", "mappa-sheet-attach");
+		const add = (text: string, title: string, fn: () => void) => {
+			const b = el(d, "button", "mappa-btn mappa-sheet-item", text);
+			b.type = "button";
+			b.title = title;
+			bindTap(b, fn);
+			row.appendChild(b);
+		};
+		if (h.pickNote) add("Заметку…", "Заметка из хранилища — окном на карте, веткой под этим узлом", () => void this.attachFrom(node, h.pickNote!()));
+		if (h.createNote)
+			add("Новую заметку…", "Новая заметка сразу прикреплена к этому узлу", () => {
+				this.noteDraft = plainText(node.text);
+				this.openSheet("note", node);
+			});
+		// выбор файла открывается только в том же касании
+		if (h.pickImage) add("Картинку…", "Картинка из «Фото» или «Файлов» — прямо на карте", () => void this.attachFrom(node, h.pickImage!()));
+		box.appendChild(row);
+	}
+
+	private renderNotePane(box: HTMLElement, node: MapNode) {
+		const d = box.ownerDocument;
+		const row = el(d, "div", "mappa-sheet-row");
+		const input = el(d, "input", "mappa-sheet-input");
+		input.type = "text";
+		input.placeholder = "Имя заметки";
+		input.value = this.noteDraft;
+		input.setAttribute("aria-label", "Имя новой заметки");
+		const go = () => {
+			const name = input.value.replace(/[\\/:*?"<>|#^[\]]/g, " ").replace(/\s+/g, " ").trim();
+			if (!name) return input.focus();
+			void this.attachFrom(node, this.host.createNote!(name));
+		};
+		input.addEventListener("input", () => (this.noteDraft = input.value));
+		input.addEventListener("keydown", (e) => {
+			e.stopPropagation();
+			if (e.key === "Enter" && !e.isComposing) {
+				e.preventDefault();
+				go();
+			}
+			if (e.key === "Escape") this.closeSheet();
+		});
+		const ok = el(d, "button", "mappa-btn mod-cta mappa-sheet-add", "Создать");
+		ok.type = "button";
+		bindTap(ok, go);
+		row.append(input, ok);
+		box.appendChild(row);
+		box.appendChild(el(d, "div", "mappa-sheet-note", "Заметка появится рядом с картой и встанет окном под этим узлом."));
+		window.setTimeout(() => {
+			if (!this.destroyed && input.isConnected) {
+				input.focus();
+				input.select();
+			}
+		}, 30);
+	}
+
+	/** прикрепить: выбранное (или созданное) — новой веткой ![[…]] под узлом */
+	private async attachFrom(node: MapNode, pick: Promise<string | null>) {
+		let link: string | null = null;
+		try {
+			link = await pick;
+		} catch (err) {
+			console.error("Mappa: прикрепить", err);
+			this.flash("Не вышло прикрепить");
+			return;
+		}
+		if (!link || this.destroyed || !this.doc.find(node.id)) return;
+		const snapshot = this.doc.clone();
+		const n = this.doc.addChild(node);
+		n.text = `![[${link}]]`;
+		this.pushHistory(snapshot);
+		this.closeSheet();
+		this.rebuildKeeping(node);
+		this.changed();
+		this.select(n);
+		this.ensureVisible(n);
+		const name = link.split("|")[0].split("/").pop()!.replace(/\.md$/i, "");
+		this.flash(`Прикреплено: «${name}»`);
+	}
+
 	/** лист узла: «Задача отсюда», «Задачи ветки», «Скопировать ссылку» */
-	openSheet(mode: "menu" | "tasks" | "merge", node: MapNode | null = this.selected) {
+	openSheet(mode: SheetMode, node: MapNode | null = this.selected) {
 		if (!node || !this.canBind(node)) return;
 		if (this.editing) this.commitEdit();
 		if (this.format?.visible) this.toggleFormat();
@@ -520,7 +652,8 @@ export class MapEditor {
 			bindTap(back, () => this.openSheet("menu", node));
 			head.appendChild(back);
 		}
-		head.appendChild(el(d, "div", "mappa-sheet-title", st.mode === "tasks" ? `Задачи · ${label}` : st.mode === "merge" ? `Влить древо · ${label}` : label));
+		const titles: Record<SheetMode, string> = { menu: label, tasks: `Задачи · ${label}`, merge: `Влить древо · ${label}`, note: `Новая заметка · ${label}` };
+		head.appendChild(el(d, "div", "mappa-sheet-title", titles[st.mode]));
 		const close = el(d, "button", "mappa-btn mappa-sheet-close", "✕");
 		close.type = "button";
 		close.setAttribute("aria-label", "Закрыть");
@@ -560,6 +693,7 @@ export class MapEditor {
 			bindTap(copy, () => void this.copyLink(node));
 			if (this.host.branchTasks) box.appendChild(list);
 			if (this.host.onCopyLink) box.appendChild(copy);
+			this.renderAttachRow(box, node);
 			if (this.canMerge(node)) {
 				const why = this.mergeWhy(node);
 				const merge = el(d, "button", "mappa-btn mappa-sheet-item mappa-sheet-merge", "Влить древо сюда");
@@ -574,6 +708,7 @@ export class MapEditor {
 			return;
 		}
 		if (st.mode === "merge") return this.renderMergePane(box, node);
+		if (st.mode === "note") return this.renderNotePane(box, node);
 		const tasks = this.host.branchTasks?.(node, this.doc) ?? [];
 		if (!tasks.length) {
 			box.appendChild(el(d, "div", "mappa-sheet-note", "В этой ветке открытых задач нет. «← Узел» → «Задача отсюда» — новая."));
@@ -986,6 +1121,8 @@ export class MapEditor {
 		else if (sel.isNote) hint = "Пояснение: ещё касание — правка, «i» сбоку — свернуть. Тяни на другую карточку — переедет";
 		else if (sel.free) hint = "Свободный блок: тяни куда угодно · на карточку — станет её веткой";
 		else if (door) hint = "За этой карточкой — своё древо: «Войти», значок колоды или разведи два пальца";
+		else if (this.canvas.kindOf(sel.id) === "window") hint = "Заметка: ещё касание — открыть. Уголок — размер, «Изменить» — строка";
+		else if (this.canvas.kindOf(sel.id) === "picture") hint = "Картинка: ещё касание — открыть. Уголок — размер";
 		else hint = "«+» — новая мысль от этой. Тяни карточку — поедет с веткой";
 		this.hintEl.textContent = hint;
 		this.renderWhy(sel);
@@ -993,6 +1130,144 @@ export class MapEditor {
 		this.peek.sync();
 		this.syncPeekClass();
 		this.format?.refresh();
+	}
+
+	// ── уголок: размер карточки ──
+
+	/** у какой карточки есть уголок: выбрана, не центр, не пояснение, не правится, ничего не тянется */
+	private resizable(n: MapNode | null): n is MapNode {
+		return !!n && !n.isRoot && !n.isNote && !this.editing && this.gesture.kind !== "drag" && this.gesture.kind !== "pinch" && !this.flying;
+	}
+
+	private placeResize() {
+		const r = this.resizing;
+		const node = r ? r.node : this.selected;
+		const show = !!r || this.resizable(node);
+		const rect = show && node ? this.screenRect(node) : null;
+		this.resizeEl.classList.toggle("is-shown", !!rect);
+		this.resizeEl.classList.toggle("is-active", !!r);
+		if (!rect) return;
+		this.resizeEl.style.left = `${Math.round(rect.x + rect.w - 13)}px`;
+		this.resizeEl.style.top = `${Math.round(rect.y + rect.h - 13)}px`;
+	}
+
+	private bindResize() {
+		const h = this.resizeEl;
+		h.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+		h.addEventListener("mousedown", (e) => e.preventDefault());
+		h.addEventListener("contextmenu", (e) => e.preventDefault());
+		h.addEventListener("pointerdown", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			if (e.pointerType === "mouse" && e.button !== 0) return;
+			const node = this.selected;
+			if (this.resizing || !this.resizable(node)) return;
+			const rect = this.canvas.rectOf(node.id);
+			if (!rect) return;
+			try {
+				h.setPointerCapture(e.pointerId);
+			} catch {
+				/* без захвата — по событиям самого уголка */
+			}
+			this.peek.drop();
+			const kind = this.canvas.kindOf(node.id);
+			this.resizing = {
+				node,
+				pid: e.pointerId,
+				x0: e.clientX,
+				y0: e.clientY,
+				w0: rect.w,
+				h0: rect.h,
+				mode: kind === "window" ? "wh" : "w",
+				snap: this.doc.clone(),
+				moved: false,
+				last: null,
+				frame: null,
+			};
+			this.hintEl.textContent = "Тяни — размер карточки. Двойное касание уголка — размер снова сам";
+			this.placeResize();
+		});
+		h.addEventListener("pointermove", (e) => {
+			const r = this.resizing;
+			if (!r || e.pointerId !== r.pid) return;
+			e.preventDefault();
+			e.stopPropagation();
+			if (!r.moved && Math.hypot(e.clientX - r.x0, e.clientY - r.y0) < 4) return;
+			r.moved = true;
+			r.last = { x: e.clientX, y: e.clientY };
+			if (r.frame === null) r.frame = window.requestAnimationFrame(() => this.resizeStep());
+		});
+		const end = (e: PointerEvent, cancel: boolean) => {
+			const r = this.resizing;
+			if (!r || e.pointerId !== r.pid) return;
+			e.stopPropagation();
+			if (r.frame !== null) window.cancelAnimationFrame(r.frame);
+			r.frame = null;
+			if (r.moved && r.last && !cancel) this.resizeStep();
+			this.resizing = null;
+			if (r.moved) {
+				this.resizeTapAt = 0;
+				const before = JSON.stringify(r.snap.find(r.node.id)?.deco.box ?? null);
+				if (cancel) this.restore(r.snap, false);
+				else if (JSON.stringify(r.node.deco.box ?? null) !== before) {
+					this.pushHistory(r.snap);
+					this.changed();
+				}
+			} else if (!cancel) {
+				// двойное касание уголка — размер снова сам
+				const now = Date.now();
+				if (now - this.resizeTapAt < 400) {
+					this.resizeTapAt = 0;
+					this.resetSize(r.node);
+				} else this.resizeTapAt = now;
+			}
+			this.spots.clear();
+			this.updateChrome();
+		};
+		h.addEventListener("pointerup", (e) => end(e, false));
+		h.addEventListener("pointercancel", (e) => end(e, true));
+	}
+
+	/** шаг растягивания: новый размер, карта раздвигается, левый верхний угол карточки стоит на месте экрана */
+	private resizeStep() {
+		const r = this.resizing;
+		if (!r) return;
+		r.frame = null;
+		if (!r.last) return;
+		const dx = (r.last.x - r.x0) / this.scale;
+		const dy = (r.last.y - r.y0) / this.scale;
+		const box: { w?: number; h?: number } = { w: clampBox(r.w0 + dx, BOX_W) };
+		if (r.mode === "wh") box.h = clampBox(r.h0 + dy, BOX_H);
+		r.node.deco.box = box;
+		this.holdCorner(r.node, () => this.canvas.resizeNode(r.node));
+		this.placeResize();
+	}
+
+	/** выполнить fn, оставив левый верхний угол карточки на месте экрана */
+	private holdCorner(node: MapNode, fn: () => void) {
+		const a = this.screenRect(node);
+		fn();
+		const b = this.screenRect(node);
+		if (a && b) {
+			this.tx += a.x - b.x;
+			this.ty += a.y - b.y;
+		}
+		this.spots.clear();
+		this.applyTransform();
+	}
+
+	/** размер снова по тексту (у окна и картинки — обычный) */
+	private resetSize(node: MapNode) {
+		if (!node.deco.box) {
+			this.flash("Размер и так сам");
+			return;
+		}
+		const snap = this.doc.clone();
+		delete node.deco.box;
+		this.holdCorner(node, () => this.canvas.resizeNode(node));
+		this.pushHistory(snap);
+		this.changed();
+		this.flash("Размер снова сам");
 	}
 
 	// ── «+» у выбранной карточки ──
@@ -1026,6 +1301,7 @@ export class MapEditor {
 				}
 			}
 		}
+		this.placeResize();
 		if (key === null || !sel) return;
 		// «+» — у блока (карточка с пояснениями), с той стороны, куда растут ветки
 		const r = this.screenBlock(sel);
@@ -1301,6 +1577,13 @@ export class MapEditor {
 			bindTap(b, () => onTap(i));
 			box.appendChild(b);
 		});
+	}
+
+	/** заметки в окнах поменялись (files — пересобрать: файлы появились или исчезли) */
+	refreshWindows(files = false) {
+		if (this.destroyed || !this.canvas.hasEmbeds()) return;
+		if (files) this.refreshDoors();
+		else this.canvas.refreshWindows();
 	}
 
 	/** двери могли появиться или исчезнуть (заметки создали, переименовали) — перерисовать карточки */
@@ -2071,7 +2354,7 @@ export class MapEditor {
 
 	private onDown(e: PointerEvent) {
 		if (this.input.contains(e.target)) return;
-		if ((e.target as Element).closest?.(".mappa-handle")) return;
+		if ((e.target as Element).closest?.(".mappa-handle, .mappa-resize")) return;
 		if (e.pointerType === "mouse" && e.button !== 0) return;
 		e.preventDefault();
 		// палец тронул карту: что раздвигалось — дошло до конца, чтобы не спорить с рукой
@@ -2282,6 +2565,9 @@ export class MapEditor {
 				if (href) this.host.onOpenLink(href, internal);
 				return;
 			}
+			// окно заметки и картинка: ещё касание — открыть; строку правит «Изменить»
+			const emb = !node.isNote && !node.isRoot ? soleEmbed(node.text) : null;
+			if (emb && this.host.onOpenEmbed) return this.host.onOpenEmbed(emb.target);
 			this.startEdit(node);
 			return;
 		}
