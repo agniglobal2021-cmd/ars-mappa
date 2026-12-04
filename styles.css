@@ -2013,3 +2013,152 @@ body.ars-no-grain .mappa-grain { display: none; }
 .mappa-sheet-label { font-size: .78em; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin: .5em 0 .25em; }
 .mappa-sheet-attach { display: flex; flex-wrap: wrap; gap: 6px; }
 .mappa-sheet-attach > .mappa-sheet-item { flex: 1 1 auto; margin: 0; }
+
+/* ── 0.6.3: дашборд — коллекции папками, закреплённые сверху, свои обложки ── */
+.mappa-board-section {
+	grid-column: 1 / -1;
+	margin: 4px 0 -8px;
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: .16em;
+	text-transform: uppercase;
+	color: var(--mappa-accent);
+}
+.mappa-folders { margin-bottom: 26px; }
+.mappa-folders > .mappa-board-section { margin: 0 0 10px; }
+.mappa-folders-row {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+	gap: 16px 16px;
+}
+.mappa-folder {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	min-width: 0;
+	height: auto;
+	margin: 0;
+	padding: 0;
+	border: 0 !important;
+	background: none !important;
+	box-shadow: none !important;
+	color: var(--mappa-ink);
+	font-family: var(--font-interface);
+	cursor: pointer;
+	touch-action: manipulation;
+	-webkit-tap-highlight-color: transparent;
+	text-align: left;
+}
+/* корешок папки */
+.mappa-folder-tab {
+	align-self: flex-start;
+	width: 44%;
+	height: 10px;
+	margin-left: 8px;
+	background-color: var(--mappa-btn);
+	border: 1px solid var(--mappa-frame);
+	border-bottom: 0;
+}
+.mappa-folder-body {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-height: 96px;
+	padding: 10px 10px 9px;
+	box-sizing: border-box;
+	background-color: var(--mappa-btn);
+	border: 1px solid var(--mappa-frame);
+	box-shadow: inset 1px 1px 0 var(--mappa-btn-hi), 3px 3px 0 var(--mappa-shadow);
+}
+.mappa-folder:active .mappa-folder-body { transform: translate(2px, 2px); box-shadow: inset 1px 1px 0 var(--mappa-btn-hi), 1px 1px 0 var(--mappa-shadow); }
+.mappa-folder-stack { display: flex; height: 44px; margin-bottom: 4px; }
+.mappa-folder-card {
+	flex: 0 0 46px;
+	height: 40px;
+	margin-right: -14px;
+	overflow: hidden;
+	padding: 3px;
+	box-sizing: border-box;
+	font-size: 8px;
+	line-height: 1.15;
+	color: var(--mappa-ink);
+	background-color: var(--mappa-page);
+	border: 1px solid var(--mappa-frame);
+	box-shadow: 1px 1px 0 var(--mappa-shadow);
+}
+.mappa-folder-card:nth-child(2) { transform: translateY(3px) rotate(2deg); }
+.mappa-folder-card:nth-child(3) { transform: translateY(1px) rotate(-2deg); }
+.mappa-folder-card img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.mappa-folder-name {
+	font-family: var(--mappa-gothic);
+	font-size: 1.2em;
+	line-height: 1.1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.mappa-folder-count { font-size: 10.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--mappa-muted); }
+.mappa-folder.is-new .mappa-folder-body { align-items: center; justify-content: center; border-style: dashed; background-color: transparent; box-shadow: none; }
+.mappa-folder.is-new .mappa-folder-tab { border-style: dashed; background-color: transparent; }
+.mappa-folder-plus { font-size: 22px; line-height: 1; color: var(--mappa-accent); }
+
+/* страница коллекции */
+.mappa-board-head.is-collection { display: none; }
+.mappa-board-nav {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 10px 14px;
+	margin-bottom: 18px;
+	padding-bottom: 14px;
+	border-bottom: 1px solid var(--mappa-frame);
+	box-shadow: 0 1px 0 var(--mappa-hi);
+}
+.mappa-board-colhead { flex: 1 1 200px; min-width: 0; text-align: center; }
+.mappa-board-colname { margin: 0; font-family: var(--mappa-gothic); font-size: 2.2em; font-weight: 400; line-height: 1.1; overflow-wrap: anywhere; }
+.mappa-board-colcount { font-size: 11px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: var(--mappa-accent); }
+.mappa-board-colacts { display: flex; flex-wrap: wrap; gap: 8px; }
+.mappa-board-nav .mappa-btn { min-height: 44px; }
+
+/* закреплённая карта — значок булавки в углу */
+.mappa-tile-pin {
+	position: absolute;
+	top: -7px;
+	right: -7px;
+	width: 22px;
+	height: 22px;
+	z-index: 1;
+	background-color: var(--mappa-accent);
+	border: 2px solid var(--mappa-page);
+	box-shadow: 1px 1px 0 var(--mappa-shadow);
+	-webkit-mask: none;
+}
+.mappa-tile-pin::before {
+	content: "";
+	position: absolute;
+	inset: 2px;
+	background-color: var(--mappa-page);
+	/* булавка пикселями: шляпка, игла */
+	clip-path: polygon(31% 4%, 69% 4%, 69% 19%, 62% 19%, 62% 50%, 81% 50%, 81% 63%, 54% 63%, 54% 100%, 46% 100%, 46% 63%, 19% 63%, 19% 50%, 38% 50%, 38% 19%, 31% 19%);
+}
+/* своя обложка вместо миниатюры */
+.mappa-tile-thumb.has-cover { background-color: var(--mappa-btn); }
+.mappa-tile-cover { position: absolute; inset: 4px; width: calc(100% - 8px); height: calc(100% - 8px); object-fit: cover; pointer-events: none; -webkit-user-drag: none; }
+
+.is-phone .mappa-folders-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.is-phone .mappa-board-colname { font-size: 1.8em; }
+.is-phone .mappa-board-colacts { width: 100%; }
+.is-phone .mappa-board-colacts .mappa-btn { flex: 1 1 auto; padding: 0 8px; }
+
+/* окна выбора: коллекция и карты галочками */
+.mappa-collect { display: flex; flex-direction: column; gap: 12px; }
+.mappa-collect-name { width: 100%; height: 44px; font-size: 16px; box-sizing: border-box; }
+.mappa-collect-list { display: flex; flex-direction: column; max-height: 52vh; overflow-y: auto; border: 1px solid var(--background-modifier-border, var(--mappa-frame)); }
+.mappa-collect-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 10px; box-sizing: border-box; cursor: pointer; border-bottom: 1px solid var(--background-modifier-border, transparent); }
+.mappa-collect-row:last-child { border-bottom: 0; }
+.mappa-collect-row input { width: 20px; height: 20px; flex: none; margin: 0; }
+.mappa-collect-row .mappa-collect-sub { color: var(--text-muted); font-size: .85em; margin-left: auto; text-align: right; }
+.mappa-collect-buttons { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.mappa-collect-buttons button { min-height: 44px; }
+.mappa-collect-note { color: var(--text-muted); font-size: .9em; }

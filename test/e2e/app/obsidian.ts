@@ -7,7 +7,7 @@ import { StateField } from "@codemirror/state";
 
 // ── помощники DOM, которые Obsidian добавляет всем элементам ──
 
-type DomInfo = string | { cls?: string | string[]; text?: string; attr?: Record<string, string> };
+type DomInfo = string | { cls?: string | string[]; text?: string; attr?: Record<string, string>; type?: string; value?: string; placeholder?: string };
 function applyInfo(el: HTMLElement, o?: DomInfo) {
 	if (!o) return;
 	if (typeof o === "string") {
@@ -17,6 +17,10 @@ function applyInfo(el: HTMLElement, o?: DomInfo) {
 	if (o.cls) el.className = Array.isArray(o.cls) ? o.cls.join(" ") : o.cls;
 	if (o.text !== undefined) el.textContent = o.text;
 	if (o.attr) for (const [k, v] of Object.entries(o.attr)) el.setAttribute(k, v);
+	// как в Obsidian: type, value, placeholder у полей ввода
+	if (o.type !== undefined) el.setAttribute("type", o.type);
+	if (o.value !== undefined) (el as HTMLInputElement).value = o.value;
+	if (o.placeholder !== undefined) el.setAttribute("placeholder", o.placeholder);
 }
 const P = HTMLElement.prototype as unknown as Record<string, unknown>;
 P.addClass = function (this: HTMLElement, ...c: string[]) {
@@ -883,8 +887,39 @@ export class Menu {
 		this.items.push(it);
 		return this;
 	}
-	showAtPosition() {
+	addSeparator() {
+		return this;
+	}
+	/** меню на экране, как в Obsidian: пункты — кнопки (касание пункта — то же касание, что откроет выбор файла) */
+	showAtPosition(at?: { x: number; y: number }) {
 		(window as unknown as { lastMenu: Menu }).lastMenu = this;
+		document.querySelectorAll("body > .menu").forEach((m) => m.remove());
+		const el = document.createElement("div");
+		el.className = "menu";
+		el.style.cssText = `position:fixed;z-index:1000;left:${Math.round(at?.x ?? 40)}px;top:${Math.round(at?.y ?? 40)}px;background:#fff;border:1px solid #888;min-width:200px;font:14px sans-serif;`;
+		for (const it of this.items) {
+			const b = document.createElement("div");
+			b.className = "menu-item";
+			b.textContent = it.title;
+			b.style.cssText = "padding:12px 14px;";
+			b.addEventListener("click", () => {
+				el.remove();
+				it.onClick?.();
+			});
+			el.appendChild(b);
+		}
+		document.body.appendChild(el);
+		// как в Obsidian: меню целиком на экране
+		const r = el.getBoundingClientRect();
+		if (r.bottom > window.innerHeight - 8) el.style.top = `${Math.max(8, window.innerHeight - 8 - r.height)}px`;
+		if (r.right > window.innerWidth - 8) el.style.left = `${Math.max(8, window.innerWidth - 8 - r.width)}px`;
+		// касание мимо меню — закрыть
+		const off = (e: Event) => {
+			if (el.contains(e.target as Node)) return;
+			el.remove();
+			document.removeEventListener("pointerdown", off, true);
+		};
+		window.setTimeout(() => document.addEventListener("pointerdown", off, true), 0);
 		return this;
 	}
 }

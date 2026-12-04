@@ -3,6 +3,7 @@
 import { chainOf } from "./binding";
 import { plainText, wikilinksOf } from "./inline";
 import { MapBlock, findMapBlocks, headingAbove, parseList, splitLines } from "./parse";
+import { MapProps, mapProps } from "./props";
 
 export interface IndexedMap {
 	/** путь заметки */
@@ -25,6 +26,8 @@ export interface IndexedMap {
 	standalone: boolean;
 	/** узлы, к которым можно привязать: путь, строка в заметке, id (если уже есть), звенья пути от центра */
 	nodes: IndexedNode[];
+	/** свойства заметки для дашборда: обложка, закреплено, коллекции (0.6.3) */
+	props: MapProps;
 }
 
 export interface IndexedNode {
@@ -62,6 +65,7 @@ export function indexText(path: string, basename: string, text: string, useTab: 
 	const blocks = findMapBlocks(lines);
 	if (!blocks.length) return [];
 	const standalone = isStandalone(lines, blocks);
+	const props = mapProps(text);
 	return blocks.map((b) => {
 		const src = lines.slice(b.startLine, b.endLine + 1);
 		const heading = headingAbove(lines, b.markerLine) || basename || "Карта";
@@ -79,7 +83,7 @@ export function indexText(path: string, basename: string, text: string, useTab: 
 			if (n.isRoot) continue;
 			for (const l of wikilinksOf(n.text)) links.push({ target: l.target, path });
 		}
-		return { path, index: b.index, title: plainText(doc.rootLabel()) || heading, heading, count, links, texts, src, standalone, nodes };
+		return { path, index: b.index, title: plainText(doc.rootLabel()) || heading, heading, count, links, texts, src, standalone, nodes, props };
 	});
 }
 

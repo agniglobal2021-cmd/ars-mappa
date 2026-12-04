@@ -55,7 +55,11 @@ export class MapsView extends TextFileView {
 				onOpen: (item, selectPath) => this.openItem(item, selectPath),
 				onNew: () => this.mappa.plugin.newMap({ openNote: false }),
 				onImport: () => this.mappa.plugin.pickImportFile(),
-				onMenu: (item, at) => this.showMenu(item, at),
+				onMenu: (item, at, col) => this.showMenu(item, at, col),
+				onNewCollection: () => this.mappa.plugin.shelf.newCollection(this.items(), (name) => this.mappa.board?.openCollection(name)),
+				onCollectionAdd: (name) => this.mappa.plugin.shelf.addMaps(this.items(), name),
+				onCollectionRename: (name) => this.mappa.plugin.shelf.renameAsk(this.items(), name, (to) => this.mappa.board?.openCollection(to)),
+				onCollectionDelete: (name) => this.mappa.plugin.shelf.removeAsk(this.items(), name, () => this.mappa.board?.openCollection(null)),
 				doorOf: (item, target) => this.mappa.plugin.doorInfo(target, this.pathOf(item)),
 				linkExists: (item, target) => this.mappa.plugin.linkExists(target, this.pathOf(item)),
 				useTab: this.mappa.plugin.useTabs(),
@@ -177,9 +181,15 @@ export class MapsView extends TextFileView {
 		else void this.mappa.plugin.openMap(file, this.indexOf(item), { selectPath });
 	}
 
-	private showMenu(item: BoardItem, at: { x: number; y: number }) {
+	/** карты дашборда сейчас — из указателя */
+	private items(): BoardItem[] {
+		return this.mappa.plugin.boardItems();
+	}
+
+	private showMenu(item: BoardItem, at: { x: number; y: number }, collection: string | null = null) {
 		const file = this.fileOf(item);
 		if (!file) return;
+		const shelf = this.mappa.plugin.shelf;
 		const m = new Menu();
 		m.addItem((i) =>
 			i
@@ -199,6 +209,40 @@ export class MapsView extends TextFileView {
 				.setIcon("list")
 				.onClick(() => void this.mappa.plugin.revealSource(file, this.indexOf(item))),
 		);
+		m.addSeparator();
+		m.addItem((i) =>
+			i
+				.setTitle(item.pinned ? "Открепить" : "Закрепить наверху")
+				.setIcon(item.pinned ? "pin-off" : "pin")
+				.onClick(() => void shelf.setPinned(file, !item.pinned)),
+		);
+		m.addItem((i) =>
+			i
+				.setTitle("В коллекцию…")
+				.setIcon("folder-plus")
+				.onClick(() => shelf.chooseFor(this.items(), item)),
+		);
+		if (collection)
+			m.addItem((i) =>
+				i
+					.setTitle(`Убрать из «${collection}»`)
+					.setIcon("folder-minus")
+					.onClick(() => void shelf.removeFrom(file, collection)),
+			);
+		// выбор картинки открывается только в том же касании — сразу
+		m.addItem((i) =>
+			i
+				.setTitle(item.cover ? "Сменить обложку…" : "Обложка…")
+				.setIcon("image")
+				.onClick(() => shelf.pickCover(file)),
+		);
+		if (item.cover)
+			m.addItem((i) =>
+				i
+					.setTitle("Убрать обложку")
+					.setIcon("image-off")
+					.onClick(() => void shelf.removeCover(file)),
+			);
 		m.showAtPosition(at);
 	}
 }

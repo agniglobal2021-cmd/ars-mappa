@@ -39,6 +39,7 @@ import { revealInView, mapField } from "./obsidian/livePreview";
 import { MapIndex } from "./obsidian/mapIndex";
 import { MAP_VIEW, MapView } from "./obsidian/mapView";
 import { Attacher } from "./obsidian/attach";
+import { Shelf } from "./obsidian/shelf";
 import { Merger } from "./obsidian/merge";
 import { MapModal, freePath } from "./obsidian/modal";
 import { registerReading } from "./obsidian/reading";
@@ -90,6 +91,8 @@ export default class MappaPlugin extends Plugin {
 	readonly merger = new Merger(this);
 	/** окна заметок и картинки на карте, «Прикрепить» (0.6.3) */
 	readonly attacher = new Attacher(this);
+	/** дашборд: обложки, закрепление, коллекции (0.6.3) */
+	readonly shelf = new Shelf(this);
 	/** открытые правки во весь экран — им говорят, что двери и входы поменялись */
 	readonly sessions = new Set<MapSession<MapTarget>>();
 	/** вклейки на экране — перерисовать, когда двери поменялись */
@@ -705,6 +708,13 @@ export default class MappaPlugin extends Plugin {
 
 	// ── дашборд «Карты» ──
 
+	/** перерисовать дашборды (обложку заменили тем же файлом — указатель этого не видит) */
+	refreshBoards() {
+		for (const leaf of this.app.workspace.getLeavesOfType(MAPS_VIEW)) {
+			if (leaf.view instanceof MapsView) leaf.view.refresh(true);
+		}
+	}
+
 	dashboardPath(): string {
 		const raw = (this.settings.dashboard || DEFAULT_SETTINGS.dashboard).trim().replace(/\.md$/i, "");
 		return normalizePath(raw).replace(/^\/+/, "") + ".md";
@@ -733,9 +743,19 @@ export default class MappaPlugin extends Plugin {
 				src: m.src,
 				heading: m.heading,
 				texts: m.texts,
+				cover: this.coverSrc(m.props.cover, m.path),
+				pinned: m.props.pinned,
+				collections: m.props.collections,
 			});
 		}
 		return out;
+	}
+
+	/** адрес картинки обложки для <img>; нет такой картинки — null (миниатюра картой) */
+	private coverSrc(link: string | null, sourcePath: string): string | null {
+		if (!link) return null;
+		const f = this.attacher.resolve(link, sourcePath);
+		return f ? this.app.vault.getResourcePath(f) : null;
 	}
 
 	/** вкладки, где открыт дашборд (и ещё не загруженные — Obsidian загружает их, когда их видно) */

@@ -5,6 +5,7 @@
 import { MapDoc } from "./model";
 import { parseList } from "./parse";
 import { DoorInfo, MapCanvas, doorIcon } from "./render";
+import { collectionKey } from "./props";
 
 export interface BoardItem {
 	key: string;
@@ -27,6 +28,12 @@ export interface BoardItem {
 	heading: string;
 	/** тексты мыслей — для поиска */
 	texts: { path: number[]; text: string }[];
+	/** своя обложка: адрес картинки (0.6.3) */
+	cover?: string | null;
+	/** закреплена наверху */
+	pinned?: boolean;
+	/** в каких коллекциях */
+	collections?: string[];
 }
 
 export interface BoardHost {
@@ -35,8 +42,14 @@ export interface BoardHost {
 	onNew(): void;
 	/** «Импорт карты»: XMind, OPML, FreeMind из «Файлов» */
 	onImport?(): void;
-	/** долгое касание миниатюры */
-	onMenu?(item: BoardItem, at: { x: number; y: number }): void;
+	/** долгое касание миниатюры; collection — открытая коллекция (имя) или null */
+	onMenu?(item: BoardItem, at: { x: number; y: number }, collection: string | null): void;
+	/** «＋ Коллекция»: имя и карты галочками (0.6.3) */
+	onNewCollection?(): void;
+	/** на странице коллекции: «Добавить карты», «Переименовать», «Удалить коллекцию» */
+	onCollectionAdd?(name: string): void;
+	onCollectionRename?(name: string): void;
+	onCollectionDelete?(name: string): void;
 	doorOf?(item: BoardItem, target: string): DoorInfo | null;
 	linkExists?(item: BoardItem, target: string): boolean;
 	useTab?: boolean;
@@ -104,6 +117,36 @@ interface Tile {
 	canvas: MapCanvas | null;
 	/** что нашлось поиском: мысль, которую выбрать при открытии */
 	hit: number[] | null;
+	/** какая обложка стоит (адрес) — null: миниатюра картой */
+	coverDrawn: string | null;
+	pin: HTMLElement;
+}
+
+/** коллекция на дашборде: имя (как написано у первой карты) и её карты */
+export interface Collection {
+	key: string;
+	name: string;
+	items: BoardItem[];
+}
+
+/** коллекции из свойств карт: «магия» и «Магия» — одна; по алфавиту */
+export function collectionsOf(items: BoardItem[]): Collection[] {
+	const map = new Map<string, Collection>();
+	for (const i of items) {
+		for (const name of i.collections ?? []) {
+			const key = collectionKey(name);
+			if (!key) continue;
+			let c = map.get(key);
+			if (!c) map.set(key, (c = { key, name: name.trim(), items: [] }));
+			if (!c.items.includes(i)) c.items.push(i);
+		}
+	}
+	return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, "ru"));
+}
+
+/** порядок на дашборде: закреплённые сверху, внутри — свежие сверху */
+export function boardOrder(items: BoardItem[]): BoardItem[] {
+	return [...items].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.mtime - a.mtime);
 }
 
 export class MapsBoard {
@@ -113,6 +156,15 @@ export class MapsBoard {
 	private readonly search: HTMLInputElement;
 	private readonly chips: HTMLElement;
 	private readonly empty: HTMLElement;
+	/** ряд папок-коллекций и шапка открытой коллекции */
+	private readonly folders: HTMLElement;
+	private readonly nav: HTMLElement;
+	private readonly head: HTMLElement;
+	/** открытая коллекция (ключ) или null — все карты */
+	private collection: string | null = null;
+	/** имя открытой коллекции и до какого времени ждать, пока она появится в свойствах (только что создали) */
+	private collectionName = "";
+	private collectionWait = 0;
 	private items: BoardItem[] = [];
 	private ready = false;
 	private tiles = new Map<string, Tile>();
@@ -142,6 +194,10 @@ export class MapsBoard {
 		this.countEl = mk("div", "mappa-board-count");
 		head.appendChild(this.countEl);
 		inner.appendChild(head);
+		this.head = head;
+		this.nav = mk("div", "mappa-board-nav");
+		this.nav.style.display = "none";
+		inner.appendChild(this.nav);
 
 		const tools = mk("div", "mappa-board-tools");
 		this.search = mk("input", "mappa-board-search");
@@ -170,6 +226,8 @@ export class MapsBoard {
 
 		this.chips = mk("div", "mappa-board-chips");
 		inner.appendChild(this.chips);
+		this.folders = mk("div", "mappa-folders");
+		inner.appendChild(this.folders);
 
 		this.grid = mk("div", "mappa-board-grid");
 		inner.appendChild(this.grid);
@@ -225,8 +283,9 @@ export class MapsBoard {
 	/** двери могли смениться — перерисовать миниатюры */
 	refreshThumbs() {
 		for (const t of this.tiles.values()) {
-			if (!t.canvas) continue;
+			if (!t.canvas && !t.coverDrawn) continue;
 			t.drawn = null;
+			t.coverDrawn = null;
 			if (this.isVisible(t.el)) this.draw(t);
 		}
 	}
@@ -240,23 +299,48 @@ export class MapsBoard {
 
 	// ── список ──
 
+	/** открытая коллекция — для меню миниатюры («Убрать из «…»») */
+	currentCollection(): string | null {
+		if (!this.collection) return null;
+		return collectionsOf(this.items).find((c) => c.key === this.collection)?.name ?? (this.collectionName || null);
+	}
+
+	/** открыть коллекцию (null — все карты) */
+	openCollection(name: string | null) {
+		this.collection = name ? collectionKey(name) : null;
+		this.collectionName = name ?? "";
+		// только что созданная или переименованная: свойства запишутся чуть позже — подождать её
+		this.collectionWait = name ? Date.now() + 4000 : 0;
+		this.render();
+		this.el.closest(".view-content")?.scrollTo?.({ top: 0 });
+	}
+
 	private render() {
 		const q = norm(this.query.trim());
+		const cols = collectionsOf(this.items);
+		// коллекцию удалили или переименовали, пока она была открыта
+		let col = this.collection ? (cols.find((c) => c.key === this.collection) ?? null) : null;
+		if (this.collection && !col) {
+			if (Date.now() < this.collectionWait) col = { key: this.collection, name: this.collectionName, items: [] };
+			else this.collection = null;
+		}
+		const pool = col ? col.items : this.items;
 		const counts = new Map<Filter, number>();
-		for (const f of FILTERS) counts.set(f.id, this.items.filter(f.test).length);
+		for (const f of FILTERS) counts.set(f.id, pool.filter(f.test).length);
 		const total = this.items.length;
 		this.countEl.textContent = this.ready || total ? `${total} ${plural(total, ["карта", "карты", "карт"])}` : "Ищу карты…";
+		this.renderNav(col);
 		this.renderChips(counts);
+		this.renderFolders(col ? [] : cols, q);
 		const test = FILTERS.find((f) => f.id === this.filter)!.test;
 		const shown: Tile[] = [];
-		const sorted = [...this.items].sort((a, b) => b.mtime - a.mtime);
-		for (const item of sorted) {
+		for (const item of boardOrder(pool)) {
 			const t = this.tiles.get(item.key)!;
 			if (!test(item)) continue;
 			t.hit = null;
 			let found = "";
 			if (q) {
-				const inName = [item.title, item.note, ...item.entrances].some((s) => norm(s).includes(q));
+				const inName = [item.title, item.note, ...item.entrances, ...(item.collections ?? [])].some((s) => norm(s).includes(q));
 				if (!inName) {
 					const m = item.texts.find((x) => norm(x.text).includes(q));
 					if (!m) continue;
@@ -267,7 +351,17 @@ export class MapsBoard {
 			this.fillTile(t, found);
 			shown.push(t);
 		}
-		this.grid.replaceChildren(...shown.map((t) => t.el));
+		// закреплённые — своим разделом сверху
+		const pinned = shown.filter((t) => t.item.pinned);
+		const rest = shown.filter((t) => !t.item.pinned);
+		const kids: HTMLElement[] = [];
+		if (pinned.length) {
+			kids.push(this.sectionHead("Закреплённые"));
+			kids.push(...pinned.map((t) => t.el));
+			if (rest.length) kids.push(this.sectionHead(col ? "Остальные" : "Все карты"));
+		}
+		kids.push(...rest.map((t) => t.el));
+		this.grid.replaceChildren(...kids);
 		for (const t of shown) {
 			if (this.observer) this.observer.observe(t.el);
 			else this.draw(t);
@@ -276,9 +370,126 @@ export class MapsBoard {
 		if (!shown.length) {
 			if (!this.ready && !total) this.empty.textContent = "Ищу карты в заметках…";
 			else if (q) this.empty.textContent = `Ничего не нашлось по «${this.query.trim()}»`;
+			else if (col) this.empty.textContent = "В коллекции пока нет карт. «Добавить карты» — выбрать галочками.";
 			else if (!total) this.empty.textContent = "Карт пока нет. «Новая карта» — отдельное древо, а карту внутри заметки вставляет команда «Вставить карту в заметку».";
 			else this.empty.textContent = "Здесь пока пусто";
 		}
+	}
+
+	private sectionHead(text: string): HTMLElement {
+		const h = this.el.ownerDocument.createElement("div");
+		h.className = "mappa-board-section";
+		h.textContent = text;
+		return h;
+	}
+
+	/** шапка открытой коллекции: «← Все карты», имя, действия */
+	private renderNav(col: Collection | null) {
+		const d = this.el.ownerDocument;
+		this.nav.replaceChildren();
+		this.nav.style.display = col ? "" : "none";
+		this.head.classList.toggle("is-collection", !!col);
+		if (!col) return;
+		const btn = (text: string, cls: string, fn: () => void) => {
+			const b = d.createElement("button");
+			b.type = "button";
+			b.className = `mappa-btn ${cls}`;
+			b.textContent = text;
+			b.addEventListener("click", fn);
+			return b;
+		};
+		this.nav.appendChild(btn("← Все карты", "mappa-board-back", () => this.openCollection(null)));
+		const title = d.createElement("h2");
+		title.className = "mappa-board-colname";
+		title.textContent = col.name;
+		const cnt = d.createElement("div");
+		cnt.className = "mappa-board-colcount";
+		cnt.textContent = `${col.items.length} ${plural(col.items.length, ["карта", "карты", "карт"])}`;
+		const mid = d.createElement("div");
+		mid.className = "mappa-board-colhead";
+		mid.append(title, cnt);
+		this.nav.appendChild(mid);
+		const acts = d.createElement("div");
+		acts.className = "mappa-board-colacts";
+		if (this.host.onCollectionAdd) acts.appendChild(btn("Добавить карты", "mod-cta", () => this.host.onCollectionAdd!(col.name)));
+		if (this.host.onCollectionRename) acts.appendChild(btn("Переименовать", "", () => this.host.onCollectionRename!(col.name)));
+		if (this.host.onCollectionDelete) acts.appendChild(btn("Удалить коллекцию", "mod-warning", () => this.host.onCollectionDelete!(col.name)));
+		this.nav.appendChild(acts);
+	}
+
+	/** ряд папок: коллекции и «＋ Коллекция»; при поиске — только подходящие по имени */
+	private renderFolders(cols: Collection[], q: string) {
+		const d = this.el.ownerDocument;
+		this.folders.replaceChildren();
+		const list = q ? cols.filter((c) => norm(c.name).includes(q)) : cols;
+		const showNew = !q && !this.collection && !!this.host.onNewCollection && this.items.length > 0;
+		this.folders.style.display = list.length || showNew ? "" : "none";
+		if (list.length || showNew) {
+			const h = this.sectionHead("Коллекции");
+			this.folders.appendChild(h);
+		}
+		const row = d.createElement("div");
+		row.className = "mappa-folders-row";
+		for (const c of list) row.appendChild(this.folderTile(c));
+		if (showNew) {
+			const b = d.createElement("button");
+			b.type = "button";
+			b.className = "mappa-folder is-new";
+			b.setAttribute("aria-label", "Новая коллекция");
+			const tab = d.createElement("span");
+			tab.className = "mappa-folder-tab";
+			const body = d.createElement("span");
+			body.className = "mappa-folder-body";
+			const plus = d.createElement("span");
+			plus.className = "mappa-folder-plus";
+			plus.textContent = "＋";
+			const name = d.createElement("span");
+			name.className = "mappa-folder-name";
+			name.textContent = "Коллекция";
+			body.append(plus, name);
+			b.append(tab, body);
+			b.addEventListener("click", () => this.host.onNewCollection?.());
+			row.appendChild(b);
+		}
+		this.folders.appendChild(row);
+	}
+
+	private folderTile(c: Collection): HTMLElement {
+		const d = this.el.ownerDocument;
+		const b = d.createElement("button");
+		b.type = "button";
+		b.className = "mappa-folder";
+		b.dataset.key = c.key;
+		b.setAttribute("aria-label", `Коллекция «${c.name}» · ${c.items.length}`);
+		const tab = d.createElement("span");
+		tab.className = "mappa-folder-tab";
+		const body = d.createElement("span");
+		body.className = "mappa-folder-body";
+		// три первые карты — стопкой: обложки или названия
+		const stack = d.createElement("span");
+		stack.className = "mappa-folder-stack";
+		for (const i of boardOrder(c.items).slice(0, 3)) {
+			const card = d.createElement("span");
+			card.className = "mappa-folder-card";
+			if (i.cover) {
+				const img = d.createElement("img");
+				img.src = i.cover;
+				img.alt = "";
+				img.draggable = false;
+				card.appendChild(img);
+			} else card.textContent = i.title;
+			stack.appendChild(card);
+		}
+		const name = d.createElement("span");
+		name.className = "mappa-folder-name";
+		name.textContent = c.name;
+		const cnt = d.createElement("span");
+		cnt.className = "mappa-folder-count";
+		cnt.textContent = `${c.items.length} ${plural(c.items.length, ["карта", "карты", "карт"])}`;
+		body.append(stack, name, cnt);
+		b.append(tab, body);
+		b.addEventListener("click", () => this.openCollection(c.name));
+		return b;
 	}
 
 	private renderChips(counts: Map<Filter, number>) {
@@ -327,8 +538,12 @@ export class MapsBoard {
 		const meta = d.createElement("div");
 		meta.className = "mappa-tile-meta";
 		body.append(title, from, found, meta);
-		el.append(thumb, body);
-		const t: Tile = { item, el, thumb, title, from, found, meta, drawn: null, canvas: null, hit: null };
+		const pin = d.createElement("span");
+		pin.className = "mappa-tile-pin";
+		pin.setAttribute("aria-label", "Закреплена наверху");
+		pin.title = "Закреплена наверху";
+		el.append(thumb, body, pin);
+		const t: Tile = { item, el, thumb, title, from, found, meta, drawn: null, canvas: null, hit: null, coverDrawn: null, pin };
 		this.bindTile(t);
 		return t;
 	}
@@ -349,6 +564,8 @@ export class MapsBoard {
 		} else t.from.style.display = "none";
 		t.found.textContent = found ? `нашлось: ${found}` : "";
 		t.found.style.display = found ? "" : "none";
+		t.el.classList.toggle("is-pinned", !!i.pinned);
+		t.pin.style.display = i.pinned ? "" : "none";
 		const parts = [`${i.count} ${plural(i.count, ["мысль", "мысли", "мыслей"])}`];
 		if (i.doors) parts.push(`${i.doors} ${plural(i.doors, ["дверь", "двери", "дверей"])}`);
 		parts.push(shortDate(i.mtime));
@@ -358,7 +575,7 @@ export class MapsBoard {
 	}
 
 	private sigOf(i: BoardItem): string {
-		return `${i.heading}\n${i.src.join("\n")}`;
+		return `${i.cover ?? ""}\n${i.heading}\n${i.src.join("\n")}`;
 	}
 
 	private isVisible(el: HTMLElement): boolean {
@@ -372,8 +589,31 @@ export class MapsBoard {
 	private draw(t: Tile) {
 		if (this.destroyed) return;
 		const sig = this.sigOf(t.item);
-		if (t.drawn === sig && t.canvas) return;
+		if (t.drawn === sig && (t.canvas || t.coverDrawn)) return;
 		const item = t.item;
+		// своя обложка — картинкой вместо миниатюры
+		if (item.cover) {
+			if (t.coverDrawn !== item.cover) {
+				t.canvas?.destroy();
+				t.canvas = null;
+				t.thumb.replaceChildren();
+				const img = this.el.ownerDocument.createElement("img");
+				img.className = "mappa-tile-cover";
+				img.alt = "";
+				img.draggable = false;
+				img.src = item.cover;
+				t.thumb.appendChild(img);
+				t.thumb.classList.add("has-cover");
+				t.coverDrawn = item.cover;
+			}
+			t.drawn = sig;
+			return;
+		}
+		if (t.coverDrawn) {
+			t.thumb.replaceChildren();
+			t.thumb.classList.remove("has-cover");
+			t.coverDrawn = null;
+		}
 		const doc: MapDoc = parseList(item.src, { title: item.heading, defaultUseTab: this.host.useTab ?? true });
 		if (!t.canvas) {
 			t.canvas = new MapCanvas(t.thumb, {
@@ -429,7 +669,7 @@ export class MapsBoard {
 				t.el.classList.remove("is-pressed");
 				if (Date.now() - pressedAt < 800) return;
 				pressedAt = Date.now();
-				this.host.onMenu?.(t.item, start ?? { x: e.clientX, y: e.clientY });
+				this.host.onMenu?.(t.item, start ?? { x: e.clientX, y: e.clientY }, this.currentCollection());
 			}, LONG_PRESS);
 		});
 		t.el.addEventListener("pointermove", (e) => {
@@ -460,7 +700,7 @@ export class MapsBoard {
 			timer = null;
 			if (!this.host.onMenu || Date.now() - pressedAt < 800) return;
 			pressedAt = Date.now();
-			this.host.onMenu(t.item, { x: e.clientX, y: e.clientY });
+			this.host.onMenu(t.item, { x: e.clientX, y: e.clientY }, this.currentCollection());
 		});
 	}
 }
