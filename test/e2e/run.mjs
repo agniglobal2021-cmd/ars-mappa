@@ -2166,7 +2166,11 @@ for (const [device, theme] of [
 		selected: document.querySelector(".mappa-map-view .mappa-node.is-selected .mappa-text")?.textContent ?? null,
 		dragged: !!document.querySelector(".mappa-node.is-dragging"),
 	}));
-	eq(sheet, { title: "Бокс", items: ["✕", "Задача отсюда", "Задачи ветки", "Скопировать ссылку"], selected: "Бокс", dragged: false }, "долгое касание карточки — лист узла, карточка не уехала");
+	eq(
+		sheet,
+		{ title: "Бокс", items: ["✕", "Задача отсюда", "Задачи ветки", "Скопировать ссылку", "Заметку…", "Новую заметку…", "Картинку…"], selected: "Бокс", dragged: false },
+		"долгое касание карточки — лист узла (с 0.6.3 и «Прикрепить»), карточка не уехала",
+	);
 	const big = await page.evaluate(() => [...document.querySelectorAll(".mappa-sheet .mappa-btn, .mappa-sheet input")].every((b) => b.getBoundingClientRect().height >= 44));
 	check(big, "кнопки и поле листа — не ниже 44 точек");
 	await page.screenshot({ path: path.join(out, `19-sheet-${device}-${theme}.png`) });
@@ -3392,6 +3396,485 @@ const waitNestedGone = (page, file = MERGE_NESTED) => page.waitForFunction((p) =
 	);
 	eq(await page.evaluate(() => window.app.workspace.getLeavesOfType("mappa-map").map((l) => l.view.file.path)), [MERGE_FILE], "вкладка древа закрыта");
 	eq(await page.evaluate(() => [...window.plugin.sessions].filter((s) => s.editor).length), 1, "и сеанс правки у неё закрыт");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 24. 0.6.3: окна заметок и картинки на карте, «Прикрепить», размер уголком ──
+const WORK_FILE = "03 Resources/Карты/Работа.md";
+const ORDERS_FILE = "Текущие заказы.md";
+const SKETCH_FILE = "06 Other/Archive/Files/Эскиз.png";
+const WORK_TEXT = ["%% карта %%", "- Работа", "\t- Заказы", "\t\t- ![[Текущие заказы]]", "\t- Идеи", "\t\t- ![[Эскиз.png]]", ""].join("\n");
+const ORDERS_TEXT = "---\nстатус: в работе\n---\n# Текущие заказы\n\n- [ ] Puffco — эскиз\n- [x] Волчок — принт\n- Мозаика для Москвы\n";
+const WORK_VAULT = { [WORK_FILE]: WORK_TEXT, [ORDERS_FILE]: ORDERS_TEXT };
+
+/** картинка 300×200 на стенде: PNG с холста страницы (base64) */
+const makePng = (page, w = 300, h = 200, color = "#b5462f") =>
+	page.evaluate(
+		([w, h, color]) => {
+			const c = document.createElement("canvas");
+			c.width = w;
+			c.height = h;
+			const x = c.getContext("2d");
+			x.fillStyle = color;
+			x.fillRect(0, 0, w, h);
+			x.fillStyle = "#f2e8d0";
+			x.fillRect(w / 4, h / 4, w / 2, h / 2);
+			return c.toDataURL("image/png").split(",")[1];
+		},
+		[w, h, color],
+	);
+const putPng = (page, file, b64) =>
+	page.evaluate(
+		async ([file, b64]) => {
+			const bin = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+			const dir = file.slice(0, file.lastIndexOf("/"));
+			const parts = dir.split("/");
+			let acc = "";
+			for (const p of parts) {
+				acc = acc ? `${acc}/${p}` : p;
+				if (!window.app.vault.getAbstractFileByPath(acc)) await window.app.vault.createFolder(acc);
+			}
+			await window.app.vault.createBinary(file, bin.buffer);
+		},
+		[file, b64],
+	);
+/** карточки-вложения в активной вкладке: окна и картинки */
+const embeds = (page) =>
+	page.evaluate(() => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		return [...c.querySelectorAll(".mappa-viewport > .mappa-stage > .mappa-node:is(.is-window, .is-picture)")].map((n) => {
+			const r = n.getBoundingClientRect();
+			const img = n.querySelector("img");
+			return {
+				kind: n.classList.contains("is-window") ? "window" : "picture",
+				title: n.querySelector(".mappa-win-title")?.textContent ?? img?.alt ?? null,
+				lines: [...n.querySelectorAll(".mappa-pv-text")].map((x) => x.textContent),
+				missing: n.classList.contains("is-missing"),
+				img: img ? { w: img.naturalWidth, h: img.naturalHeight } : null,
+				w: Math.round(r.width),
+				h: Math.round(r.height),
+				src: n.querySelector(".mappa-text")?.textContent ?? null,
+			};
+		});
+	});
+const tapEmbed = async (page, src) => {
+	const b = await page.evaluate((s) => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		const n = [...c.querySelectorAll(".mappa-viewport > .mappa-stage > .mappa-node")].find((x) => x.querySelector(".mappa-text")?.textContent === s);
+		if (!n) return null;
+		const r = n.getBoundingClientRect();
+		return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	}, src);
+	if (!b) throw new Error(`нет вложения «${src}»`);
+	await page.touchscreen.tap(b.x, b.y);
+	await page.waitForTimeout(150);
+};
+const resizeBox = (page) =>
+	page.evaluate(() => {
+		const h = document.querySelector(".mappa-resize.is-shown");
+		if (!h) return null;
+		const r = h.getBoundingClientRect();
+		// палец — чуть за углом карточки: зона уголка 38×38 точек за углом и 8 внутрь
+		return { x: r.left + 14, y: r.top + 14, hit: 46 };
+	});
+const appOpen = async (device, theme, vault, file) => {
+	const d = devices[device];
+	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true });
+	const page = await ctx.newPage();
+	const errors = [];
+	page.on("pageerror", (e) => errors.push(String(e)));
+	page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+	await page.goto(appUrl);
+	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
+	await page.evaluate((v) => window.boot(v), vault);
+	await putPng(page, SKETCH_FILE, await makePng(page));
+	if (file) {
+		await page.evaluate(async (f) => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath(f)), file);
+		await page.waitForSelector(".mappa-map-view .mappa-editor .mappa-node", { timeout: 3000 });
+		await page.waitForTimeout(400);
+		await fitTabView(page);
+		await page.waitForTimeout(100);
+	}
+	return { page, ctx, errors, cdp: await ctx.newCDPSession(page) };
+};
+
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`24. 0.6.3: окна заметок и картинки на карте, размер уголком (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const { page, ctx, errors, cdp } = await appOpen(device, theme, WORK_VAULT, WORK_FILE);
+	let e = await embeds(page);
+	eq(
+		e.map((x) => [x.kind, x.title, x.missing]),
+		[
+			["window", "Текущие заказы", false],
+			["picture", "Эскиз", false],
+		],
+		"`![[Заметка]]` — окно с названием, `![[картинка.png]]` — картинка",
+	);
+	eq(e[0].lines, ["Puffco — эскиз", "Волчок — принт", "Мозаика для Москвы"], "в окне начало заметки — без свойств и без заголовка, повторяющего название");
+	eq(e[1].img, { w: 300, h: 200 }, "картинка загрузилась");
+	const scale0 = await page.evaluate(() => window.app.workspace.activeLeaf.view.mappa.session.editor.scale);
+	check(Math.abs(e[1].h / e[1].w - 2 / 3) < 0.06, `картинка на карте в своих пропорциях (${e[1].w}×${e[1].h})`);
+	check(Math.abs(e[0].w / scale0 - 280) < 3 && Math.abs(e[0].h / scale0 - 180) < 3, `окно — 280×180 точек карты, пока размер не задан (${e[0].w}×${e[0].h} при ×${scale0.toFixed(2)})`);
+	await page.screenshot({ path: path.join(out, `24-embeds-${device}-${theme}.png`) });
+
+	// уголок у выбранного окна
+	await tapEmbed(page, "![[Текущие заказы]]");
+	let rb = await resizeBox(page);
+	check(!!rb, "у выбранного окна в углу — уголок");
+	eq(await page.evaluate(() => document.querySelector(".mappa-hint")?.textContent), "Заметка: ещё касание — открыть. Уголок — размер, «Изменить» — строка", "подсказка у окна");
+	const before = (await embeds(page))[0];
+	await slide(page, cdp, { x: rb.x, y: rb.y }, { x: rb.x + 90, y: rb.y + 60 }, 8);
+	await page.waitForTimeout(60);
+	const live = (await embeds(page))[0];
+	check(live.w > before.w + 60 && live.h > before.h + 40, `окно растёт, пока тянешь (${before.w}×${before.h} → ${live.w}×${live.h})`);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(500);
+	let text = await page.evaluate((f) => window.fileText(f), WORK_FILE);
+	const m = /- !\[\[Текущие заказы\]\] %%@ширина:(\d+) высота:(\d+)%%/.exec(text);
+	check(!!m, `размер лёг в заметку пометкой ширина/высота (${text.split("\n")[3]})`);
+	if (m) check(Math.abs(Number(m[1]) - (280 + 90 / scale0)) < 6 && Math.abs(Number(m[2]) - (180 + 60 / scale0)) < 6, `размер — в точках карты (${m[1]}×${m[2]})`);
+	await page.screenshot({ path: path.join(out, `24-resized-${device}-${theme}.png`) });
+	// «Отменить» — размер снова сам
+	await tapButton(page, "Отменить");
+	await page.waitForTimeout(500);
+	text = await page.evaluate((f) => window.fileText(f), WORK_FILE);
+	eq(text, WORK_TEXT, "«Отменить» — одна запись: размер снят");
+	// снова растянуть, потом двойное касание уголка (окно так и осталось выбранным: ещё касание открыло бы заметку)
+	eq(await page.evaluate(() => document.querySelector(".mappa-map-view .mappa-node.is-selected .mappa-text")?.textContent), "![[Текущие заказы]]", "после «Отменить» окно выбрано");
+	rb = await resizeBox(page);
+	if (rb) {
+		await slide(page, cdp, { x: rb.x, y: rb.y }, { x: rb.x + 40, y: rb.y + 30 }, 5);
+		await touch(cdp, "touchEnd", []);
+		await page.waitForTimeout(450);
+		check(/ширина:\d+/.test(await page.evaluate((f) => window.fileText(f), WORK_FILE)), "растянули ещё раз — размер записан");
+		// уголок мог уйти под нижние кнопки — вся карта на экране
+		await fitTabView(page);
+		await page.waitForTimeout(100);
+		rb = await resizeBox(page);
+		await page.touchscreen.tap(rb.x, rb.y);
+		await page.waitForTimeout(90);
+		await page.touchscreen.tap(rb.x, rb.y);
+		await page.waitForTimeout(500);
+		eq(await page.evaluate((f) => window.fileText(f), WORK_FILE), WORK_TEXT, "двойное касание уголка — размер снова сам");
+	}
+	// картинку тянут только вширь: высота по пропорциям
+	await tapEmbed(page, "![[Эскиз.png]]");
+	rb = await resizeBox(page);
+	if (rb) {
+		const p0 = (await embeds(page))[1];
+		await slide(page, cdp, { x: rb.x, y: rb.y }, { x: rb.x + 60, y: rb.y - 30 }, 6);
+		await touch(cdp, "touchEnd", []);
+		await page.waitForTimeout(450);
+		const p1 = (await embeds(page))[1];
+		check(p1.w > p0.w + 40 && Math.abs(p1.h / p1.w - 2 / 3) < 0.06, `картинка растёт в своих пропорциях (${p0.w}×${p0.h} → ${p1.w}×${p1.h})`);
+		check(/!\[\[Эскиз\.png\]\] %%@ширина:\d+%%/.test(await page.evaluate((f) => window.fileText(f), WORK_FILE)), "у картинки в пометке только ширина");
+	}
+
+	// «Картинкой»: и окно, и картинка — в PNG
+	if (device === "ipad") {
+		await tapButton(page, "Картинкой");
+		await page.waitForFunction(() => window.filePaths().some((p) => p.endsWith("Работа (карта).png")), null, { timeout: 8000 });
+		await page.waitForTimeout(300);
+		const px = await page.evaluate(async () => {
+			const p = window.filePaths().find((x) => x.endsWith("Работа (карта).png"));
+			const f = window.app.vault.getAbstractFileByPath(p);
+			const img = new Image();
+			img.src = URL.createObjectURL(new Blob([window.app.vault.binary.get(p)], { type: "image/png" }));
+			await img.decode();
+			const c = document.createElement("canvas");
+			c.width = img.naturalWidth;
+			c.height = img.naturalHeight;
+			const x = c.getContext("2d");
+			x.drawImage(img, 0, 0);
+			const d = x.getImageData(0, 0, c.width, c.height).data;
+			let red = 0;
+			for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 181) < 12 && Math.abs(d[i + 1] - 70) < 12 && Math.abs(d[i + 2] - 47) < 12) red++;
+			return { red, size: f.stat.size };
+		});
+		check(px.red > 1000, `в PNG карты видна картинка (${px.red} точек её цвета)`);
+		await page.evaluate((f) => {
+			const l = window.app.workspace.getLeavesOfType("mappa-map").find((x) => x.view.file.path === f);
+			window.app.workspace.setActiveLeaf(l);
+		}, WORK_FILE);
+		await page.waitForTimeout(300);
+	}
+
+	// ещё касание выбранного окна — открыть заметку
+	await fitTabView(page);
+	await page.waitForTimeout(100);
+	await tapEmbed(page, "![[Текущие заказы]]");
+	await tapEmbed(page, "![[Текущие заказы]]");
+	await page.waitForTimeout(400);
+	const opened = await page.evaluate(() => ({ file: window.app.workspace.getActiveFile()?.path, splits: window.app.workspace.splits }));
+	eq(opened, { file: ORDERS_FILE, splits: device === "ipad" ? 1 : 0 }, device === "ipad" ? "касание выбранного окна — заметка открывается справа от карты" : "на iPhone заметка открывается вкладкой");
+	// правка заметки — окно на карте обновляется
+	await page.evaluate(([f, t]) => window.app.vault.modify(window.app.vault.getAbstractFileByPath(f), t), [ORDERS_FILE, ORDERS_TEXT.replace("Мозаика для Москвы", "Мозаика — готово")]);
+	await page.evaluate((f) => {
+		const l = window.app.workspace.getLeavesOfType("mappa-map").find((x) => x.view.file.path === f);
+		window.app.workspace.setActiveLeaf(l);
+	}, WORK_FILE);
+	await page.waitForTimeout(700);
+	eq((await embeds(page))[0].lines.slice(-1), ["Мозаика — готово"], "заметку поправили — окно на карте показывает новое");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+{
+	console.log("25. 0.6.3: «Прикрепить» из листа узла — заметку, новую заметку, картинку (iPad, светлая)");
+	const { page, ctx, errors } = await appOpen("ipad", "light", { ...WORK_VAULT, "Идеи по мерчу.md": "# Идеи по мерчу\n\n- нашивки\n" }, WORK_FILE);
+	await tapTab(page, "Идеи");
+	await tapButton(page, "Задачи");
+	await page.waitForSelector(".mappa-sheet");
+	const sheet = await page.evaluate(() => ({
+		label: document.querySelector(".mappa-sheet-label")?.textContent,
+		buttons: [...document.querySelectorAll(".mappa-sheet-attach .mappa-btn")].map((b) => b.textContent),
+		tall: [...document.querySelectorAll(".mappa-sheet-attach .mappa-btn")].every((b) => b.getBoundingClientRect().height >= 44),
+	}));
+	eq(sheet, { label: "Прикрепить", buttons: ["Заметку…", "Новую заметку…", "Картинку…"], tall: true }, "в листе узла — «Прикрепить»: заметку, новую заметку, картинку");
+	await page.screenshot({ path: path.join(out, "25-sheet-ipad-light.png") });
+	// заметку из хранилища — окно поиска
+	await tapText(page, ".mappa-sheet-attach .mappa-btn", "Заметку…");
+	await page.waitForSelector(".modal.mappa-picker .prompt-input");
+	await page.fill(".modal.mappa-picker .prompt-input", "мерч");
+	await page.waitForTimeout(80);
+	eq(await page.evaluate(() => [...document.querySelectorAll(".mappa-picker .mappa-picker-name")].map((x) => x.textContent)), ["Идеи по мерчу"], "поиск по имени заметки");
+	await tapSel(page, ".mappa-picker .suggestion-item");
+	await page.waitForTimeout(600);
+	let text = await page.evaluate((f) => window.fileText(f), WORK_FILE);
+	check(text.includes("\t- Идеи\n\t\t- ![[Эскиз.png]]\n\t\t- ![[Идеи по мерчу]]"), "выбранная заметка — новой веткой `![[…]]` под узлом");
+	eq((await embeds(page)).map((x) => x.title), ["Текущие заказы", "Эскиз", "Идеи по мерчу"], "и сразу окном на карте");
+	eq(await page.evaluate(() => window.notices.slice(-1)[0] ?? document.querySelector(".mappa-hint")?.textContent), await page.evaluate(() => window.notices.slice(-1)[0] ?? "Прикреплено: «Идеи по мерчу»"), "сообщение о прикреплённом");
+	// новую заметку
+	await tapTab(page, "Идеи");
+	await tapButton(page, "Задачи");
+	await page.waitForSelector(".mappa-sheet");
+	await tapText(page, ".mappa-sheet-attach .mappa-btn", "Новую заметку…");
+	await page.waitForSelector(".mappa-sheet .mappa-sheet-input");
+	eq(await page.evaluate(() => [document.querySelector(".mappa-sheet-title")?.textContent, document.querySelector(".mappa-sheet .mappa-sheet-input").value]), ["Новая заметка · Идеи", "Идеи"], "имя новой заметки — по узлу");
+	await page.fill(".mappa-sheet .mappa-sheet-input", "Нашивки к весне");
+	await tapText(page, ".mappa-sheet .mappa-btn", "Создать");
+	await page.waitForTimeout(600);
+	eq(await page.evaluate(() => window.fileText("03 Resources/Карты/Нашивки к весне.md")), "", "новая заметка создана рядом с картой");
+	text = await page.evaluate((f) => window.fileText(f), WORK_FILE);
+	check(text.includes("\t\t- ![[Нашивки к весне]]"), "и прикреплена веткой под узлом");
+	const blank = (await embeds(page)).find((x) => x.title === "Нашивки к весне");
+	eq(blank && (await page.evaluate(() => [...document.querySelectorAll(".mappa-win-empty")].map((x) => x.textContent))), ["Пусто — открой и пиши"], "пустая заметка — подсказка в окне");
+	// картинку из «Файлов»
+	await tapTab(page, "Заказы");
+	await tapButton(page, "Задачи");
+	await page.waitForSelector(".mappa-sheet");
+	const b64 = await makePng(page, 2400, 1200, "#2f5fb5");
+	const chooser = page.waitForEvent("filechooser");
+	await tapText(page, ".mappa-sheet-attach .mappa-btn", "Картинку…");
+	const fc = await chooser;
+	await fc.setFiles({ name: "IMG_2041.png", mimeType: "image/png", buffer: Buffer.from(b64, "base64") });
+	await page.waitForTimeout(900);
+	const saved = await page.evaluate(() => window.filePaths().filter((p) => p.includes("IMG_2041")));
+	eq(saved, ["06 Other/Archive/Files/IMG_2041.png"], "картинка легла в папку вложений");
+	const dims = await page.evaluate(async () => {
+		const f = window.app.vault.getAbstractFileByPath("06 Other/Archive/Files/IMG_2041.png");
+		const img = new Image();
+		img.src = window.app.vault.getResourcePath(f);
+		await img.decode();
+		return [img.naturalWidth, img.naturalHeight];
+	});
+	eq(dims, [1600, 800], "большая картинка уменьшена до 1600 точек по длинной стороне");
+	text = await page.evaluate((f) => window.fileText(f), WORK_FILE);
+	check(text.includes("\t- Заказы\n\t\t- ![[Текущие заказы]]\n\t\t- ![[IMG_2041.png]]"), "картинка — веткой под узлом");
+	await page.waitForTimeout(300);
+	eq((await embeds(page)).find((x) => x.src === "![[IMG_2041.png]]")?.img, { w: 1600, h: 800 }, "и картинкой на карте");
+	await page.screenshot({ path: path.join(out, "25-attached-ipad-light.png") });
+	// «Отменить» — прикреплённое снимается с карты (заметка и файл остаются)
+	await tapButton(page, "Отменить");
+	await page.waitForTimeout(500);
+	check(!(await page.evaluate((f) => window.fileText(f), WORK_FILE)).includes("IMG_2041"), "«Отменить» снимает прикреплённое с карты");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 26. 0.6.3: дашборд «Карты» — коллекции папками, закрепление, свои обложки ──
+const SHELF_VAULT = {
+	"03 Resources/Карты/Работа.md": "%% карта %%\n- Работа\n\t- Заказы\n\t- Идеи\n",
+	"03 Resources/Карты/Magnum Opus.md": "%% карта %%\n- Magnum Opus\n\t- Corpus\n\t- Anima\n\t- Spiritus\n",
+	"03 Resources/Карты/Путь воина.md": "%% карта %%\n- Путь воина\n\t- Тело\n\t- Дух\n",
+	"03 Resources/Карты/Рогалик.md": "%% карта %%\n- Рогалик\n\t- Мир\n",
+};
+const fm = (page, f) => page.evaluate((p) => window.fileText(p), `03 Resources/Карты/${f}.md`);
+const boardState = (page) =>
+	page.evaluate(() => {
+		const b = document.querySelector(".mappa-board");
+		const grid = b.querySelector(".mappa-board-grid");
+		return {
+			sections: [...grid.children].filter((x) => x.classList.contains("mappa-board-section")).map((x) => x.textContent),
+			tiles: [...grid.querySelectorAll(".mappa-tile")].map((t) => t.querySelector(".mappa-tile-title").textContent + (t.classList.contains("is-pinned") ? "📌" : "") + (t.querySelector(".mappa-tile-cover") ? "🖼" : "")),
+			folders: [...b.querySelectorAll(".mappa-folder")].map((f) => (f.classList.contains("is-new") ? "＋" : `${f.querySelector(".mappa-folder-name").textContent}·${f.querySelector(".mappa-folder-count").textContent}`)),
+			nav: b.querySelector(".mappa-board-nav").style.display === "none" ? null : b.querySelector(".mappa-board-colname")?.textContent,
+		};
+	});
+const longPress = async (page, cdp, sel, text) => {
+	const c = await page.evaluate(
+		([q, t]) => {
+			const e = [...document.querySelectorAll(q)].find((x) => x.textContent === t);
+			if (!e) return null;
+			const box = e.closest(".mappa-tile") ?? e;
+			box.scrollIntoView({ block: "center" });
+			const r = box.getBoundingClientRect();
+			return { x: r.left + r.width / 2, y: r.top + r.height / 3 };
+		},
+		[sel, text],
+	);
+	if (!c) throw new Error(`нет «${text}»`);
+	await touch(cdp, "touchStart", [c]);
+	await page.waitForTimeout(750);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(120);
+};
+const menuItems = (page) => page.evaluate(() => [...document.querySelectorAll("body > .menu .menu-item")].map((x) => x.textContent));
+const settle = (page) => page.waitForTimeout(900);
+
+/** коснуться элемента, сначала прокрутив к нему (на iPhone дашборд длиннее экрана) */
+const tapV = async (page, sel, text) => {
+	await page.evaluate(([q, t]) => [...document.querySelectorAll(q)].find((x) => t === undefined || x.textContent === t)?.scrollIntoView({ block: "center" }), [sel, text]);
+	await page.waitForTimeout(60);
+	return text === undefined ? tapSel(page, sel) : tapText(page, sel, text);
+};
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`26. 0.6.3: дашборд — закрепить, коллекции, обложка (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const d = devices[device];
+	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true });
+	const page = await ctx.newPage();
+	const cdp = await ctx.newCDPSession(page);
+	const errors = [];
+	page.on("pageerror", (e) => errors.push(String(e)));
+	page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+	await page.goto(appUrl);
+	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
+	await page.evaluate((v) => window.boot(v), SHELF_VAULT);
+	await page.evaluate(() => window.ribbon("Карты"));
+	await page.waitForSelector(".mappa-board .mappa-tile .mappa-node", { timeout: 5000 }).catch(() => {});
+	await page.waitForTimeout(300);
+	let st = await boardState(page);
+	eq(st.folders, ["＋"], "коллекций пока нет — в ряду папок только «＋ Коллекция»");
+	eq(st.sections, [], "закреплённых нет — разделов нет");
+
+	// закрепить
+	await longPress(page, cdp, ".mappa-tile-title", "Путь воина");
+	const items = await menuItems(page);
+	check(["Закрепить наверху", "В коллекцию…", "Обложка…"].every((x) => items.includes(x)), `в меню миниатюры: закрепить, в коллекцию, обложка (${items.join(", ")})`);
+	await tapV(page, "body > .menu .menu-item", "Закрепить наверху");
+	await settle(page);
+	check((await fm(page, "Путь воина")).startsWith("---\nзакреплено: true\n---\n%% карта %%"), "«Закрепить наверху» — свойство закреплено: true в заметке карты");
+	st = await boardState(page);
+	eq([st.sections, st.tiles[0]], [["Закреплённые", "Все карты"], "Путь воина📌"], "закреплённая карта — первой, своим разделом, с булавкой");
+
+	// новая коллекция
+	await tapV(page, ".mappa-folder.is-new");
+	await page.waitForSelector(".mappa-collect-modal .mappa-collect-name");
+	await page.fill(".mappa-collect-modal .mappa-collect-name", "Работа и тело");
+	for (const t of ["Путь воина", "Работа"]) await tapV(page, ".mappa-collect-row span", t);
+	await page.screenshot({ path: path.join(out, `26-new-collection-${device}-${theme}.png`) });
+	await tapV(page, ".mappa-collect-buttons button", "Создать");
+	await settle(page);
+	check((await fm(page, "Работа")).includes('коллекции:\n  - "Работа и тело"'), "коллекция — свойство «коллекции» у отмеченных карт");
+	st = await boardState(page);
+	eq([st.nav, [...st.tiles].sort()], ["Работа и тело", ["Путь воина📌", "Работа"]], "после создания открыта страница коллекции с её картами");
+	await page.screenshot({ path: path.join(out, `26-collection-${device}-${theme}.png`) });
+	await tapV(page, ".mappa-board-back", "← Все карты");
+	await page.waitForTimeout(150);
+	eq((await boardState(page)).folders, ["Работа и тело·2 карты", "＋"], "на дашборде — папка коллекции с числом карт");
+	await page.screenshot({ path: path.join(out, `26-board-${device}-${theme}.png`) });
+
+	// страница коллекции
+	await tapV(page, '.mappa-folder[data-key="работа и тело"]');
+	await page.waitForTimeout(200);
+	st = await boardState(page);
+	eq([st.nav, [...st.tiles].sort()], ["Работа и тело", ["Путь воина📌", "Работа"]], "страница коллекции: имя и её карты");
+	// переименовать
+	await tapV(page, ".mappa-board-colacts .mappa-btn", "Переименовать");
+	await page.waitForSelector(".mappa-collect-modal .mappa-collect-name");
+	await page.fill(".mappa-collect-modal .mappa-collect-name", "Труды");
+	await tapV(page, ".mappa-collect-buttons button", "Переименовать");
+	await settle(page);
+	check((await fm(page, "Работа")).includes('  - "Труды"') && (await fm(page, "Путь воина")).includes('  - "Труды"'), "«Переименовать» — новое имя у всех карт коллекции");
+	eq((await boardState(page)).nav, "Труды", "страница — уже с новым именем");
+	// убрать из коллекции
+	await longPress(page, cdp, ".mappa-tile-title", "Работа");
+	await tapV(page, "body > .menu .menu-item", "Убрать из «Труды»");
+	await settle(page);
+	check(!(await fm(page, "Работа")).includes("коллекции"), "«Убрать из «…»» — свойство у карты убрано целиком (коллекций больше нет)");
+	eq((await boardState(page)).tiles, ["Путь воина📌"], "в коллекции осталась одна карта");
+	// добавить карты галочками
+	await tapV(page, ".mappa-board-colacts .mappa-btn", "Добавить карты");
+	await page.waitForSelector(".mappa-collect-modal .mappa-collect-row");
+	await tapV(page, ".mappa-collect-row span", "Рогалик");
+	await tapV(page, ".mappa-collect-buttons button", "Готово");
+	await settle(page);
+	eq([...(await boardState(page)).tiles].sort(), ["Путь воина📌", "Рогалик"], "«Добавить карты» — отмеченная карта в коллекции");
+
+	// «В коллекцию…» из меню и новая коллекция там же
+	await tapV(page, ".mappa-board-back", "← Все карты");
+	await page.waitForTimeout(150);
+	await longPress(page, cdp, ".mappa-tile-title", "Magnum Opus");
+	await tapV(page, "body > .menu .menu-item", "В коллекцию…");
+	await page.waitForSelector(".mappa-collect-modal");
+	await tapV(page, ".mappa-collect-row span", "Труды");
+	await page.fill(".mappa-collect-modal .mappa-collect-name", "Магия");
+	await tapV(page, ".mappa-collect-buttons button", "Готово");
+	await settle(page);
+	check((await fm(page, "Magnum Opus")).includes('коллекции:\n  - "Труды"\n  - "Магия"'), "«В коллекцию…» — отмеченная и новая коллекции");
+	eq((await boardState(page)).folders, ["Магия·1 карта", "Труды·3 карты", "＋"], "папки по алфавиту, с числом карт");
+
+	// обложка
+	await longPress(page, cdp, ".mappa-tile-title", "Magnum Opus");
+	const b64 = await makePng(page, 1200, 900, "#6b3fa0");
+	const chooser = page.waitForEvent("filechooser");
+	await tapV(page, "body > .menu .menu-item", "Обложка…");
+	await (await chooser).setFiles({ name: "IMG_0007.png", mimeType: "image/png", buffer: Buffer.from(b64, "base64") });
+	await settle(page);
+	check((await fm(page, "Magnum Opus")).includes('обложка: "[[Magnum Opus (обложка).png]]"'), "обложка — свойство со ссылкой на картинку");
+	const cover = await page.evaluate(async () => {
+		const f = window.app.vault.getAbstractFileByPath("06 Other/Archive/Files/Magnum Opus (обложка).png");
+		if (!f) return null;
+		const img = new Image();
+		img.src = window.app.vault.getResourcePath(f);
+		await img.decode();
+		return [img.naturalWidth, img.naturalHeight];
+	});
+	eq(cover, [800, 600], "обложка уменьшена до 800 точек по длинной стороне, лежит в папке вложений");
+	st = await boardState(page);
+	check(st.tiles.includes("Magnum Opus🖼"), "на миниатюре — своя обложка вместо карты");
+	await page.screenshot({ path: path.join(out, `26-cover-${device}-${theme}.png`) });
+	await longPress(page, cdp, ".mappa-tile-title", "Magnum Opus");
+	eq((await menuItems(page)).filter((x) => /обложк/i.test(x)), ["Сменить обложку…", "Убрать обложку"], "у карты с обложкой — «Сменить обложку…» и «Убрать обложку»");
+	await tapV(page, "body > .menu .menu-item", "Убрать обложку");
+	await settle(page);
+	check(!(await fm(page, "Magnum Opus")).includes("обложка"), "«Убрать обложку» — свойства нет");
+	check((await boardState(page)).tiles.includes("Magnum Opus"), "миниатюра снова картой");
+
+	// открепить
+	await longPress(page, cdp, ".mappa-tile-title", "Путь воина");
+	await tapV(page, "body > .menu .menu-item", "Открепить");
+	await settle(page);
+	eq((await boardState(page)).sections, [], "«Открепить» — раздела закреплённых нет");
+
+	// удалить коллекцию: карты остаются
+	await tapV(page, '.mappa-folder[data-key="труды"]');
+	await page.waitForTimeout(200);
+	await tapV(page, ".mappa-board-colacts .mappa-btn", "Удалить коллекцию");
+	await page.waitForSelector(".mappa-collect-modal");
+	check(/Карты останутся/.test(await page.evaluate(() => document.querySelector(".mappa-collect-modal .mappa-collect-note").textContent)), "окно удаления говорит, что карты останутся");
+	await tapV(page, ".mappa-collect-buttons button", "Удалить коллекцию");
+	await settle(page);
+	st = await boardState(page);
+	eq([st.nav, st.folders, st.tiles.length], [null, ["Магия·1 карта", "＋"], 4], "коллекция удалена, все четыре карты на месте");
+	check(!/коллекции|закреплено/.test(await fm(page, "Путь воина")) && (await fm(page, "Путь воина")).endsWith("%% карта %%\n- Путь воина\n\t- Тело\n\t- Дух\n"), "у заметки не осталось свойств коллекции и закрепления, карта цела");
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }

@@ -228,7 +228,31 @@ class Scene {
 			this.svg(el, cs, ops, clip);
 			return;
 		}
-		if (el.tagName === "IMG" || el.tagName === "BR") return;
+		if (el.tagName === "BR") return;
+		// картинка на карте (0.6.3): рисуется как есть; если WebKit из-за неё запретит читать холст — без неё
+		if (el.tagName === "IMG") {
+			const img = el as HTMLImageElement;
+			const r = img.getBoundingClientRect();
+			if (!img.complete || !img.naturalWidth || r.width <= 0 || r.height <= 0) return;
+			const b = this.box(r);
+			const cut = clip;
+			ops.push({
+				y0: b.y,
+				y1: b.y + b.h,
+				svg: true,
+				draw: (ctx) => {
+					ctx.save();
+					if (cut) {
+						ctx.beginPath();
+						ctx.rect(cut.x, cut.y, cut.w, cut.h);
+						ctx.clip();
+					}
+					ctx.drawImage(img, b.x, b.y, b.w, b.h);
+					ctx.restore();
+				},
+			});
+			return;
+		}
 		const own = ownDeco(cs);
 		const next: Deco = { underline: own.underline ?? deco.underline, strike: own.strike ?? deco.strike };
 		const inline = cs.display === "inline";

@@ -331,12 +331,10 @@ export class MapEditor {
 
 		this.handles = el(d, "div", "mappa-handles");
 		this.viewport.appendChild(this.handles);
+		// уголок только рисуется: касания в его зоне ловит карта (см. inResizeZone) — так он не отнимает касание у карточки
 		this.resizeEl = el(d, "div", "mappa-resize");
-		this.resizeEl.setAttribute("role", "button");
-		this.resizeEl.setAttribute("aria-label", "Размер карточки: тяни уголок · двойное касание — размер сам");
-		this.resizeEl.title = "Тяни — размер карточки. Двойное касание — размер снова сам";
+		this.resizeEl.setAttribute("aria-hidden", "true");
 		this.viewport.appendChild(this.resizeEl);
-		this.bindResize();
 
 		this.hintEl = el(d, "div", "mappa-hint");
 		this.viewport.appendChild(this.hintEl);
@@ -1147,85 +1145,80 @@ export class MapEditor {
 		this.resizeEl.classList.toggle("is-shown", !!rect);
 		this.resizeEl.classList.toggle("is-active", !!r);
 		if (!rect) return;
-		this.resizeEl.style.left = `${Math.round(rect.x + rect.w - 13)}px`;
-		this.resizeEl.style.top = `${Math.round(rect.y + rect.h - 13)}px`;
+		// уголок — снаружи, за правым нижним углом: внутрь карточки заходит лишь на 6 точек
+		this.resizeEl.style.left = `${Math.round(rect.x + rect.w - 6)}px`;
+		this.resizeEl.style.top = `${Math.round(rect.y + rect.h - 6)}px`;
 	}
 
-	private bindResize() {
-		const h = this.resizeEl;
-		h.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
-		h.addEventListener("mousedown", (e) => e.preventDefault());
-		h.addEventListener("contextmenu", (e) => e.preventDefault());
-		h.addEventListener("pointerdown", (e) => {
-			e.preventDefault();
-			e.stopPropagation();
-			if (e.pointerType === "mouse" && e.button !== 0) return;
-			const node = this.selected;
-			if (this.resizing || !this.resizable(node)) return;
-			const rect = this.canvas.rectOf(node.id);
-			if (!rect) return;
-			try {
-				h.setPointerCapture(e.pointerId);
-			} catch {
-				/* без захвата — по событиям самого уголка */
-			}
-			this.peek.drop();
-			const kind = this.canvas.kindOf(node.id);
-			this.resizing = {
-				node,
-				pid: e.pointerId,
-				x0: e.clientX,
-				y0: e.clientY,
-				w0: rect.w,
-				h0: rect.h,
-				mode: kind === "window" ? "wh" : "w",
-				snap: this.doc.clone(),
-				moved: false,
-				last: null,
-				frame: null,
-			};
-			this.hintEl.textContent = "Тяни — размер карточки. Двойное касание уголка — размер снова сам";
-			this.placeResize();
-		});
-		h.addEventListener("pointermove", (e) => {
-			const r = this.resizing;
-			if (!r || e.pointerId !== r.pid) return;
-			e.preventDefault();
-			e.stopPropagation();
-			if (!r.moved && Math.hypot(e.clientX - r.x0, e.clientY - r.y0) < 4) return;
-			r.moved = true;
-			r.last = { x: e.clientX, y: e.clientY };
-			if (r.frame === null) r.frame = window.requestAnimationFrame(() => this.resizeStep());
-		});
-		const end = (e: PointerEvent, cancel: boolean) => {
-			const r = this.resizing;
-			if (!r || e.pointerId !== r.pid) return;
-			e.stopPropagation();
-			if (r.frame !== null) window.cancelAnimationFrame(r.frame);
-			r.frame = null;
-			if (r.moved && r.last && !cancel) this.resizeStep();
-			this.resizing = null;
-			if (r.moved) {
-				this.resizeTapAt = 0;
-				const before = JSON.stringify(r.snap.find(r.node.id)?.deco.box ?? null);
-				if (cancel) this.restore(r.snap, false);
-				else if (JSON.stringify(r.node.deco.box ?? null) !== before) {
-					this.pushHistory(r.snap);
-					this.changed();
-				}
-			} else if (!cancel) {
-				// двойное касание уголка — размер снова сам
-				const now = Date.now();
-				if (now - this.resizeTapAt < 400) {
-					this.resizeTapAt = 0;
-					this.resetSize(r.node);
-				} else this.resizeTapAt = now;
-			}
-			this.spots.clear();
-			this.updateChrome();
+	/** касание в зоне уголка выбранной карточки: за правым нижним углом (и 8 точек внутрь) */
+	private inResizeZone(x: number, y: number): boolean {
+		const node = this.selected;
+		if (!this.resizable(node)) return false;
+		const rect = this.screenRect(node);
+		if (!rect) return false;
+		const vr = this.viewport.getBoundingClientRect();
+		const cx = rect.x + rect.w + vr.left;
+		const cy = rect.y + rect.h + vr.top;
+		return x >= cx - 8 && x <= cx + 30 && y >= cy - 8 && y <= cy + 30;
+	}
+
+	/** начать растягивать (палец лёг на уголок) */
+	private resizeStart(e: PointerEvent) {
+		const node = this.selected!;
+		const rect = this.canvas.rectOf(node.id);
+		if (!rect) return;
+		this.peek.drop();
+		const kind = this.canvas.kindOf(node.id);
+		this.resizing = {
+			node,
+			pid: e.pointerId,
+			x0: e.clientX,
+			y0: e.clientY,
+			w0: rect.w,
+			h0: rect.h,
+			mode: kind === "window" ? "wh" : "w",
+			snap: this.doc.clone(),
+			moved: false,
+			last: null,
+			frame: null,
 		};
-		h.addEventListener("pointerup", (e) => end(e, false));
-		h.addEventListener("pointercancel", (e) => end(e, true));
+		this.hintEl.textContent = "Тяни — размер карточки. Двойное касание уголка — размер снова сам";
+		this.placeResize();
+	}
+
+	private resizeMove(e: PointerEvent) {
+		const r = this.resizing!;
+		if (!r.moved && Math.hypot(e.clientX - r.x0, e.clientY - r.y0) < 4) return;
+		r.moved = true;
+		r.last = { x: e.clientX, y: e.clientY };
+		if (r.frame === null) r.frame = window.requestAnimationFrame(() => this.resizeStep());
+	}
+
+	private resizeEnd(cancel: boolean) {
+		const r = this.resizing;
+		if (!r) return;
+		if (r.frame !== null) window.cancelAnimationFrame(r.frame);
+		r.frame = null;
+		if (r.moved && r.last && !cancel) this.resizeStep();
+		this.resizing = null;
+		if (r.moved) {
+			this.resizeTapAt = 0;
+			const before = JSON.stringify(r.snap.find(r.node.id)?.deco.box ?? null);
+			if (cancel) this.restore(r.snap, false);
+			else if (JSON.stringify(r.node.deco.box ?? null) !== before) {
+				this.pushHistory(r.snap);
+				this.changed();
+			}
+		} else if (!cancel) {
+			// двойное касание уголка — размер снова сам
+			const now = Date.now();
+			if (now - this.resizeTapAt < 400) {
+				this.resizeTapAt = 0;
+				this.resetSize(r.node);
+			} else this.resizeTapAt = now;
+		}
+		this.spots.clear();
+		this.updateChrome();
 	}
 
 	/** шаг растягивания: новый размер, карта раздвигается, левый верхний угол карточки стоит на месте экрана */
@@ -2354,9 +2347,11 @@ export class MapEditor {
 
 	private onDown(e: PointerEvent) {
 		if (this.input.contains(e.target)) return;
-		if ((e.target as Element).closest?.(".mappa-handle, .mappa-resize")) return;
+		if ((e.target as Element).closest?.(".mappa-handle")) return;
 		if (e.pointerType === "mouse" && e.button !== 0) return;
 		e.preventDefault();
+		// второй палец, пока тянут уголок, — не щипок
+		if (this.resizing) return;
 		// палец тронул карту: что раздвигалось — дошло до конца, чтобы не спорить с рукой
 		this.peek.settle();
 		try {
@@ -2372,6 +2367,12 @@ export class MapEditor {
 			return;
 		}
 		if (this.pointers.size > 1) return;
+		// уголок выбранной карточки — растянуть
+		if (!this.resizing && this.inResizeZone(e.clientX, e.clientY)) {
+			this.gesture = { kind: "none" };
+			this.resizeStart(e);
+			return;
+		}
 		const p = this.toStage(e.clientX, e.clientY);
 		const hitEl = (e.target as Element).closest?.(".mappa-node") as HTMLElement | null;
 		const hitId = hitEl?.dataset.id ? Number(hitEl.dataset.id) : NaN;
@@ -2400,6 +2401,7 @@ export class MapEditor {
 		if (!pt) return;
 		pt.x = e.clientX;
 		pt.y = e.clientY;
+		if (this.resizing?.pid === e.pointerId) return this.resizeMove(e);
 		const g = this.gesture;
 		if (g.kind === "pinch" && this.pointers.size >= 2) {
 			const [a, b] = [...this.pointers.values()];
@@ -2453,6 +2455,7 @@ export class MapEditor {
 		} catch {
 			/* нечего отпускать */
 		}
+		if (this.resizing?.pid === e.pointerId) return this.resizeEnd(false);
 		if (g.kind === "pinch") {
 			const armed = this.armed;
 			if (armed && this.pointers.size <= 1) {
@@ -2490,6 +2493,7 @@ export class MapEditor {
 	private onCancel(e: PointerEvent) {
 		window.clearTimeout(this.pressTimer);
 		this.pointers.delete(e.pointerId);
+		if (this.resizing?.pid === e.pointerId) return this.resizeEnd(true);
 		if (this.gesture.kind === "drag") this.cancelDrag();
 		if (this.pointers.size === 0) this.gesture = { kind: "none" };
 	}

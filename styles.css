@@ -1979,26 +1979,23 @@ body.ars-no-grain .mappa-grain { display: none; }
 /* уголок: тянуть — размер карточки; двойное касание — размер снова сам */
 .mappa-resize {
 	position: absolute;
-	width: 18px;
-	height: 18px;
+	width: 16px;
+	height: 16px;
 	z-index: 3;
-	touch-action: none;
-	cursor: nwse-resize;
+	pointer-events: none;
 	display: none;
 }
 .mappa-resize::before {
 	content: "";
 	position: absolute;
-	right: 2px;
-	bottom: 2px;
+	right: 0;
+	bottom: 0;
 	width: 10px;
 	height: 10px;
 	border-right: 3px solid var(--mappa-ink);
 	border-bottom: 3px solid var(--mappa-ink);
 	background: none;
 }
-/* зона касания — 44 точки */
-.mappa-resize::after { content: ""; position: absolute; inset: -13px; }
 .mappa-resize.is-shown { display: block; }
 .mappa-resize.is-active::before { border-color: var(--interactive-accent, var(--mappa-ink)); }
 .mappa-pv { display: block; margin: 0 0 .22em; overflow-wrap: anywhere; }
