@@ -2,17 +2,22 @@
 // Текстом список показывается только по кнопке «Показать списком» (или «Текстом» в правке):
 // на iPad касание вклейки ставит курсор рядом с ней, и раскрывать карту по курсору нельзя —
 // вместо правки открывался бы текст. Ушёл курсор из списка — снова карта.
+// Строка `![[Карта]]` / `![[Карта#^id]]` с другой заметкой-картой — живой картой оттуда (0.6.4).
 
-import { EditorState, Extension, RangeSetBuilder, StateEffect, StateField, Text } from "@codemirror/state";
+import { EditorState, Extension, Prec, RangeSetBuilder, StateEffect, StateField, Text } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { Notice, editorInfoField, editorLivePreviewField } from "obsidian";
 import { MapFigure } from "../core/figure";
 import { MapBlock, findMapBlocks, headingAbove, parseList } from "../core/parse";
+import { soleMapEmbed } from "../core/binding";
+import { MapEmbed } from "./mapEmbed";
 import type MappaPlugin from "../main";
 
 interface Scan {
 	lines: string[];
 	blocks: MapBlock[];
+	/** строки-вклейки ![[…]] (кандидаты в карты: решает указатель) */
+	embeds: { line: number; target: string; id: string | null }[];
 }
 
 const scans = new WeakMap<Text, Scan>();
@@ -23,7 +28,13 @@ export function scanDoc(doc: Text): Scan {
 		const lines: string[] = [];
 		const iter = doc.iterLines();
 		while (!iter.next().done) lines.push(iter.value);
-		s = { lines, blocks: lines.some((l) => l.includes("%%")) ? findMapBlocks(lines) : [] };
+		const embeds: Scan["embeds"] = [];
+		lines.forEach((l, i) => {
+			if (!l.includes("![[")) return;
+			const e = soleMapEmbed(l);
+			if (e) embeds.push({ line: i, ...e });
+		});
+		s = { lines, blocks: lines.some((l) => l.includes("%%")) ? findMapBlocks(lines) : [], embeds };
 		scans.set(doc, s);
 	}
 	return s;
@@ -35,6 +46,7 @@ export function blockRange(doc: Text, b: MapBlock): { from: number; to: number }
 }
 
 const figures = new WeakMap<HTMLElement, MapFigure>();
+const embeds = new WeakMap<HTMLElement, MapEmbed>();
 
 /** какая карта сейчас показана текстом: диапазон в документе или null */
 const setRevealed = StateEffect.define<{ from: number; to: number } | null>();
@@ -161,23 +173,66 @@ export function mapField(plugin: MappaPlugin): Extension {
 		}
 	}
 
+	/** вклейка чужой карты: та карта, живая */
+	class EmbedWidget extends WidgetType {
+		constructor(
+			readonly target: string,
+			readonly id: string | null,
+		) {
+			super();
+		}
+
+		eq(other: EmbedWidget): boolean {
+			return other.target === this.target && other.id === this.id;
+		}
+
+		toDOM(view: EditorView): HTMLElement {
+			const wrap = document.createElement("div");
+			const file = view.state.field(editorInfoField, false)?.file ?? null;
+			embeds.set(wrap, new MapEmbed(wrap, plugin, this.target, this.id, file?.path ?? ""));
+			return wrap;
+		}
+
+		destroy(dom: HTMLElement) {
+			embeds.get(dom)?.destroy();
+			embeds.delete(dom);
+		}
+
+		ignoreEvent(): boolean {
+			return true;
+		}
+
+		get estimatedHeight(): number {
+			return 260;
+		}
+	}
+
 	const build = (state: EditorState): DecorationSet => {
 		if (!state.field(editorLivePreviewField, false)) return Decoration.none;
-		const { lines, blocks } = scanDoc(state.doc);
-		if (!blocks.length) return Decoration.none;
+		const { lines, blocks, embeds: lineEmbeds } = scanDoc(state.doc);
 		const file = state.field(editorInfoField, false)?.file ?? null;
+		const sourcePath = file?.path ?? "";
+		const found = lineEmbeds.filter((e) => !blocks.some((b) => b.markerLine <= e.line && e.line <= b.endLine) && !!plugin.mapEmbed(e.target, e.id, sourcePath));
+		if (!blocks.length && !found.length) return Decoration.none;
 		const revealed = state.field(revealedField, false) ?? null;
-		const builder = new RangeSetBuilder<Decoration>();
+		const items: { from: number; to: number; deco: Decoration }[] = [];
+		for (const e of found) {
+			const l = state.doc.line(e.line + 1);
+			items.push({ from: l.from, to: l.to, deco: Decoration.replace({ widget: new EmbedWidget(e.target, e.id), block: true }) });
+		}
 		for (const b of blocks) {
 			const { from, to } = blockRange(state.doc, b);
 			const title = headingAbove(lines, b.markerLine) || file?.basename || "Карта";
 			if (revealed && revealed.from <= to && from <= revealed.to) {
-				builder.add(from, from, Decoration.widget({ widget: new StripWidget(title), block: true, side: -1 }));
+				items.push({ from, to: from, deco: Decoration.widget({ widget: new StripWidget(title), block: true, side: -1 }) });
 				continue;
 			}
 			const src = lines.slice(b.startLine, b.endLine + 1).join("\n");
-			builder.add(from, to, Decoration.replace({ widget: new MapWidget(src, b.index, title), block: true }));
+			items.push({ from, to, deco: Decoration.replace({ widget: new MapWidget(src, b.index, title), block: true }) });
 		}
+		items.sort((a, b) => a.from - b.from);
+		const builder = new RangeSetBuilder<Decoration>();
+		for (const it of items) builder.add(it.from, it.to, it.deco);
 		return builder.finish();
 	};
 
@@ -186,12 +241,26 @@ export function mapField(plugin: MappaPlugin): Extension {
 		update(value, tr) {
 			const lp = tr.state.field(editorLivePreviewField, false);
 			const revealChanged = tr.startState.field(revealedField, false) !== tr.state.field(revealedField, false);
-			if (tr.docChanged || revealChanged || lp !== tr.startState.field(editorLivePreviewField, false)) return build(tr.state);
+			const recheck = tr.effects.some((e) => e.is(recheckEmbeds));
+			if (tr.docChanged || revealChanged || recheck || lp !== tr.startState.field(editorLivePreviewField, false)) return build(tr.state);
 			return value;
 		},
 		provide: (f) => EditorView.decorations.from(f),
 	});
-	return [revealedField, field];
+	// выше вклеек Obsidian: строка ![[Карта]] — наша карта, а не его вклейка заметки
+	return [revealedField, Prec.high(field)];
+}
+
+/** указатель карт поменялся: строки ![[…]] могли стать картами (или перестать) */
+const recheckEmbeds = StateEffect.define<null>();
+
+export function recheckLiveEmbeds(plugin: MappaPlugin) {
+	plugin.app.workspace.iterateAllLeaves((leaf) => {
+		if (leaf.view.getViewType() !== "markdown") return;
+		const cm = (leaf.view as unknown as { editor?: { cm?: EditorView } }).editor?.cm;
+		if (!cm || !scanDoc(cm.state.doc).embeds.length) return;
+		cm.dispatch({ effects: recheckEmbeds.of(null) });
+	});
 }
 
 /** карта снова картой: список свернуть, курсор — перед ней */

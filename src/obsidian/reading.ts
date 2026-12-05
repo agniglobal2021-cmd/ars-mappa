@@ -1,9 +1,36 @@
-// Режим чтения: список под `%% карта %%` показывается вклейкой карты.
+// Режим чтения: список под `%% карта %%` показывается вклейкой карты,
+// а вклейка `![[Карта]]` другой заметки-карты — живой картой оттуда (0.6.4).
 
 import { MarkdownPostProcessorContext, MarkdownRenderChild, Notice, TFile } from "obsidian";
 import { MapFigure } from "../core/figure";
 import { MapBlock, findMapBlocks, headingAbove, parseList, splitLines } from "../core/parse";
+import { embedSrc } from "../core/binding";
+import { MapEmbed } from "./mapEmbed";
 import type MappaPlugin from "../main";
+
+class EmbedChild extends MarkdownRenderChild {
+	private readonly mappa: { embed: MapEmbed };
+	constructor(el: HTMLElement, embed: MapEmbed) {
+		super(el);
+		this.mappa = { embed };
+	}
+	onunload() {
+		this.mappa.embed.destroy();
+	}
+}
+
+/** вклейки Obsidian ![[…]], ведущие на заметки-карты, — картой из той заметки */
+function mapEmbeds(plugin: MappaPlugin, el: HTMLElement, ctx: MarkdownPostProcessorContext) {
+	for (const span of Array.from(el.querySelectorAll<HTMLElement>(".internal-embed[src]"))) {
+		if (span.closest(".mappa-widget")) continue;
+		const ref = embedSrc(span.getAttribute("src") ?? "");
+		if (!ref || !plugin.mapEmbed(ref.target, ref.id, ctx.sourcePath)) continue;
+		const host = span.ownerDocument.createElement("div");
+		span.replaceWith(host);
+		const embed = new MapEmbed(host, plugin, ref.target, ref.id, ctx.sourcePath);
+		ctx.addChild(new EmbedChild(host, embed));
+	}
+}
 
 class FigureChild extends MarkdownRenderChild {
 	/** своё — в одном поле: имена не должны совпасть со служебными у Obsidian */
@@ -30,6 +57,7 @@ function scan(text: string) {
 
 export function registerReading(plugin: MappaPlugin) {
 	plugin.registerMarkdownPostProcessor((el: HTMLElement, ctx: MarkdownPostProcessorContext) => {
+		if (el.querySelector(".internal-embed[src]")) mapEmbeds(plugin, el, ctx);
 		const list = el.querySelector(":scope > ul, :scope > ol");
 		if (!list || !el.textContent?.trim()) return;
 		const info = ctx.getSectionInfo(el);

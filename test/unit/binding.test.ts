@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+	embedSrc,
+	soleMapEmbed,
 	appendBlockId,
 	blockLinksOf,
 	carryIds,
@@ -155,5 +157,19 @@ describe("путь", () => {
 		expect(box.line).toBe(5);
 		expect(box.chain).toEqual(["Путь воина", "Тело", "Противостояние", "Бокс"]);
 		expect(m.nodes.length).toBe(6);
+	});
+});
+
+describe("вклейка карты (0.6.4)", () => {
+	it("строка — одна вклейка ![[…]]", () => {
+		expect(soleMapEmbed("![[Путь воина]]")).toEqual({ target: "Путь воина", id: null });
+		expect(soleMapEmbed("  ![[Путь воина#^abc123|Бокс]] ")).toEqual({ target: "Путь воина", id: "abc123" });
+		expect(soleMapEmbed("текст ![[Путь воина]]")).toBeNull();
+		expect(soleMapEmbed("![[Путь воина#Раздел]]")).toBeNull();
+		expect(soleMapEmbed("[[Путь воина]]")).toBeNull();
+	});
+	it("src вклейки Obsidian", () => {
+		expect(embedSrc("Путь воина#^abc123")).toEqual({ target: "Путь воина", id: "abc123" });
+		expect(embedSrc("Папка/Путь воина")).toEqual({ target: "Папка/Путь воина", id: null });
 	});
 });

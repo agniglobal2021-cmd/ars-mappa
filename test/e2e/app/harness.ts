@@ -25,6 +25,8 @@ declare global {
 		cmEditor(path: string): EditorView;
 		/** «Привязать к…» для строки line заметки path (редактор Obsidian — над текстом в памяти) */
 		bindLine(path: string, line: number): void;
+		/** «Вставить карту…» для строки line заметки path */
+		embedLine(path: string, line: number): void;
 	}
 }
 
@@ -42,6 +44,28 @@ window.cmEditor = (path) => {
 			extensions: [editorLivePreviewField, editorInfoField.init(() => ({ file: file as never })), ...(app.editorExtensions as Extension[])],
 		}),
 	});
+};
+
+/** редактор Obsidian над текстом заметки в памяти: курсор на строке line */
+function memEditor(path: string, line: number) {
+	const app = window.app;
+	const lines = () => (window.fileText(path) ?? "").split("\n");
+	return {
+		getCursor: () => ({ line, ch: 0 }),
+		getLine: (n: number) => lines()[n],
+		replaceRange: (text: string, from: { line: number; ch: number }, to?: { line: number; ch: number }) => {
+			const ls = lines();
+			const l = ls[from.line];
+			const end = to ? to.ch : from.ch;
+			ls[from.line] = l.slice(0, from.ch) + text + l.slice(end);
+			void app.vault.modify(app.vault.getAbstractFileByPath(path) as never, ls.join("\n"));
+		},
+	};
+}
+
+window.embedLine = (path, line) => {
+	const file = window.app.vault.getAbstractFileByPath(path) as never;
+	window.plugin.binder.pickEmbed(memEditor(path, line) as never, file);
 };
 
 window.bindLine = (path, line) => {

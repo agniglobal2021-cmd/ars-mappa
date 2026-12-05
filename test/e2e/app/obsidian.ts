@@ -566,14 +566,28 @@ export class MarkdownView extends TextFileView {
 	getMode() {
 		return "preview";
 	}
+	/** вклейки плагинов в режиме чтения: выгрузить, когда заметка нарисована заново */
+	private mockChildren: Component[] = [];
 	setViewData(d: string) {
 		this.data = d;
+		for (const c of this.mockChildren) c.unload();
+		this.mockChildren = [];
 		this.contentEl.empty();
-		// режим чтения: строка — абзац, [[ссылки]] — ссылки Obsidian; потом — обработчики плагинов
+		// режим чтения: строка — абзац, [[ссылки]] — ссылки Obsidian, ![[…]] — вклейка; потом — обработчики плагинов
 		const box = this.contentEl.createDiv({ cls: "markdown-preview-view" });
 		for (const line of d.split("\n")) {
 			const p = box.createDiv({ cls: "mock-line" });
-			for (const part of line.split(/(\[\[[^\]]+\]\])/)) {
+			for (const part of line.split(/(!?\[\[[^\]]+\]\])/)) {
+				const e = /^!\[\[([^\]|]+)(?:\|([^\]]*))?\]\]$/.exec(part);
+				if (e) {
+					const s = document.createElement("span");
+					s.className = "internal-embed";
+					s.setAttribute("src", e[1]);
+					s.setAttribute("alt", e[2] ?? e[1]);
+					s.textContent = e[1];
+					p.appendChild(s);
+					continue;
+				}
 				const m = /^\[\[([^\]|]+)(?:\|([^\]]*))?\]\]$/.exec(part);
 				if (!m) {
 					p.appendChild(document.createTextNode(part));
@@ -587,7 +601,14 @@ export class MarkdownView extends TextFileView {
 				p.appendChild(a);
 			}
 		}
-		const ctx = { sourcePath: this.file?.path ?? "", getSectionInfo: () => null, addChild: () => {} };
+		const ctx = {
+			sourcePath: this.file?.path ?? "",
+			getSectionInfo: () => null,
+			addChild: (c: Component) => {
+				c.load();
+				this.mockChildren.push(c);
+			},
+		};
 		for (const fn of this.app.postProcessors) fn(box, ctx);
 	}
 	getViewData() {

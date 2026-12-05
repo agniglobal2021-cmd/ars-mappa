@@ -3930,6 +3930,158 @@ for (const [device, theme] of [
 	await ctx.close();
 }
 
+// ── 28. 0.6.4: готовая карта в заметке — ![[Карта]] и ветка ![[Карта#^id]], «Такая карта уже есть» ──
+const EMB_MAP = "03 Resources/Карты/Путь воина.md";
+const EMB_VAULT = {
+	[EMB_MAP]: "%% карта %%\n- Путь воина\n\t- Тело\n\t\t- Бокс\n\t\t- Борьба\n\t- Дух\n",
+	"Дневник.md": "# Дневник\n\nСегодня тренировка\n\n",
+};
+const embedsInfo = (page, scope) =>
+	page.evaluate((sc) => {
+		const root = document.querySelector(sc);
+		return [...(root?.querySelectorAll(".mappa-map-embed") ?? [])].map((e) => ({
+			kind: e.querySelector(".mappa-caption-kind")?.textContent ?? null,
+			title: e.querySelector(".mappa-caption-title")?.textContent ?? null,
+			from: e.querySelector(".mappa-caption-from")?.textContent ?? null,
+			cards: [...e.querySelectorAll(".mappa-node .mappa-text")].map((t) => t.textContent),
+		}));
+	}, scope);
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`28. 0.6.4: готовая карта в заметке — вся и веткой (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const { page, ctx, errors } = await appOpen(device, theme, EMB_VAULT, null);
+
+	// «Вставить карту…»: сверху — карты целиком, поиск находит ветку
+	await page.evaluate(() => window.embedLine("Дневник.md", 3));
+	await page.waitForSelector(".mappa-picker .suggestion-item");
+	eq(await page.evaluate(() => document.querySelector(".mappa-picker .suggestion-item")?.textContent), "Путь воина · вся карта", "в окне «Вставить карту…» сверху — карта целиком");
+	await page.fill(".mappa-picker .prompt-input", "бокс");
+	await page.waitForTimeout(60);
+	await page.click(".mappa-picker .suggestion-item");
+	await page.waitForTimeout(600);
+	const id = /\t\t- Бокс \^([a-z][a-z0-9]{5})\n/.exec(await page.evaluate((p) => window.fileText(p), EMB_MAP))?.[1] ?? null;
+	check(!!id, "у ветки «Бокс» в карте появился id");
+	eq((await page.evaluate(() => window.fileText("Дневник.md"))).split("\n")[3], `![[Путь воина#^${id}]]`, "ветка вставлена строкой ![[Путь воина#^id]] вместо пустой");
+	// вся карта — под непустой строкой
+	await page.evaluate(() => window.embedLine("Дневник.md", 2));
+	await page.waitForSelector(".mappa-picker .suggestion-item");
+	await page.click(".mappa-picker .suggestion-item");
+	await page.waitForTimeout(500);
+	eq(await page.evaluate(() => window.fileText("Дневник.md")), `# Дневник\n\nСегодня тренировка\n![[Путь воина]]\n![[Путь воина#^${id}]]\n`, "вся карта — отдельной строкой под строкой курсора");
+	check(!(await page.evaluate((p) => window.fileText(p), EMB_MAP)).includes("Дневник"), "карта не скопирована: в заметке только ссылки");
+
+	// режим чтения: живые карты оттуда
+	await page.evaluate(async () => {
+		const leaf = window.app.workspace.getLeaf(false);
+		await leaf.openFile(window.app.vault.getAbstractFileByPath("Дневник.md"));
+	});
+	await page.waitForTimeout(400);
+	eq(
+		await embedsInfo(page, ".markdown-preview-view"),
+		[
+			{ kind: "Карта", title: "Путь воина", from: null, cards: ["Путь воина", "Тело", "Бокс", "Борьба", "Дух"] },
+			{ kind: "Ветка", title: "Бокс", from: "из «Путь воина»", cards: ["Бокс"] },
+		],
+		"в режиме чтения — вся карта и ветка, подпись «Ветка · Бокс из «Путь воина»»",
+	);
+	await page.screenshot({ path: path.join(out, `28-reading-${device}-${theme}.png`), fullPage: true });
+
+	// карту поправили в источнике — вклейки обновились сами
+	await page.evaluate(async (p) => {
+		const f = window.app.vault.getAbstractFileByPath(p);
+		await window.app.vault.modify(f, window.fileText(p).replace(/(\t\t- Бокс \^[a-z0-9]+\n)/, "$1\t\t\t- Перчатки\n"));
+	}, EMB_MAP);
+	await page.waitForTimeout(1000);
+	eq((await embedsInfo(page, ".markdown-preview-view")).map((e) => e.cards), [["Путь воина", "Тело", "Бокс", "Перчатки", "Борьба", "Дух"], ["Бокс", "Перчатки"]], "карту поправили — обе вклейки показывают новое");
+
+	// касание ветки — правка той самой карты, «Бокс» выбран; правка ложится в источник
+	await page.evaluate(() => {
+		const e = document.querySelectorAll(".markdown-preview-view .mappa-map-embed .mappa-frame")[1].getBoundingClientRect();
+		window.__e = { x: e.left + e.width / 2, y: e.top + Math.min(e.height / 2, 60) };
+	});
+	await page.evaluate(() => window.scrollTo(0, 0));
+	const fr = await page.evaluate(() => {
+		const el = document.querySelectorAll(".markdown-preview-view .mappa-map-embed .mappa-frame")[1];
+		el.scrollIntoView({ block: "center" });
+		const b = el.getBoundingClientRect();
+		return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+	});
+	await page.touchscreen.tap(fr.x, fr.y);
+	await page.waitForSelector(".mappa-modal .mappa-editor", { timeout: 3000 }).catch(() => {});
+	await page.waitForTimeout(200);
+	eq(
+		await page.evaluate(() => ({
+			title: document.querySelector(".mappa-modal .mappa-title")?.textContent ?? null,
+			selected: document.querySelector(".mappa-modal .mappa-node.is-selected .mappa-text")?.textContent ?? null,
+		})),
+		{ title: "Путь воина", selected: "Бокс" },
+		"касание ветки — правка карты «Путь воина», «Бокс» выбран",
+	);
+	await tapButton(page, "+ Ветка");
+	await page.keyboard.type("Бинты");
+	await page.waitForTimeout(450);
+	await tapButton(page, "Готово");
+	await page.waitForTimeout(1100);
+	check((await page.evaluate((p) => window.fileText(p), EMB_MAP)).includes("\t\t\t- Бинты"), "новая мысль записана в саму карту");
+	eq((await embedsInfo(page, ".markdown-preview-view"))[1]?.cards, ["Бокс", "Перчатки", "Бинты"], "ветка в заметке сразу с новой мыслью");
+
+	// режим редактирования: строки ![[…]] — тоже картами
+	const live = await page.evaluate(() => {
+		const v = window.cmEditor("Дневник.md");
+		const out = {
+			embeds: v.dom.querySelectorAll(".mappa-map-embed").length,
+			raw: v.dom.textContent.includes("![["),
+		};
+		return out;
+	});
+	eq(live, { embeds: 2, raw: false }, "в режиме редактирования строки ![[…]] показаны картами");
+	await page.screenshot({ path: path.join(out, `28-live-${device}-${theme}.png`) });
+	await page.evaluate(() => document.querySelector(".mock-cm")?.remove());
+
+	// ссылка на картинку или обычную заметку — не трогаем
+	await page.evaluate(async () => {
+		await window.app.vault.create("Просто.md", "# Просто\n\nтекст\n");
+		await window.app.vault.create("Ещё.md", "![[Просто]]\n");
+		const leaf = window.app.workspace.getLeaf(false);
+		await leaf.openFile(window.app.vault.getAbstractFileByPath("Ещё.md"));
+	});
+	await page.waitForTimeout(300);
+	eq(await page.evaluate(() => [document.querySelectorAll(".markdown-preview-view .mappa-map-embed").length, document.querySelectorAll(".markdown-preview-view .internal-embed").length]), [0, 1], "вклейка обычной заметки остаётся вклейкой Obsidian");
+
+	// «Новая карта» с именем существующей — «Такая карта уже есть»
+	await page.evaluate(() => window.ribbon("Новая карта"));
+	await page.waitForTimeout(150);
+	await page.keyboard.type("Путь воина");
+	await page.waitForTimeout(450);
+	await tapButton(page, "Готово");
+	await page.waitForSelector(".mappa-twin-modal", { timeout: 3000 }).catch(() => {});
+	eq(
+		await page.evaluate(() => ({
+			title: document.querySelector(".mappa-twin-modal .modal-title")?.textContent ?? null,
+			buttons: [...document.querySelectorAll(".mappa-twin-modal button")].map((b) => b.textContent),
+		})),
+		{ title: "Такая карта уже есть", buttons: ["Создать новую", "Открыть её"] },
+		"новая карта с именем существующей — вопрос «Открыть её или создать новую?»",
+	);
+	await page.screenshot({ path: path.join(out, `28-twin-${device}-${theme}.png`) });
+	await page.click(".mappa-twin-modal button.mod-cta");
+	await page.waitForTimeout(700);
+	eq(
+		await page.evaluate(() => ({
+			dupes: window.filePaths().filter((p) => /Путь воина \d|Новая карта/.test(p)),
+			tab: window.app.workspace.activeLeaf.view.getViewType(),
+			file: window.app.workspace.activeLeaf.view.file?.path ?? null,
+		})),
+		{ dupes: [], tab: "mappa-map", file: EMB_MAP },
+		"«Открыть её» — открыта существующая карта, дубликата нет",
+	);
+
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
 await browser.close();
 console.log(`\nпроверок пройдено: ${passed}, не прошло: ${failures.length}`);
 process.exit(failures.length ? 1 : 0);

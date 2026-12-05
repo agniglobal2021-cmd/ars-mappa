@@ -536,6 +536,25 @@ body {
 	margin-inline-end: .9em;
 }
 .mappa-caption-title { color: var(--mappa-muted); }
+/* вклейка карты из другой заметки (0.6.4): «из «Путь воина»» и рамка пунктиром изнутри — видно, что карта живёт не здесь */
+.mappa-caption-from {
+	color: var(--mappa-muted);
+	opacity: .75;
+	margin-inline-start: .9em;
+	letter-spacing: .08em;
+	text-transform: none;
+	font-weight: 400;
+}
+.mappa-figure.is-embedded .mappa-frame { box-shadow: inset 0 0 0 3px var(--mappa-page), inset 0 0 0 4px var(--mappa-frame); border-style: dashed; }
+.mappa-map-embed { display: block; }
+.mappa-embed-missing {
+	margin: .8em 0;
+	padding: .6em .8em;
+	border: 1px dashed var(--mappa-frame);
+	color: var(--mappa-muted);
+	font-family: var(--font-interface);
+	font-size: .85em;
+}
 /* в режиме редактирования заметки вклейка стоит вместо строк списка */
 .markdown-source-view.mod-cm6 .cm-content > .mappa-widget { padding: 0; }
 .mappa-widget .mappa-figure { margin: .8em 0 1em; }

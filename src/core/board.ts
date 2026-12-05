@@ -371,7 +371,7 @@ export class MapsBoard {
 			if (!this.ready && !total) this.empty.textContent = "Ищу карты в заметках…";
 			else if (q) this.empty.textContent = `Ничего не нашлось по «${this.query.trim()}»`;
 			else if (col) this.empty.textContent = "В коллекции пока нет карт. «Добавить карты» — выбрать галочками.";
-			else if (!total) this.empty.textContent = "Карт пока нет. «Новая карта» — отдельное древо, а карту внутри заметки вставляет команда «Вставить карту в заметку».";
+			else if (!total) this.empty.textContent = "Карт пока нет. «Новая карта» — отдельное древо, а карту внутри заметки вставляет команда «Новая карта в заметке», а готовую — «Вставить карту…».";
 			else this.empty.textContent = "Здесь пока пусто";
 		}
 	}

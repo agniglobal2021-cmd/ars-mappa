@@ -35,13 +35,16 @@ import { Binder, NodePicker } from "./obsidian/binder";
 import { NodeHit } from "./obsidian/mapIndex";
 import { MAPS_VIEW, MapsView, baseBlock } from "./obsidian/dashboard";
 import { pillField, refreshPills, registerPills } from "./obsidian/pills";
-import { revealInView, mapField } from "./obsidian/livePreview";
+import { recheckLiveEmbeds, revealInView, mapField } from "./obsidian/livePreview";
 import { MapIndex } from "./obsidian/mapIndex";
 import { MAP_VIEW, MapView } from "./obsidian/mapView";
 import { Attacher } from "./obsidian/attach";
+import { MapEmbed } from "./obsidian/mapEmbed";
+import { askTwin } from "./obsidian/twin";
+import type { IndexedMap } from "./core/catalog";
 import { Shelf } from "./obsidian/shelf";
 import { Merger } from "./obsidian/merge";
-import { MapModal, freePath } from "./obsidian/modal";
+import { MapModal, MapModalOptions, freePath } from "./obsidian/modal";
 import { registerReading } from "./obsidian/reading";
 import { ImportReport } from "./obsidian/importReport";
 import { StyleGuard } from "./obsidian/styleGuard";
@@ -97,6 +100,8 @@ export default class MappaPlugin extends Plugin {
 	readonly sessions = new Set<MapSession<MapTarget>>();
 	/** вклейки на экране — перерисовать, когда двери поменялись */
 	readonly figures = new Set<MapFigure>();
+	/** вклейки чужих карт ![[Карта]] — перерисовать, когда карту в источнике поправили (0.6.4) */
+	readonly mapEmbeds = new Set<MapEmbed>();
 	/** выращенные деревья: путь заметки → что в неё записано, откуда и какие id уехали (для отмены) */
 	private readonly grown = new Map<string, { content: string; source: string | null; ids: Set<string> }>();
 	/** вкладки, где заметку-дашборд попросили открыть заметкой */
@@ -139,9 +144,17 @@ export default class MappaPlugin extends Plugin {
 		});
 		this.addCommand({
 			id: "insert-map",
-			name: "Вставить карту в заметку",
+			name: "Новая карта в заметке",
 			icon: "mappa",
 			editorCallback: (editor, ctx) => this.insertMap(editor, ctx),
+		});
+		this.addCommand({
+			id: "embed-map",
+			name: "Вставить карту…",
+			icon: "mappa",
+			editorCallback: (editor, ctx) => {
+				if (ctx.file) this.binder.pickEmbed(editor, ctx.file);
+			},
 		});
 		this.addCommand({
 			id: "list-to-map",
@@ -205,10 +218,18 @@ export default class MappaPlugin extends Plugin {
 			this.app.workspace.on("editor-menu", (menu, editor, ctx) => {
 				menu.addItem((i) =>
 					i
-						.setTitle("Вставить карту")
+						.setTitle("Новая карта здесь")
 						.setIcon("mappa")
 						.onClick(() => this.insertMap(editor, ctx)),
 				);
+				const here = ctx.file;
+				if (here)
+					menu.addItem((i) =>
+						i
+							.setTitle("Вставить карту…")
+							.setIcon("mappa")
+							.onClick(() => this.binder.pickEmbed(editor, here)),
+					);
 				const file = ctx.file;
 				if (file)
 					menu.addItem((i) =>
@@ -256,10 +277,17 @@ export default class MappaPlugin extends Plugin {
 				if (view.getMode() !== "source") return;
 				menu.addItem((i) =>
 					i
-						.setTitle("Вставить карту")
+						.setTitle("Новая карта здесь")
 						.setIcon("mappa")
 						.onClick(() => this.insertMap(view.editor, view)),
 				);
+				if (file instanceof TFile)
+					menu.addItem((i) =>
+						i
+							.setTitle("Вставить карту…")
+							.setIcon("mappa")
+							.onClick(() => this.binder.pickEmbed(view.editor, file)),
+					);
 			}),
 		);
 
@@ -625,6 +653,27 @@ export default class MappaPlugin extends Plugin {
 		new MapModal(this, doc, target, { selectPath: o.selectPath ?? null, parents: o.parents }).open();
 	}
 
+	/** вклейка ![[Карта]] / ![[Карта#^id]]: какая заметка, какая карта в ней и где ветка; null — это не карта */
+	mapEmbed(target: string, id: string | null, sourcePath: string): { file: TFile; map: IndexedMap; path: number[] } | null {
+		const linkpath = getLinkpath(target);
+		if (!linkpath) return null;
+		const file = this.app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath);
+		if (!(file instanceof TFile) || file.path === sourcePath) return null;
+		const maps = this.index.mapsOf(file.path);
+		if (!maps.length) return null;
+		if (!id) return { file, map: maps[0], path: [] };
+		for (const m of maps) {
+			const n = m.nodes.find((x) => x.bid === id);
+			if (n) return { file, map: m, path: n.path };
+		}
+		return null;
+	}
+
+	/** касание вклейки чужой карты: правка той самой карты, ветка — выбрана */
+	async openEmbedded(file: TFile, index: number, path: number[]) {
+		await this.openMap(file, index, { selectPath: path.length ? path : null });
+	}
+
 	/** дверь во вклейке: сразу в древо за ней, а путь сверху ведёт назад в эту карту */
 	async openDoorFrom(source: TFile, mapIndex: number, sourceDoc: MapDoc, doorPath: number[], target: string) {
 		const file = this.index.resolveMapFile(target, source.path);
@@ -690,6 +739,8 @@ export default class MappaPlugin extends Plugin {
 		const doors = sig !== this.doorSig;
 		this.doorSig = sig;
 		for (const s of this.sessions) s.refresh(doors);
+		for (const e of this.mapEmbeds) e.render();
+		recheckLiveEmbeds(this);
 		if (doors) for (const f of this.figures) if (f.hasLinks) f.refresh();
 		// плашки пути у привязанных строк: узлы появились, переехали или переименовались
 		const isig = this.index.isReady ? this.index.idSignature() : "";
@@ -910,6 +961,13 @@ export default class MappaPlugin extends Plugin {
 					return;
 				}
 				const name = sanitizeFileName(result.rootLabel());
+				// такая карта уже есть: открыть её, а новую не оставлять
+				const twin = name ? this.mapByName(plainText(result.rootLabel()), file.path) : null;
+				if (twin && (await askTwin(this.app, twin.basename, "Открыть")) === "use") {
+					await this.app.fileManager.trashFile(file);
+					await this.openMapTab(twin);
+					return;
+				}
 				if (name && name !== file.basename && !/^Новая карта( \d+)?$/.test(name)) {
 					const dir = file.parent && file.parent.path !== "/" ? file.parent.path : "";
 					const path = freePath(this, dir, name, file);
@@ -997,7 +1055,42 @@ export default class MappaPlugin extends Plugin {
 		if (!block) return;
 		// курсор — на строку после карты, чтобы за окном правки была карта, а не текст
 		editor.setCursor({ line: Math.min(block.endLine + 1, editor.lineCount() - 1), ch: 0 });
-		this.openEditorForFile(file, block.index, text, { editRoot: true, selectRootText: !selected });
+		const index = block.index;
+		this.openEditorForFile(file, index, text, {
+			editRoot: true,
+			selectRootText: !selected,
+			// центр назвали как уже существующую карту — вставить её вместо новой (0.6.4)
+			afterClose: async ({ changed, doc }) => {
+				if (!changed) return;
+				const twin = this.mapByName(plainText(doc.rootLabel()), file.path);
+				if (!twin || (await askTwin(this.app, twin.basename, "Вставить")) !== "use") return;
+				const lt = this.app.metadataCache.fileToLinktext(twin, file.path, true);
+				await this.app.vault.process(file, (t) => {
+					const lines = splitLines(t);
+					const b = findMapBlocks(lines)[index];
+					if (!b) return t;
+					lines.splice(b.markerLine, b.endLine - b.markerLine + 1, `![[${lt}]]`);
+					return lines.join("\n");
+				});
+				await this.index.update(file);
+			},
+		});
+	}
+
+	/** заметка-карта с таким именем (или центром отдельного древа), кроме заметки except */
+	mapByName(name: string, except: string): TFile | null {
+		const want = name.trim().toLowerCase().replace(/ё/g, "е");
+		if (!want) return null;
+		const norm = (s: string) => s.trim().toLowerCase().replace(/ё/g, "е");
+		let best: TFile | null = null;
+		for (const m of this.index.all()) {
+			if (m.path === except || m.index !== 0 || this.isDashboardPath(m.path)) continue;
+			const f = this.app.vault.getAbstractFileByPath(m.path);
+			if (!(f instanceof TFile)) continue;
+			if (norm(f.basename) === want) return f;
+			if (!best && m.standalone && norm(m.title) === want) best = f;
+		}
+		return best;
 	}
 
 	private listTopAt(editor: Editor): number | null {
@@ -1015,7 +1108,7 @@ export default class MappaPlugin extends Plugin {
 	}
 
 	/** правка карты номер index из текста заметки — синхронно, в том же касании */
-	openEditorForFile(file: TFile, index: number, text: string, o: { editRoot?: boolean; selectRootText?: boolean } = {}) {
+	openEditorForFile(file: TFile, index: number, text: string, o: { editRoot?: boolean; selectRootText?: boolean; afterClose?: MapModalOptions["afterClose"] } = {}) {
 		const parsed = parseMapAt(text, index, { fallbackTitle: file.basename, defaultUseTab: this.useTabs() });
 		if (!parsed) {
 			new Notice("Mappa: карта в заметке не нашлась");

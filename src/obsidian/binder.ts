@@ -210,6 +210,43 @@ export class Binder {
 		}).open();
 	}
 
+	/** «Вставить карту…» (0.6.4): вклейка ![[Карта]] или ветки ![[Карта#^id]] — строкой под курсором.
+	 *  Карта не копируется: в заметке живёт та самая карта */
+	pickEmbed(editor: Editor, file: TFile) {
+		const line = editor.getCursor().line;
+		const choices: NodeHit[] = [];
+		for (const m of this.plugin.index.all()) {
+			if (this.plugin.isDashboardPath(m.path) || m.path === file.path) continue;
+			// вся карта — первой строкой; придуманный центр тоже годится: вклеивается заметка целиком
+			if (m.index === 0 && !m.nodes.some((n) => n.path.length === 0)) choices.push({ map: m, node: { path: [], line: -1, bid: null, chain: [m.title] } });
+			for (const n of m.nodes) if (n.path.length || m.index === 0) choices.push({ map: m, node: n });
+		}
+		new NodePicker(
+			this.plugin,
+			async (hit) => {
+				const mapFile = this.app.vault.getAbstractFileByPath(hit.map.path);
+				if (!(mapFile instanceof TFile)) return;
+				const lt = this.linktext(mapFile, file.path);
+				let embed = `![[${lt}]]`;
+				if (hit.node.path.length) {
+					const bid = hit.node.bid ?? (await this.ensureId(hit.map.path, hit.map.index, hit.node.path));
+					if (!bid) {
+						new Notice("Mappa: ветка не нашлась — карту поменяли. Попробуй ещё раз.");
+						return;
+					}
+					this.remember(bid);
+					embed = `![[${lt}#^${bid}]]`;
+				}
+				// вклейка — отдельной строкой: на пустой — вместо неё, иначе — под строкой курсора
+				const text = editor.getLine(line) ?? "";
+				if (!text.trim()) editor.replaceRange(embed, { line, ch: 0 }, { line, ch: text.length });
+				else editor.replaceRange(`\n${embed}`, { line, ch: text.length });
+				new Notice(hit.node.path.length ? `Вставлена ветка: ${hit.node.chain.slice(-2).join(" › ")}` : `Вставлена карта: ${hit.map.title}`);
+			},
+			{ placeholder: "Вставить карту… — вся карта или ветка", choices, wholeMaps: true },
+		).open();
+	}
+
 	/** «Привязать заметку к…»: свойство `карта` (первая ссылка — главный узел) */
 	pickForNote(file: TFile) {
 		new NodePicker(this.plugin, async (hit) => {
@@ -240,16 +277,24 @@ export function choiceLine(hit: NodeHit): { name: string; rest: string } {
 /** окно «Привязать к…»: поиск по узлам всех карт, недавние сверху */
 export class NodePicker extends SuggestModal<NodeHit> {
 	/** своё — в одном поле: имена не должны совпасть со служебными у окна Obsidian */
-	private readonly mappa: { plugin: MappaPlugin; onPick: (hit: NodeHit) => void | Promise<void>; all: NodeHit[]; picked: boolean; onCancel?: () => void };
+	private readonly mappa: {
+		plugin: MappaPlugin;
+		onPick: (hit: NodeHit) => void | Promise<void>;
+		all: NodeHit[];
+		picked: boolean;
+		onCancel?: () => void;
+		/** центры карт — «вся карта», и они сверху (окно «Вставить карту…») */
+		wholeMaps: boolean;
+	};
 
 	constructor(
 		plugin: MappaPlugin,
 		onPick: (hit: NodeHit) => void | Promise<void>,
-		o: { placeholder?: string; filter?: (hit: NodeHit) => boolean; onCancel?: () => void } = {},
+		o: { placeholder?: string; filter?: (hit: NodeHit) => boolean; onCancel?: () => void; choices?: NodeHit[]; wholeMaps?: boolean } = {},
 	) {
 		super(plugin.app);
-		const all = plugin.binder.choices();
-		this.mappa = { plugin, onPick, all: o.filter ? all.filter(o.filter) : all, picked: false, onCancel: o.onCancel };
+		const all = o.choices ?? plugin.binder.choices();
+		this.mappa = { plugin, onPick, all: o.filter ? all.filter(o.filter) : all, picked: false, onCancel: o.onCancel, wholeMaps: !!o.wholeMaps };
 		this.setPlaceholder(o.placeholder ?? "Привязать к… — узел любой карты");
 		this.setInstructions([
 			{ command: "касание", purpose: "привязать" },
@@ -262,7 +307,9 @@ export class NodePicker extends SuggestModal<NodeHit> {
 	getSuggestions(query: string): NodeHit[] {
 		const all = this.mappa.all;
 		const recent = this.mappa.plugin.settings.recent;
+		const whole = this.mappa.wholeMaps;
 		const rank = (h: NodeHit) => {
+			if (whole && !h.node.path.length) return -1;
 			const i = h.node.bid ? recent.indexOf(h.node.bid) : -1;
 			return i < 0 ? 1000 : i;
 		};
@@ -284,8 +331,10 @@ export class NodePicker extends SuggestModal<NodeHit> {
 	}
 
 	renderSuggestion(hit: NodeHit, el: HTMLElement) {
-		const { name, rest } = choiceLine(hit);
+		const { name, rest: r } = choiceLine(hit);
+		const rest = this.mappa.wholeMaps && !hit.node.path.length ? "вся карта" : r;
 		el.addClass("mappa-picker-item");
+		if (this.mappa.wholeMaps && !hit.node.path.length) el.addClass("is-whole");
 		el.createSpan({ cls: "mappa-picker-name", text: name });
 		el.createSpan({ cls: "mappa-picker-rest", text: ` · ${rest}` });
 		if (hit.node.bid && this.mappa.plugin.settings.recent.includes(hit.node.bid)) el.addClass("is-recent");

@@ -148,3 +148,20 @@ export function carryIds(from: MapDoc, to: MapDoc, skip?: Set<string>) {
 		}
 	}
 }
+
+// ── вклейка карты из другой заметки (0.6.4) ──
+
+const MAP_EMBED_RE = /^[ \t]*!\[\[([^\]|#^]+?)(?:#\^([A-Za-z0-9-]+))?(?:\|[^\]]*)?\]\][ \t]*$/;
+
+/** строка — одна вклейка `![[Карта]]` или `![[Карта#^id]]`: имя и id ветки; иначе null.
+ *  Карта ли это на самом деле, решает указатель: `![[Эскиз.png]]` под это тоже подходит */
+export function soleMapEmbed(line: string): { target: string; id: string | null } | null {
+	const m = MAP_EMBED_RE.exec(line);
+	return m ? { target: m[1].trim(), id: m[2] ?? null } : null;
+}
+
+/** то, что лежит в src у вклейки Obsidian («Путь воина#^abc123»): имя и id ветки */
+export function embedSrc(src: string): { target: string; id: string | null } | null {
+	const m = /^([^#|]+?)(?:#\^([A-Za-z0-9-]+))?(?:\|.*)?$/.exec(src.trim());
+	return m ? { target: m[1].trim(), id: m[2] ?? null } : null;
+}

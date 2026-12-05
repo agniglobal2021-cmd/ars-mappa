@@ -24,6 +24,10 @@ export interface FigureHost {
 	onSaveImage?(png: Uint8Array, title: string): Promise<string | null>;
 	/** картинку сохранить не вышло */
 	onError?(message: string): void;
+	/** подпись: «Карта» (по умолчанию) или «Ветка» — для вклейки ![[Карта#^id]] (0.6.4) */
+	kind?: string;
+	/** откуда вклейка: имя заметки с картой, если карта живёт в другой заметке (0.6.4) */
+	from?: string;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -157,10 +161,18 @@ export class MapFigure {
 		cap.className = "mappa-caption";
 		const kind = d.createElement("span");
 		kind.className = "mappa-caption-kind";
-		kind.textContent = "Карта";
+		kind.textContent = host.kind ?? "Карта";
 		this.titleEl = d.createElement("span");
 		this.titleEl.className = "mappa-caption-title";
-		cap.append(kind, this.titleEl, actions);
+		cap.append(kind, this.titleEl);
+		if (host.from) {
+			const from = d.createElement("span");
+			from.className = "mappa-caption-from";
+			from.textContent = `из «${host.from}»`;
+			cap.appendChild(from);
+			this.el.classList.add("is-embedded");
+		}
+		cap.appendChild(actions);
 		this.el.appendChild(cap);
 		this.updateTitle();
 
