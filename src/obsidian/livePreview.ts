@@ -9,6 +9,7 @@ import { Decoration, DecorationSet, EditorView, WidgetType } from "@codemirror/v
 import { Notice, editorInfoField, editorLivePreviewField } from "obsidian";
 import { MapFigure } from "../core/figure";
 import { MapBlock, findMapBlocks, headingAbove, parseList } from "../core/parse";
+import type { DocKind } from "../core/model";
 import { soleMapEmbed } from "../core/binding";
 import { MapEmbed } from "./mapEmbed";
 import type MappaPlugin from "../main";
@@ -80,12 +81,13 @@ export function mapField(plugin: MappaPlugin): Extension {
 			readonly src: string,
 			readonly index: number,
 			readonly title: string,
+			readonly kind: DocKind = "map",
 		) {
 			super();
 		}
 
 		eq(other: MapWidget): boolean {
-			return other.src === this.src && other.index === this.index && other.title === this.title;
+			return other.src === this.src && other.index === this.index && other.title === this.title && other.kind === this.kind;
 		}
 
 		toDOM(view: EditorView): HTMLElement {
@@ -93,7 +95,7 @@ export function mapField(plugin: MappaPlugin): Extension {
 			wrap.className = "mappa-widget";
 			const file = view.state.field(editorInfoField, false)?.file ?? null;
 			const sourcePath = file?.path ?? "";
-			const doc = parseList(this.src.split("\n"), { title: this.title, defaultUseTab: plugin.useTabs() });
+			const doc = parseList(this.src.split("\n"), { title: this.title, defaultUseTab: plugin.useTabs(), kind: this.kind });
 			const index = this.index;
 			const fig = new MapFigure(wrap, doc, {
 				onOpen: () => plugin.openEditorInView(view, index),
@@ -113,6 +115,7 @@ export function mapField(plugin: MappaPlugin): Extension {
 				onOpenDoor: (t, path) => {
 					if (file) void plugin.openDoorFrom(file, index, doc, path, t);
 				},
+				schemaView: () => plugin.schemaViewAt(sourcePath, index),
 			});
 			figures.set(wrap, fig);
 			plugin.figures?.add(fig);
@@ -229,7 +232,7 @@ export function mapField(plugin: MappaPlugin): Extension {
 				continue;
 			}
 			const src = lines.slice(b.startLine, b.endLine + 1).join("\n");
-			items.push({ from, to, deco: Decoration.replace({ widget: new MapWidget(src, b.index, title), block: true }) });
+			items.push({ from, to, deco: Decoration.replace({ widget: new MapWidget(src, b.index, title, b.kind), block: true }) });
 		}
 		items.sort((a, b) => a.from - b.from);
 		const builder = new RangeSetBuilder<Decoration>();

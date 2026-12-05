@@ -7,6 +7,7 @@ import { MapsView } from "../../../src/obsidian/dashboard";
 import { ImportReport } from "../../../src/obsidian/importReport";
 import { MapView } from "../../../src/obsidian/mapView";
 import { MapModal } from "../../../src/obsidian/modal";
+import { SchemaChooser } from "../../../src/obsidian/schemaChooser";
 import { MapTarget } from "../../../src/obsidian/target";
 import { App, Modal, TextFileView, WorkspaceLeaf, editorInfoField, editorLivePreviewField } from "./obsidian";
 
@@ -108,6 +109,7 @@ window.ownFields = () => {
 		ImportReport: extra(new ImportReport(plugin, "x.opml", { format: "OPML", maps: [], count: 0, skipped: [] }, []), new Modal(app)),
 		MapView: extra(new MapView(leaf as never, plugin), new BareText(leaf)),
 		MapsView: extra(new MapsView(leaf as never, plugin), new BareText(leaf)),
+		SchemaChooser: extra(new SchemaChooser(app as never, () => {}), new Modal(app)),
 	};
 };
 

@@ -2,7 +2,7 @@
 // путь над картой — назад. Каждое изменение через ~⅓ секунды ложится в свою заметку.
 
 import { Modal, Notice, TFile } from "obsidian";
-import { EditorOptions } from "../core/editor";
+import { EditorOptions, SchemaViewPrefs } from "../core/editor";
 import { sanitizeFileName } from "../core/inline";
 import { MapDoc, MapNode } from "../core/model";
 import { GraftResult } from "../core/graft";
@@ -168,6 +168,16 @@ export class VaultStore implements SessionStore<MapTarget> {
 
 	unMerge(token: string) {
 		void this.plugin.merger.undo(token);
+	}
+
+	// ── схема (0.7.0) ──
+
+	schemaView(from: MapTarget) {
+		return from.file ? this.plugin.schemaView(from.file, from.index) : null;
+	}
+
+	saveSchemaView(from: MapTarget, v: SchemaViewPrefs) {
+		if (from.file) this.plugin.saveSchemaView(from.file, from.index, v);
 	}
 }
 

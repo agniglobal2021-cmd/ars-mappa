@@ -4,7 +4,9 @@
 import { mapImage } from "./exportImage";
 import { plainText } from "./inline";
 import { MapDoc } from "./model";
+import { SchemaViewPrefs } from "./editor";
 import { DoorInfo, EmbedInfo, MapCanvas } from "./render";
+import { SchemaCanvas } from "./schemaCanvas";
 
 export interface FigureHost {
 	/** открыть правку во весь экран */
@@ -30,6 +32,8 @@ export interface FigureHost {
 	kind?: string;
 	/** откуда вклейка: имя заметки с картой, если карта живёт в другой заметке (0.6.4) */
 	from?: string;
+	/** схема (0.7.0): что видно — как запомнила её правка */
+	schemaView?(): SchemaViewPrefs | null;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -57,7 +61,8 @@ function icon(doc: Document, name: string): SVGSVGElement {
 export class MapFigure {
 	readonly el: HTMLElement;
 	private readonly box: HTMLElement;
-	private readonly canvas: MapCanvas;
+	private canvas: MapCanvas | SchemaCanvas;
+	private readonly canvasOpts: ConstructorParameters<typeof MapCanvas>[1] & Pick<ConstructorParameters<typeof SchemaCanvas>[1], "prefs">;
 	private readonly titleEl: HTMLElement;
 	private observer: ResizeObserver | null = null;
 	private rendered = false;
@@ -77,14 +82,17 @@ export class MapFigure {
 		this.box = d.createElement("div");
 		this.box.className = "mappa-static";
 		frame.appendChild(this.box);
-		this.canvas = new MapCanvas(this.box, {
+		this.canvasOpts = {
 			interactive: false,
 			linkExists: host.linkExists,
 			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
 			embedOf: host.embedOf ? (t) => host.embedOf!(t) : undefined,
 			fillWindow: host.fillWindow ? (b, t) => host.fillWindow!(b, t) : undefined,
 			echoOf: host.echoOf ? (t, id) => host.echoOf!(t, id) : undefined,
-		});
+			prefs: host.schemaView ? () => host.schemaView!() : undefined,
+		};
+		// схема (0.7.0) — свой холст: узлы на своих местах
+		this.canvas = doc.kind === "schema" ? new SchemaCanvas(this.box, this.canvasOpts) : new MapCanvas(this.box, this.canvasOpts);
 
 		// касание ловим сами и гасим touchend: иначе iPad ставит курсор в заметку рядом с вклейкой,
 		// выскакивает клавиатура, а вместо правки открывается текст списка
@@ -164,7 +172,7 @@ export class MapFigure {
 		cap.className = "mappa-caption";
 		const kind = d.createElement("span");
 		kind.className = "mappa-caption-kind";
-		kind.textContent = host.kind ?? "Карта";
+		kind.textContent = host.kind ?? (doc.kind === "schema" ? "Схема" : "Карта");
 		this.titleEl = d.createElement("span");
 		this.titleEl.className = "mappa-caption-title";
 		cap.append(kind, this.titleEl);
@@ -181,7 +189,7 @@ export class MapFigure {
 
 		tapGuard(frame, (t) => {
 			if (t.closest?.(".mappa-action")) return;
-			// дверь — значок колоды или сама ссылка-дверь — ведёт сразу в то древо
+			// дверь — значок колоды или сама ссылка-дверь — ведёт сразу в то древо (у схемы — узел или прикреплённое)
 			const card = t.closest?.(".mappa-node.is-door") as HTMLElement | null;
 			const a = t.closest?.("a") as HTMLAnchorElement | null;
 			const href = a ? (a.classList.contains("internal-link") ? a.dataset.href ?? a.getAttribute("href") ?? "" : a.getAttribute("href") ?? "") : "";
@@ -241,6 +249,12 @@ export class MapFigure {
 	}
 
 	setDoc(doc: MapDoc) {
+		// карта стала схемой или наоборот — холст другой
+		if ((this.canvas instanceof SchemaCanvas) !== (doc.kind === "schema")) {
+			this.canvas.destroy();
+			this.canvas.stage.remove();
+			this.canvas = doc.kind === "schema" ? new SchemaCanvas(this.box, this.canvasOpts) : new MapCanvas(this.box, this.canvasOpts);
+		}
 		this.doc = doc;
 		this.updateTitle();
 		this.rendered = false;

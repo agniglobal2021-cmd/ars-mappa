@@ -2,10 +2,11 @@
 // «Новая карта». Деревья, ветви (деревья, в которые ведут двери) и карты внутри заметок.
 // Модуль не знает про Obsidian: карты приходят списком BoardItem, действия — через BoardHost.
 
-import { MapDoc } from "./model";
+import { DocKind, MapDoc } from "./model";
 import { parseList } from "./parse";
 import { DoorInfo, MapCanvas, doorIcon } from "./render";
 import { collectionKey } from "./props";
+import { SchemaCanvas } from "./schemaCanvas";
 
 export interface BoardItem {
 	key: string;
@@ -34,12 +35,16 @@ export interface BoardItem {
 	pinned?: boolean;
 	/** в каких коллекциях */
 	collections?: string[];
+	/** карта или схема (0.7.0) */
+	kind?: DocKind;
 }
 
 export interface BoardHost {
 	/** открыть карту; selectPath — мысль, найденная поиском */
 	onOpen(item: BoardItem, selectPath: number[] | null): void;
 	onNew(): void;
+	/** «Новая схема» (0.7.0) */
+	onNewSchema?(): void;
 	/** «Импорт карты»: XMind, OPML, FreeMind из «Файлов» */
 	onImport?(): void;
 	/** долгое касание миниатюры; collection — открытая коллекция (имя) или null */
@@ -52,16 +57,21 @@ export interface BoardHost {
 	onCollectionDelete?(name: string): void;
 	doorOf?(item: BoardItem, target: string): DoorInfo | null;
 	linkExists?(item: BoardItem, target: string): boolean;
+	/** схема (0.7.0): что видно на миниатюре — как запомнила правка (линзы, спрятанные типы) */
+	schemaView?(item: BoardItem): { lens: string | null; lens2: string | null; hidden: string[]; field: string | null; attachments: boolean } | null;
 	useTab?: boolean;
 }
 
-type Filter = "all" | "trees" | "branches" | "notes";
+type Filter = "all" | "trees" | "branches" | "schemas" | "notes";
+
+const isSchema = (i: BoardItem) => i.kind === "schema";
 
 const FILTERS: { id: Filter; label: string; test: (i: BoardItem) => boolean }[] = [
 	{ id: "all", label: "Все", test: () => true },
-	{ id: "trees", label: "Деревья", test: (i) => i.standalone && i.entrances.length === 0 },
-	{ id: "branches", label: "Ветви", test: (i) => i.standalone && i.entrances.length > 0 },
-	{ id: "notes", label: "В заметках", test: (i) => !i.standalone },
+	{ id: "trees", label: "Деревья", test: (i) => !isSchema(i) && i.standalone && i.entrances.length === 0 },
+	{ id: "branches", label: "Ветви", test: (i) => !isSchema(i) && i.standalone && i.entrances.length > 0 },
+	{ id: "schemas", label: "Схемы", test: (i) => isSchema(i) },
+	{ id: "notes", label: "В заметках", test: (i) => !isSchema(i) && !i.standalone },
 ];
 
 const LONG_PRESS = 550;
@@ -114,7 +124,7 @@ interface Tile {
 	meta: HTMLElement;
 	/** что нарисовано в миниатюре */
 	drawn: string | null;
-	canvas: MapCanvas | null;
+	canvas: MapCanvas | SchemaCanvas | null;
 	/** что нашлось поиском: мысль, которую выбрать при открытии */
 	hit: number[] | null;
 	/** какая обложка стоит (адрес) — null: миниатюра картой */
@@ -214,6 +224,13 @@ export class MapsBoard {
 		add.type = "button";
 		add.addEventListener("click", () => this.host.onNew());
 		tools.appendChild(add);
+		if (this.host.onNewSchema) {
+			const sch = mk("button", "mappa-btn mappa-board-schema", "Новая схема");
+			sch.type = "button";
+			sch.title = "Узлы на своих местах, связи и области — например, Древо сефирот";
+			sch.addEventListener("click", () => this.host.onNewSchema?.());
+			tools.appendChild(sch);
+		}
 		if (this.host.onImport) {
 			const imp = mk("button", "mappa-btn mappa-board-import", "Импорт карты");
 			imp.type = "button";
@@ -551,7 +568,8 @@ export class MapsBoard {
 	private fillTile(t: Tile, found: string) {
 		const i = t.item;
 		t.title.textContent = i.title;
-		t.el.setAttribute("aria-label", `Карта «${i.title}»`);
+		t.el.setAttribute("aria-label", `${isSchema(i) ? "Схема" : "Карта"} «${i.title}»`);
+		t.el.classList.toggle("is-schema", isSchema(i));
 		t.from.replaceChildren();
 		t.from.style.display = "";
 		if (i.entrances.length) {
@@ -566,7 +584,7 @@ export class MapsBoard {
 		t.found.style.display = found ? "" : "none";
 		t.el.classList.toggle("is-pinned", !!i.pinned);
 		t.pin.style.display = i.pinned ? "" : "none";
-		const parts = [`${i.count} ${plural(i.count, ["мысль", "мысли", "мыслей"])}`];
+		const parts = isSchema(i) ? ["схема", `${i.count} ${plural(i.count, ["узел", "узла", "узлов"])}`] : [`${i.count} ${plural(i.count, ["мысль", "мысли", "мыслей"])}`];
 		if (i.doors) parts.push(`${i.doors} ${plural(i.doors, ["дверь", "двери", "дверей"])}`);
 		parts.push(shortDate(i.mtime));
 		t.meta.textContent = parts.join(" · ");
@@ -575,7 +593,9 @@ export class MapsBoard {
 	}
 
 	private sigOf(i: BoardItem): string {
-		return `${i.cover ?? ""}\n${i.heading}\n${i.src.join("\n")}`;
+		// у схемы и запомненный вид: сменил линзу в правке — миниатюра перерисуется
+		const view = i.kind === "schema" ? JSON.stringify(this.host.schemaView?.(i) ?? null) : "";
+		return `${i.kind ?? "map"}\n${i.cover ?? ""}\n${i.heading}\n${view}\n${i.src.join("\n")}`;
 	}
 
 	private isVisible(el: HTMLElement): boolean {
@@ -614,13 +634,21 @@ export class MapsBoard {
 			t.thumb.classList.remove("has-cover");
 			t.coverDrawn = null;
 		}
-		const doc: MapDoc = parseList(item.src, { title: item.heading, defaultUseTab: this.host.useTab ?? true });
+		const doc: MapDoc = parseList(item.src, { title: item.heading, defaultUseTab: this.host.useTab ?? true, kind: item.kind });
+		// карта стала схемой или наоборот — холст другой
+		if (t.canvas && (t.canvas instanceof SchemaCanvas) !== (doc.kind === "schema")) {
+			t.canvas.destroy();
+			t.canvas.stage.remove();
+			t.canvas = null;
+		}
 		if (!t.canvas) {
-			t.canvas = new MapCanvas(t.thumb, {
+			const opts = {
 				interactive: false,
-				linkExists: this.host.linkExists ? (x) => this.host.linkExists!(t.item, x) : undefined,
-				doorOf: this.host.doorOf ? (x) => this.host.doorOf!(t.item, x) : undefined,
-			});
+				linkExists: this.host.linkExists ? (x: string) => this.host.linkExists!(t.item, x) : undefined,
+				doorOf: this.host.doorOf ? (x: string) => this.host.doorOf!(t.item, x) : undefined,
+				prefs: this.host.schemaView ? () => this.host.schemaView!(t.item) : undefined,
+			};
+			t.canvas = doc.kind === "schema" ? new SchemaCanvas(t.thumb, opts) : new MapCanvas(t.thumb, opts);
 		}
 		if (!t.canvas.setDoc(doc)) return;
 		t.drawn = sig;

@@ -169,11 +169,12 @@ export function embedSrc(src: string): { target: string; id: string | null } | n
 
 // ── двойники и нити (0.6.4) ──
 
-/** подпись нити: ссылка [[Карта#^id|✦]] — на карточке видна звёздочка, а не текст ссылки */
+/** подпись нити: ссылка [[Карта#^id|✦]] — на карточке видна звёздочка, а не текст ссылки.
+ *  С 0.7.0 у нити бывает своя подпись после звёздочки: [[Карта#^id|✦ соответствует]] — так пишутся связи схемы */
 export const THREAD_MARK = "✦";
 
 export function isThreadAlias(alias: string | null | undefined): boolean {
-	return (alias ?? "").trim() === THREAD_MARK;
+	return (alias ?? "").trim().startsWith(THREAD_MARK);
 }
 
 /** нити карточки: ссылки на узлы с подписью ✦ */

@@ -2,8 +2,10 @@
 
 import { chainOf, threadLinksOf } from "./binding";
 import { plainText, wikilinksOf } from "./inline";
+import { DocKind, MapDoc, MapNode } from "./model";
 import { MapBlock, findMapBlocks, headingAbove, parseList, splitLines } from "./parse";
 import { MapProps, mapProps } from "./props";
+import { readSchema } from "./schema";
 
 export interface IndexedMap {
 	/** путь заметки */
@@ -30,6 +32,8 @@ export interface IndexedMap {
 	nodes: IndexedNode[];
 	/** свойства заметки для дашборда: обложка, закреплено, коллекции (0.6.3) */
 	props: MapProps;
+	/** карта или схема (0.7.0) */
+	kind: DocKind;
 }
 
 export interface IndexedNode {
@@ -70,8 +74,9 @@ export function indexText(path: string, basename: string, text: string, useTab: 
 	const props = mapProps(text);
 	return blocks.map((b) => {
 		const src = lines.slice(b.startLine, b.endLine + 1);
-		const heading = headingAbove(lines, b.markerLine) || basename || "Карта";
-		const doc = parseList(src, { title: heading, defaultUseTab: useTab });
+		const heading = headingAbove(lines, b.markerLine) || basename || (b.kind === "schema" ? "Схема" : "Карта");
+		const doc = parseList(src, { title: heading, defaultUseTab: useTab, kind: b.kind });
+		if (b.kind === "schema") return indexSchema(path, b, doc, src, heading, standalone, props);
 		const links: IndexedMap["links"] = [];
 		const texts: IndexedMap["texts"] = [];
 		const nodes: IndexedNode[] = [];
@@ -87,7 +92,34 @@ export function indexText(path: string, basename: string, text: string, useTab: 
 			for (const l of wikilinksOf(n.text)) links.push({ target: l.target, path });
 			for (const t of threadLinksOf(n.text)) threads.push({ target: t.target, id: t.id, path });
 		}
-		return { path, index: b.index, title: plainText(doc.rootLabel()) || heading, heading, count, links, threads, texts, src, standalone, nodes, props };
+		return { path, index: b.index, title: plainText(doc.rootLabel()) || heading, heading, count, links, threads, texts, src, standalone, nodes, props, kind: "map" };
 	});
+}
+
+/** схема для указателя: к чему привязать (узлы, области, связи), что искать (подписи и поля), двери и нити */
+function indexSchema(path: string, b: MapBlock, doc: MapDoc, src: string[], heading: string, standalone: boolean, props: MapProps): IndexedMap {
+	const m = readSchema(doc);
+	const title = plainText(doc.rootLabel()) || heading;
+	const links: IndexedMap["links"] = [];
+	const texts: IndexedMap["texts"] = [];
+	const nodes: IndexedNode[] = [];
+	const threads: IndexedMap["threads"] = [];
+	const add = (n: { node: MapNode }, label: string) => {
+		const p = doc.pathOf(n.node);
+		texts.push({ path: p, text: label });
+		if (n.node.srcLine >= 0) nodes.push({ path: p, line: b.startLine + n.node.srcLine, bid: n.node.bid, chain: [title, label || "…"] });
+	};
+	for (const it of [...m.nodes, ...m.areas]) {
+		add(it, it.label);
+		for (const f of it.fields) texts.push({ path: doc.pathOf(it.node), text: `${f.name}: ${f.value}` });
+	}
+	for (const l of m.links) add(l, l.label || `${l.owner.label} → ${l.to?.label ?? "…"}`);
+	for (const n of doc.walk()) {
+		if (n.isRoot) continue;
+		const p = doc.pathOf(n);
+		for (const l of wikilinksOf(n.text)) links.push({ target: l.target, path: p });
+		for (const t of threadLinksOf(n.text)) threads.push({ target: t.target, id: t.id, path: p });
+	}
+	return { path, index: b.index, title, heading, count: m.nodes.length, links, threads, texts, src, standalone, nodes, props, kind: "schema" };
 }
 

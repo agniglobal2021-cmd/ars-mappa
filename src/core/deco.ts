@@ -17,6 +17,12 @@
 //   пояснение, пояснение:свёрнуто — мысль-наклейка без линии
 //   область:охра«Подпись»  — цветной фон под веткой с подписью
 //   ширина:360 высота:240  — размер, заданный уголком (в точках карты); без них размер сам
+// Схема (0.7.0, см. schema.ts):
+//   тип:Сефира             — тип узла: с ним приходят поля (блок %%типы)
+//   связь:путь, связь      — пункт — связь (ссылка на узел) этого типа или без типа (блок %%связи)
+//   узлы:^ches,^gev        — область схемы: какие узлы в ней
+//   линза:Души             — в какой линзе видна область
+//   пара:^bin              — пара для зеркала: двигаешь узел — пара встаёт симметрично
 // Незнакомые слова (от будущих версий) сохраняются как есть.
 //
 // Стили описываются один раз — блоком в начале карты, сразу под `%% карта %%`:
@@ -136,6 +142,17 @@ export interface Deco extends Look {
 	area?: { color?: Tone; label?: string };
 	/** размер, заданный уголком: ширина и (у окон и картинок) высота, в точках карты */
 	box?: { w?: number; h?: number };
+	// ── схема (0.7.0) ──
+	/** тип узла схемы: `тип:Сефира` */
+	ntype?: string;
+	/** пункт — связь этого типа: `связь:путь` ("" — связь без типа) */
+	rel?: string;
+	/** область схемы: id узлов в ней (`узлы:^ches,^gev`) */
+	members?: string[];
+	/** линза области: `линза:Души` */
+	lens?: string;
+	/** пара для зеркала: `пара:^bin` */
+	pair?: string;
 	/** незнакомые слова — как были */
 	unknown?: string[];
 }
@@ -231,6 +248,10 @@ function readToken(tok: string, d: Deco): boolean {
 	if (lower === "курсив") return (d.italic = true);
 	if (lower === "пояснение") return !!(d.note = "open");
 	if (lower === "область") return !!(d.area = d.area ?? {});
+	if (lower === "связь") {
+		d.rel = "";
+		return true;
+	}
 	const m = /^([^:«]+):([\s\S]*)$/.exec(tok);
 	if (!m) return false;
 	const key = norm(m[1]);
@@ -305,6 +326,36 @@ function readToken(tok: string, d: Deco): boolean {
 		case "пояснение":
 			d.note = v === "свёрнуто" || v === "свернуто" ? "folded" : "open";
 			return true;
+		// ── схема (0.7.0) ──
+		case "тип": {
+			const name = unquote(value).trim();
+			if (!name) return false;
+			d.ntype = name;
+			return true;
+		}
+		case "связь":
+			d.rel = unquote(value).trim();
+			return true;
+		case "линза": {
+			const name = unquote(value).trim();
+			if (!name) return false;
+			d.lens = name;
+			return true;
+		}
+		case "узлы": {
+			const ids = value
+				.split(",")
+				.map((s) => s.trim().replace(/^\^/, ""))
+				.filter((s) => /^[A-Za-z0-9-]+$/.test(s));
+			d.members = [...new Set([...(d.members ?? []), ...ids])];
+			return true;
+		}
+		case "пара": {
+			const id = value.trim().replace(/^\^/, "");
+			if (!/^[A-Za-z0-9-]+$/.test(id)) return false;
+			d.pair = id;
+			return true;
+		}
 		case "область": {
 			const am = /^([^«]*)(?:«([\s\S]*)»)?$/.exec(value);
 			if (!am) return false;
@@ -406,7 +457,19 @@ export function decoTokens(d: Deco): string[] {
 	}
 	if (d.box?.w) out.push(`ширина:${Math.round(d.box.w)}`);
 	if (d.box?.h) out.push(`высота:${Math.round(d.box.h)}`);
+	out.push(...schemaTokens(d));
 	if (d.unknown) out.push(...d.unknown);
+	return out;
+}
+
+/** слова схемы (0.7.0): тип узла, связь, область, линза, пара */
+export function schemaTokens(d: Deco): string[] {
+	const out: string[] = [];
+	if (d.ntype) out.push(`тип:${quoteIfNeeded(d.ntype)}`);
+	if (d.rel !== undefined) out.push(d.rel ? `связь:${quoteIfNeeded(d.rel)}` : "связь");
+	if (d.members?.length) out.push(`узлы:${d.members.map((m) => `^${m}`).join(",")}`);
+	if (d.lens) out.push(`линза:${quoteIfNeeded(d.lens)}`);
+	if (d.pair) out.push(`пара:^${d.pair}`);
 	return out;
 }
 
@@ -418,6 +481,7 @@ export function cloneDeco(d: Deco): Deco {
 	const c: Deco = { ...d };
 	if (d.area) c.area = { ...d.area };
 	if (d.box) c.box = { ...d.box };
+	if (d.members) c.members = [...d.members];
 	if (d.unknown) c.unknown = [...d.unknown];
 	return c;
 }
@@ -444,7 +508,7 @@ export function parseStyleLines(lines: string[]): StyleDef[] {
 		const { deco } = parseMarks(m[2]);
 		const look = lookOf(deco);
 		const def: StyleDef = { name, look };
-		const unknown = [...(deco.unknown ?? [])];
+		const unknown = [...(deco.unknown ?? []), ...schemaTokens(deco)];
 		if (deco.style) unknown.push(`стиль:${quoteIfNeeded(deco.style)}`);
 		if (unknown.length) def.unknown = unknown;
 		const i = out.findIndex((s) => sameName(s.name, name));

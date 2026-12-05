@@ -57,7 +57,7 @@ export class Binder {
 		const block = findMapBlocks(lines)[mapIndex];
 		if (!block) return null;
 		const body = lines.slice(block.startLine, block.endLine + 1);
-		const doc = parseList(body, { title: headingAbove(lines, block.markerLine) || file.basename, defaultUseTab: this.plugin.useTabs() });
+		const doc = parseList(body, { title: headingAbove(lines, block.markerLine) || file.basename, defaultUseTab: this.plugin.useTabs(), kind: block.kind });
 		const node = doc.byPath(path);
 		if (!node || (node.isRoot && doc.virtual) || node.srcLine < 0) return null;
 		if (node.bid) return node.bid;
@@ -219,6 +219,8 @@ export class Binder {
 			if (this.plugin.isDashboardPath(m.path) || m.path === file.path) continue;
 			// вся карта — первой строкой; придуманный центр тоже годится: вклеивается заметка целиком
 			if (m.index === 0 && !m.nodes.some((n) => n.path.length === 0)) choices.push({ map: m, node: { path: [], line: -1, bid: null, chain: [m.title] } });
+			// схема вклеивается только целиком: ветки у неё нет, узлы стоят на своих местах
+			if (m.kind === "schema") continue;
 			for (const n of m.nodes) if (n.path.length || m.index === 0) choices.push({ map: m, node: n });
 		}
 		new NodePicker(
@@ -270,7 +272,7 @@ export function choiceLine(hit: NodeHit): { name: string; rest: string } {
 	const name = chain[chain.length - 1] ?? "…";
 	const parts: string[] = [];
 	if (chain.length > 2) parts.push(chain[chain.length - 2]);
-	parts.push(`карта ${hit.map.title}`);
+	parts.push(`${hit.map.kind === "schema" ? "схема" : "карта"} ${hit.map.title}`);
 	return { name, rest: parts.join(" · ") };
 }
 
@@ -332,7 +334,7 @@ export class NodePicker extends SuggestModal<NodeHit> {
 
 	renderSuggestion(hit: NodeHit, el: HTMLElement) {
 		const { name, rest: r } = choiceLine(hit);
-		const rest = this.mappa.wholeMaps && !hit.node.path.length ? "вся карта" : r;
+		const rest = this.mappa.wholeMaps && !hit.node.path.length ? (hit.map.kind === "schema" ? "вся схема" : "вся карта") : r;
 		el.addClass("mappa-picker-item");
 		if (this.mappa.wholeMaps && !hit.node.path.length) el.addClass("is-whole");
 		el.createSpan({ cls: "mappa-picker-name", text: name });

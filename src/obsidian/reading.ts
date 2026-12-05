@@ -69,8 +69,9 @@ export function registerReading(plugin: MappaPlugin) {
 		const file = plugin.app.vault.getAbstractFileByPath(ctx.sourcePath);
 		const basename = file instanceof TFile ? file.basename : "";
 		const doc = parseList(lines.slice(block.startLine, block.endLine + 1), {
-			title: headingAbove(lines, block.markerLine) || basename || "Карта",
+			title: headingAbove(lines, block.markerLine) || basename || (block.kind === "schema" ? "Схема" : "Карта"),
 			defaultUseTab: plugin.useTabs(),
+			kind: block.kind,
 		});
 		const host = createDiv({ cls: "mappa-widget" });
 		list.replaceWith(host);
@@ -90,6 +91,7 @@ export function registerReading(plugin: MappaPlugin) {
 			embedOf: (t) => plugin.attacher.info(t, ctx.sourcePath),
 			fillWindow: (b, t) => plugin.attacher.fill(b, t, ctx.sourcePath),
 			echoOf: (t, id) => plugin.echoText(t, id, ctx.sourcePath),
+			schemaView: () => plugin.schemaViewAt(ctx.sourcePath, block.index),
 			onOpenDoor: (t, path) => {
 				if (file instanceof TFile) void plugin.openDoorFrom(file, block.index, doc, path, t);
 			},

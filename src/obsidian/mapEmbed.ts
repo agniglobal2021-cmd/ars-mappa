@@ -44,12 +44,13 @@ export class MapEmbed {
 			return;
 		}
 		const { file, map, path } = hit;
-		const full = parseList(map.src, { title: map.heading, defaultUseTab: p.useTabs() });
-		const node = path.length ? full.byPath(path) : null;
+		const full = parseList(map.src, { title: map.heading, defaultUseTab: p.useTabs(), kind: map.kind });
+		// схема целиком: узел из неё не вынуть веткой — видна вся схема (0.7.0)
+		const node = path.length && full.kind !== "schema" ? full.byPath(path) : null;
 		const doc = node ? full.extract(node) : full;
 		const at = file.path;
 		const fig = new MapFigure(this.host, doc, {
-			kind: node ? "Ветка" : "Карта",
+			kind: node ? "Ветка" : full.kind === "schema" ? "Схема" : "Карта",
 			from: file.basename !== plainText(doc.rootLabel()) ? file.basename : undefined,
 			onOpen: () => void p.openEmbedded(file, map.index, path),
 			onOpenLink: (href, internal) => p.openLink(href, internal, at),
@@ -65,6 +66,7 @@ export class MapEmbed {
 			fillWindow: (b, t) => p.attacher.fill(b, t, at),
 			echoOf: (t, id) => p.echoText(t, id, at),
 			onOpenDoor: (t, sub) => void p.openDoorFrom(file, map.index, full, path.concat(sub), t),
+			schemaView: () => p.schemaViewAt(file.path, map.index),
 		});
 		this.mappa.fig = fig;
 		p.figures.add(fig);

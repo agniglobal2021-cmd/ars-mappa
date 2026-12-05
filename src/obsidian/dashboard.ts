@@ -54,6 +54,7 @@ export class MapsView extends TextFileView {
 			this.mappa.board = new MapsBoard(host, {
 				onOpen: (item, selectPath) => this.openItem(item, selectPath),
 				onNew: () => this.mappa.plugin.newMap({ openNote: false }),
+				onNewSchema: () => this.mappa.plugin.newSchema(),
 				onImport: () => this.mappa.plugin.pickImportFile(),
 				onMenu: (item, at, col) => this.showMenu(item, at, col),
 				onNewCollection: () => this.mappa.plugin.shelf.newCollection(this.items(), (name) => this.mappa.board?.openCollection(name)),
@@ -62,6 +63,7 @@ export class MapsView extends TextFileView {
 				onCollectionDelete: (name) => this.mappa.plugin.shelf.removeAsk(this.items(), name, () => this.mappa.board?.openCollection(null)),
 				doorOf: (item, target) => this.mappa.plugin.doorInfo(target, this.pathOf(item)),
 				linkExists: (item, target) => this.mappa.plugin.linkExists(target, this.pathOf(item)),
+				schemaView: (item) => this.mappa.plugin.settings.schemaViews?.[item.key] ?? null,
 				useTab: this.mappa.plugin.useTabs(),
 			});
 		} catch (err) {

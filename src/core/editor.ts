@@ -92,6 +92,43 @@ export interface EditorHost {
 	onUndoMerge?(token: string): void;
 	/** записать карту прямо сейчас и дождаться записи; false — не записалась */
 	saveNow?(): Promise<boolean>;
+	// ── схема (0.7.0) ──
+	/** что было видно в прошлый раз: линза, спрятанные типы, поле вблизи, прикреплённое */
+	schemaView?(): SchemaViewPrefs | null;
+	saveSchemaView?(v: SchemaViewPrefs): void;
+}
+
+/** что схема помнит о виде (в настройках плагина, не в заметке: правка заметки ради вида — лишний конфликт синхронизации) */
+export interface SchemaViewPrefs {
+	lens: string | null;
+	lens2: string | null;
+	hidden: string[];
+	field: string | null;
+	attachments: boolean;
+}
+
+/** что сессия, вкладка и окно правки знают о правке на экране — у карты (MapEditor) и у схемы (SchemaEditor, 0.7.0) */
+export interface MapEditorLike {
+	readonly el: HTMLElement;
+	/** сколько раз правили (с последнего раза, как сессия забрала) */
+	changes: number;
+	readonly map: MapDoc;
+	start(): void;
+	flush(): void;
+	committedDoc(): MapDoc;
+	selectedPath(): number[] | null;
+	destroy(): void;
+	onResize(): void;
+	setTrail(items: TrailItem[]): void;
+	setRoutes(items: { labels: string[]; loop: boolean }[], onTap: (i: number) => void): void;
+	refreshDoors(): void;
+	refreshThreads(): void;
+	refreshWindows(files?: boolean): void;
+	assignBlockId(path: number[], bid: string): string | null;
+	appendChildText(path: number[], text: string): number[] | null;
+	mergeAt(path: number[]): Promise<boolean>;
+	saveImage(): Promise<void>;
+	fit(first: boolean): void;
 }
 
 /** звено пути над картой: прошлое древо или мысль в нём */
@@ -149,7 +186,7 @@ const MIN_SCALE = 0.25;
 const MAX_SCALE = 2.5;
 const HISTORY_LIMIT = 100;
 
-function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+export function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
 	const e = doc.createElement(tag);
 	if (cls) e.className = cls;
 	if (text !== undefined) e.textContent = text;
@@ -159,7 +196,7 @@ function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls?: 
 /** кнопка, которая не забирает фокус у поля правки: клавиатура на iPhone и iPad остаётся открытой */
 type SheetMode = "menu" | "merge" | "note" | "link";
 
-function bindTap(b: HTMLElement, action: () => void) {
+export function bindTap(b: HTMLElement, action: () => void) {
 	let pressed: number | null = null;
 	let fired = 0;
 	const disabled = () => (b as HTMLButtonElement).disabled === true;
@@ -194,7 +231,7 @@ function bindTap(b: HTMLElement, action: () => void) {
 	});
 }
 
-export class MapEditor {
+export class MapEditor implements MapEditorLike {
 	readonly el: HTMLElement;
 	private readonly viewport: HTMLElement;
 	private readonly canvas: MapCanvas;

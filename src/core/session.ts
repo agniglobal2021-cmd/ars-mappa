@@ -3,11 +3,12 @@
 // Каждое изменение через ~⅓ секунды ложится в заметку своего древа.
 // Модуль не знает про Obsidian: заметки читает и пишет SessionStore, R — его ссылка на карту.
 
-import { EditorOptions, MapEditor, TrailItem } from "./editor";
+import { EditorHost, EditorOptions, MapEditor, MapEditorLike, SchemaViewPrefs, TrailItem } from "./editor";
 import { GraftResult } from "./graft";
 import { plainText } from "./inline";
 import { MapDoc, MapNode } from "./model";
 import { DoorInfo, EmbedInfo } from "./render";
+import { SchemaEditor } from "./schemaEditor";
 import { ThreadMode } from "./threads";
 
 /** древо, из которого дверь ведёт сюда */
@@ -81,14 +82,18 @@ export interface SessionStore<R> {
 	pickNote?(from: R): Promise<string | null>;
 	createNote?(from: R, name: string): Promise<string | null>;
 	pickImage?(from: R): Promise<string | null>;
+	// ── схема (0.7.0) ──
+	/** что было видно на схеме в прошлый раз (линза, спрятанные типы…) */
+	schemaView?(ref: R): SchemaViewPrefs | null;
+	saveSchemaView?(ref: R, v: SchemaViewPrefs): void;
 }
 
 export interface SessionHost<R> {
 	onDone(): void;
 	onShowText?(ref: R): void;
 	onOpenLink(href: string, internal: boolean, from: R): void;
-	/** на экране новый редактор (другое древо) */
-	onEditor?(editor: MapEditor): void;
+	/** на экране новый редактор (другое древо или схема) */
+	onEditor?(editor: MapEditorLike): void;
 	/** «Картинкой»: сохранить PNG карты этого древа; вернуть, где он лежит */
 	onSaveImage?(png: Uint8Array, title: string, ref: R): Promise<string | null>;
 	onError?(message: string): void;
@@ -143,7 +148,7 @@ export class MapSession<R> {
 	private trail: { frame: number; path: number[] | null }[] = [];
 	/** все пути наверх, кроме того, что над картой (0.6.4) */
 	private routes: Route<R>[] = [];
-	editor: MapEditor | null = null;
+	editor: MapEditorLike | null = null;
 	private timer: number | null = null;
 	private dirty = false;
 	private saving: Promise<void> = Promise.resolve();
@@ -261,78 +266,78 @@ export class MapSession<R> {
 		frame.label = labelOf(doc);
 		const ref = frame.ref;
 		const store = this.store;
-		const ed = new MapEditor(
-			this.parent,
-			doc,
-			{
-				onChange: () => this.scheduleSave(),
-				onDone: () => this.host.onDone(),
-				onShowText: this.host.onShowText ? () => this.host.onShowText!(ref) : undefined,
-				onOpenLink: (href, internal) => this.host.onOpenLink(href, internal, ref),
-				linkExists: store.linkExists ? (t) => store.linkExists!(t, ref) : undefined,
-				doorOf: (t) => store.doorInfo(t, ref),
-				onOpenDoor: (t, node) => void this.openDoor(t, node),
-				onGrow: store.grow ? (node, d) => store.grow!(ref, node, d) : undefined,
-				onUndoGrow: store.unGrow ? (token) => store.unGrow!(token) : undefined,
-				onTrail: (i) => void this.goTrail(i),
-				onSaveImage: this.host.onSaveImage ? (png, title) => this.host.onSaveImage!(png, title, ref) : undefined,
-				newBlockId: store.newBlockId ? () => store.newBlockId!() : undefined,
-				onCopyLink: store.copyLink ? (node, d) => store.copyLink!(ref, node, d) : undefined,
-				doorDoc: store.doorDoc ? (t) => store.doorDoc!(t, ref) : undefined,
-				echoOf: store.echoText ? (t, id) => store.echoText!(t, id, ref) : undefined,
-				threadsOf: store.threads
-					? (d) => {
-							const t = store.threads!(ref, d);
-							return {
-								inner: t.inner,
-								outer: t.outer.map((o) => ({ node: o.node, key: o.key, tree: o.tree, dir: o.dir, go: () => void this.jump(o.ref, o.path) })),
-							};
-						}
-					: undefined,
-				threadMode: store.threadMode ? () => store.threadMode!() : undefined,
-				setThreadMode: store.setThreadMode ? (m) => store.setThreadMode!(m) : undefined,
-				pickNodeLink: store.pickNodeLink ? (node, d) => store.pickNodeLink!(ref, node, d) : undefined,
-				canUp: () => this.canUp(),
-				onUp: () => void this.up(),
-				onHome: this.host.onHome
-					? () =>
-							void this.saveNow().then(() => this.host.onHome!(ref))
-					: undefined,
-				onAttach: store.attach
-					? async () => {
-							// карта должна лежать в заметке уже со всем, что в ней есть: «Влить» читает и меняет заметки
-							await this.saveNow();
-							const where = await store.attach!(ref, ed.map);
-							if (where) this.renderEntrances();
-							return where;
-						}
-					: undefined,
-				mergeCheck: store.mergeCheck ? (t, node, d) => store.mergeCheck!(ref, t, node, d) : undefined,
-				onMergePrepare: store.mergePrepare ? (t, node, d) => store.mergePrepare!(ref, t, node, d) : undefined,
-				onMerged: store.merged
-					? async (token, res, bid, path) => {
-							const ok = await store.merged!(ref, token, res, bid, path);
-							this.renderEntrances();
-							return ok;
-						}
-					: undefined,
-				onUndoMerge: store.unMerge ? (token) => store.unMerge!(token) : undefined,
-				saveNow: () => this.saveNow(),
-				embedOf: store.embedOf ? (t) => store.embedOf!(t, ref) : undefined,
-				fillWindow: store.fillWindow ? (b, t) => store.fillWindow!(b, t, ref) : undefined,
-				onOpenEmbed: this.host.onOpenEmbed ? (t) => this.host.onOpenEmbed!(t, ref) : undefined,
-				pickNote: store.pickNote ? () => store.pickNote!(ref) : undefined,
-				createNote: store.createNote ? (name) => store.createNote!(ref, name) : undefined,
-				pickImage: store.pickImage ? () => store.pickImage!(ref) : undefined,
-				linkOf: store.nodeLink
-					? (node) => {
-							const l = store.nodeLink!(ref, node);
-							return l ? { label: l.label, go: () => void this.jump(l.ref, l.path) } : null;
-						}
-					: undefined,
-			},
-			opts,
-		);
+		let ed: MapEditorLike;
+		const host: EditorHost = {
+			onChange: () => this.scheduleSave(),
+			onDone: () => this.host.onDone(),
+			onShowText: this.host.onShowText ? () => this.host.onShowText!(ref) : undefined,
+			onOpenLink: (href, internal) => this.host.onOpenLink(href, internal, ref),
+			linkExists: store.linkExists ? (t) => store.linkExists!(t, ref) : undefined,
+			doorOf: (t) => store.doorInfo(t, ref),
+			onOpenDoor: (t, node) => void this.openDoor(t, node),
+			onGrow: store.grow ? (node, d) => store.grow!(ref, node, d) : undefined,
+			onUndoGrow: store.unGrow ? (token) => store.unGrow!(token) : undefined,
+			onTrail: (i) => void this.goTrail(i),
+			onSaveImage: this.host.onSaveImage ? (png, title) => this.host.onSaveImage!(png, title, ref) : undefined,
+			newBlockId: store.newBlockId ? () => store.newBlockId!() : undefined,
+			onCopyLink: store.copyLink ? (node, d) => store.copyLink!(ref, node, d) : undefined,
+			doorDoc: store.doorDoc ? (t) => store.doorDoc!(t, ref) : undefined,
+			echoOf: store.echoText ? (t, id) => store.echoText!(t, id, ref) : undefined,
+			threadsOf: store.threads
+				? (d) => {
+						const t = store.threads!(ref, d);
+						return {
+							inner: t.inner,
+							outer: t.outer.map((o) => ({ node: o.node, key: o.key, tree: o.tree, dir: o.dir, go: () => void this.jump(o.ref, o.path) })),
+						};
+					}
+				: undefined,
+			threadMode: store.threadMode ? () => store.threadMode!() : undefined,
+			setThreadMode: store.setThreadMode ? (m) => store.setThreadMode!(m) : undefined,
+			pickNodeLink: store.pickNodeLink ? (node, d) => store.pickNodeLink!(ref, node, d) : undefined,
+			canUp: () => this.canUp(),
+			onUp: () => void this.up(),
+			onHome: this.host.onHome
+				? () =>
+						void this.saveNow().then(() => this.host.onHome!(ref))
+				: undefined,
+			onAttach: store.attach
+				? async () => {
+						// карта должна лежать в заметке уже со всем, что в ней есть: «Влить» читает и меняет заметки
+						await this.saveNow();
+						const where = await store.attach!(ref, ed.map);
+						if (where) this.renderEntrances();
+						return where;
+					}
+				: undefined,
+			mergeCheck: store.mergeCheck ? (t, node, d) => store.mergeCheck!(ref, t, node, d) : undefined,
+			onMergePrepare: store.mergePrepare ? (t, node, d) => store.mergePrepare!(ref, t, node, d) : undefined,
+			onMerged: store.merged
+				? async (token, res, bid, path) => {
+						const ok = await store.merged!(ref, token, res, bid, path);
+						this.renderEntrances();
+						return ok;
+					}
+				: undefined,
+			onUndoMerge: store.unMerge ? (token) => store.unMerge!(token) : undefined,
+			saveNow: () => this.saveNow(),
+			embedOf: store.embedOf ? (t) => store.embedOf!(t, ref) : undefined,
+			fillWindow: store.fillWindow ? (b, t) => store.fillWindow!(b, t, ref) : undefined,
+			onOpenEmbed: this.host.onOpenEmbed ? (t) => this.host.onOpenEmbed!(t, ref) : undefined,
+			pickNote: store.pickNote ? () => store.pickNote!(ref) : undefined,
+			createNote: store.createNote ? (name) => store.createNote!(ref, name) : undefined,
+			pickImage: store.pickImage ? () => store.pickImage!(ref) : undefined,
+			linkOf: store.nodeLink
+				? (node) => {
+						const l = store.nodeLink!(ref, node);
+						return l ? { label: l.label, go: () => void this.jump(l.ref, l.path) } : null;
+					}
+				: undefined,
+			schemaView: store.schemaView ? () => store.schemaView!(ref) : undefined,
+			saveSchemaView: store.saveSchemaView ? (v) => store.saveSchemaView!(ref, v) : undefined,
+		};
+		// схема (0.7.0) — свой вид правки над тем же списком
+		ed = doc.kind === "schema" ? new SchemaEditor(this.parent, doc, host, opts) : new MapEditor(this.parent, doc, host, opts);
 		this.editor = ed;
 		ed.start();
 		this.renderTrail();
@@ -341,7 +346,7 @@ export class MapSession<R> {
 	}
 
 	/** уходим из древа: дописать правку, запомнить выбор, записать сразу */
-	private capture(frame: Frame<R>, ed: MapEditor) {
+	private capture(frame: Frame<R>, ed: MapEditorLike) {
 		ed.flush();
 		frame.changes += ed.changes;
 		ed.changes = 0;

@@ -6,7 +6,14 @@
 // за предел iPad, и вся картинка целиком в памяти не лежит.
 
 import { Zlib } from "fflate";
-import type { MapCanvas } from "./render";
+
+/** что рисуется: холст карты или схемы — лист, его размер, слой линий (0.7.0: и схема) */
+export interface ImageSource {
+	readonly stage: HTMLElement;
+	readonly width: number;
+	readonly height: number;
+	readonly links: SVGSVGElement;
+}
 
 export interface ImageOptions {
 	/** во сколько раз крупнее карты на холсте; меньше — если картинка вышла бы слишком большой */
@@ -68,7 +75,7 @@ export function chooseScale(w: number, h: number, o: ImageOptions = {}): number 
 }
 
 /** карта с холста — в PNG */
-export async function mapImage(canvas: MapCanvas, o: ImageOptions = {}): Promise<MapImage> {
+export async function mapImage(canvas: ImageSource, o: ImageOptions = {}): Promise<MapImage> {
 	const stage = canvas.stage;
 	const doc = stage.ownerDocument;
 	const win = doc.defaultView;
@@ -186,12 +193,32 @@ class Scene {
 		const css = (e: Element) => this.win.getComputedStyle(e);
 		// области — под всем
 		for (const a of Array.from(this.stage.querySelectorAll<HTMLElement>(".mappa-area"))) this.element(a, ops, { underline: null, strike: null }, null);
-		// линии
+		// линии (у схемы — и залитые: области, стрелки)
 		for (const p of Array.from(links.querySelectorAll<SVGPathElement>("path"))) {
 			const cs = css(p);
-			const stroke = color(cs.stroke);
+			if (cs.display === "none" || cs.visibility === "hidden") continue;
+			const stroke = cs.stroke === "none" ? null : color(cs.stroke);
+			const fill = cs.fill === "none" ? null : color(cs.fill);
 			const d = p.getAttribute("d");
-			if (!stroke || !d) continue;
+			if ((!stroke && !fill) || !d) continue;
+			if (fill) {
+				let fb: Box = { x: 0, y: 0, w: 0, h: 1e9 };
+				try {
+					const b = p.getBBox();
+					fb = { x: b.x, y: b.y, w: b.width, h: b.height };
+				} catch {
+					/* без рамки */
+				}
+				ops.push({
+					y0: fb.y,
+					y1: fb.y + fb.h,
+					draw: (ctx) => {
+						ctx.fillStyle = fill;
+						ctx.fill(new Path2D(d));
+					},
+				});
+			}
+			if (!stroke) continue;
 			const width = parseFloat(cs.strokeWidth) || 1;
 			const dash = (cs.strokeDasharray && cs.strokeDasharray !== "none" ? cs.strokeDasharray.split(/[\s,]+/).map((v) => parseFloat(v)).filter((v) => !isNaN(v)) : []) as number[];
 			const cap = (cs.strokeLinecap || "round") as CanvasLineCap;
@@ -215,8 +242,8 @@ class Scene {
 				},
 			});
 		}
-		// карточки — по порядку на холсте: пояснения поверх тени своей карточки
-		for (const n of Array.from(this.stage.querySelectorAll<HTMLElement>(":scope > .mappa-node"))) this.element(n, ops, { underline: null, strike: null }, null);
+		// карточки — по порядку на холсте: пояснения поверх тени своей карточки; у схемы — и подписи связей и областей
+		for (const n of Array.from(this.stage.querySelectorAll<HTMLElement>(":scope > .mappa-node, :scope > .mappa-sch-label, :scope > .mappa-sch-area-label"))) this.element(n, ops, { underline: null, strike: null }, null);
 	}
 
 	/** элемент со всем содержимым: рамка, фон, тени, текст, значки */

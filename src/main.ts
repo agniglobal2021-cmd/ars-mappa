@@ -23,6 +23,9 @@ import {
 	normalizePath,
 } from "obsidian";
 import { BoardItem } from "./core/board";
+import { SchemaViewPrefs } from "./core/editor";
+import { blankTemplate, sefirotTemplate } from "./core/schemaTemplate";
+import { SchemaChooser } from "./obsidian/schemaChooser";
 import { MapFigure } from "./core/figure";
 import { ImportError, importMap } from "./core/importer";
 import { plainText, sanitizeFileName } from "./core/inline";
@@ -63,6 +66,8 @@ interface MappaSettings {
 	parents: Record<string, string>;
 	/** нити на карте: тихо, ярко или спрятаны (0.6.4) */
 	threadMode: ThreadMode;
+	/** что было видно на схемах: «путь#номер» → линза, спрятанные типы, поле вблизи (0.7.0) */
+	schemaViews: Record<string, SchemaViewPrefs>;
 }
 
 const DEFAULT_SETTINGS: MappaSettings = {
@@ -71,7 +76,11 @@ const DEFAULT_SETTINGS: MappaSettings = {
 	recent: [],
 	parents: {},
 	threadMode: "quiet",
+	schemaViews: {},
 };
+
+/** сколько схем помнить (вид) */
+const SCHEMA_VIEWS_LIMIT = 200;
 
 /** сколько деревьев помнить для «Выше» */
 const PARENTS_LIMIT = 300;
@@ -85,6 +94,15 @@ const ATTACHMENTS_FALLBACK = "06 Other/Archive/Files";
 const ICON = `<g fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="square" stroke-linejoin="miter">
 <rect x="6" y="37" width="30" height="26"/>
 <path d="M36 50H52M52 18V82M52 18H94M52 50H94M52 82H94"/>
+</g>`;
+
+// значок схемы: медальоны на трёх столпах и пути между ними
+const ICON_SCHEMA = `<g fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="square" stroke-linejoin="miter">
+<circle cx="50" cy="14" r="10"/>
+<circle cx="16" cy="44" r="10"/>
+<circle cx="84" cy="44" r="10"/>
+<circle cx="50" cy="86" r="10"/>
+<path d="M42 21L23 37M58 21L77 37M26 44H74M23 52L43 79M77 52L57 79M50 24V76"/>
 </g>`;
 
 // значок дашборда: четыре миниатюры карт
@@ -128,6 +146,7 @@ export default class MappaPlugin extends Plugin {
 		this.register(() => this.styles.remove());
 		addIcon("mappa", ICON);
 		addIcon("mappa-maps", ICON_MAPS);
+		addIcon("mappa-schema", ICON_SCHEMA);
 
 		this.registerView(MAPS_VIEW, (leaf) => new MapsView(leaf, this));
 		this.registerView(MAP_VIEW, (leaf) => new MapView(leaf, this));
@@ -136,8 +155,10 @@ export default class MappaPlugin extends Plugin {
 
 		this.addRibbonIcon("mappa", "Новая карта", () => this.newMap());
 		this.addRibbonIcon("mappa-maps", "Карты", () => void this.openDashboard());
+		this.addRibbonIcon("mappa-schema", "Новая схема", () => this.newSchema());
 
 		this.addCommand({ id: "new-map", name: "Новая карта", icon: "mappa", callback: () => this.newMap() });
+		this.addCommand({ id: "new-schema", name: "Новая схема", icon: "mappa-schema", callback: () => this.newSchema() });
 		this.addCommand({ id: "open-maps", name: "Открыть карты", icon: "mappa-maps", callback: () => void this.openDashboard() });
 		this.addCommand({ id: "check-dashboard", name: "Проверить дашборд карт", icon: "mappa-maps", callback: () => this.checkDashboard() });
 		this.addCommand({ id: "import-map", name: "Импорт карты", icon: "mappa", callback: () => this.pickImportFile() });
@@ -373,6 +394,48 @@ export default class MappaPlugin extends Plugin {
 	async loadSettings() {
 		this.settings = { ...DEFAULT_SETTINGS, ...((await this.loadData()) as Partial<MappaSettings> | null) };
 		this.settings.parents = { ...(this.settings.parents ?? {}) };
+		this.settings.schemaViews = { ...(this.settings.schemaViews ?? {}) };
+	}
+
+	// ── схема (0.7.0) ──
+
+	/** что было видно на схеме file#index в прошлый раз */
+	schemaView(file: TFile, index: number): SchemaViewPrefs | null {
+		return this.schemaViewAt(file.path, index);
+	}
+
+	/** вид схемы по пути заметки — для вклеек и миниатюр */
+	schemaViewAt(path: string, index: number): SchemaViewPrefs | null {
+		return this.settings.schemaViews?.[`${path}#${index}`] ?? null;
+	}
+
+	saveSchemaView(file: TFile, index: number, v: SchemaViewPrefs) {
+		const all = (this.settings.schemaViews ??= {});
+		const key = `${file.path}#${index}`;
+		delete all[key];
+		all[key] = { ...v, hidden: [...v.hidden] };
+		const keys = Object.keys(all);
+		for (const k of keys.slice(0, Math.max(0, keys.length - SCHEMA_VIEWS_LIMIT))) delete all[k];
+		void this.saveSettings();
+	}
+
+	/** «Новая схема»: заготовка (Древо сефирот или пустая) — новой заметкой в папке карт, сразу во вкладке */
+	newSchema() {
+		new SchemaChooser(this.app, async (choice) => {
+			const folder = this.folderPath();
+			try {
+				await this.ensureFolder(folder);
+				const text =
+					choice.template === "sefirot"
+						? sefirotTemplate({ daat: choice.daat, areas: choice.areas, taken: (id) => this.index.hasId(id) })
+						: blankTemplate();
+				const file = await this.app.vault.create(freePath(this, folder, choice.name), text);
+				await this.index.update(file);
+				await this.openMapTab(file);
+			} catch (err) {
+				this.reportError(`не удалось создать схему в «${folder || "/"}»`, err);
+			}
+		}).open();
 	}
 
 	async saveSettings() {
@@ -547,7 +610,8 @@ export default class MappaPlugin extends Plugin {
 	doorDoc(target: string, sourcePath: string): MapDoc | null {
 		const file = this.index.resolveMapFile(target, sourcePath);
 		const m = file ? this.index.mapsOf(file.path)[0] : null;
-		if (!m) return null;
+		// за дверью схема: древом её не приоткрыть — откроется сразу схемой
+		if (!m || m.kind === "schema") return null;
 		return parseList(m.src, { title: m.heading, defaultUseTab: this.useTabs() });
 	}
 
@@ -916,6 +980,7 @@ export default class MappaPlugin extends Plugin {
 				cover: this.coverSrc(m.props.cover, m.path),
 				pinned: m.props.pinned,
 				collections: m.props.collections,
+				kind: m.kind,
 			});
 		}
 		return out;
@@ -1007,7 +1072,11 @@ export default class MappaPlugin extends Plugin {
 	/** PNG карты — во вложения (папка из настроек Obsidian «Файлы и ссылки»), поверх прошлой картинки
 	 *  той же карты; open — сразу открыть во вкладке. Возвращает путь */
 	async saveMapImage(png: Uint8Array, title: string, sourcePath: string, open = true): Promise<string> {
-		const name = `${sanitizeFileName(title) || "Карта"} (карта).png`;
+		// схема или древо — по указателю: сама заметка, а для вклейки — схема с таким названием
+		const all = this.index.all();
+		const own = all.find((m) => m.path === sourcePath && m.title === title);
+		const schema = own ? own.kind === "schema" : all.some((m) => m.kind === "schema" && m.title === title) && !all.some((m) => m.kind !== "schema" && m.title === title);
+		const name = schema ? `${sanitizeFileName(title) || "Схема"} (схема).png` : `${sanitizeFileName(title) || "Карта"} (карта).png`;
 		let dir = ATTACHMENTS_FALLBACK;
 		try {
 			const p = await this.app.fileManager.getAvailablePathForAttachment(name, sourcePath);

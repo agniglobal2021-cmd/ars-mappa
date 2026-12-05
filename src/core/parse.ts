@@ -1,11 +1,21 @@
 // Карта в заметке — обычный вложенный список сразу под строкой `%% карта %%`.
 // Здесь: поиск таких блоков в тексте, разбор списка в дерево и запись дерева обратно в строки.
 
-import { Dir, STYLES_CLOSE_RE, STYLES_OPEN_RE, decoTokens, parseMarks, parseStyleLines, styleLines } from "./deco";
-import { ExtraLine, MapDoc, MapNode, MapStyle } from "./model";
+import { Dir, decoTokens, parseMarks, parseStyleLines, styleLines } from "./deco";
+import { DocKind, ExtraLine, MapDoc, MapNode, MapStyle } from "./model";
+import { HEADER_CLOSE_RE, HEADER_OPEN_RE, parseRelLines, parseRouteLines, parseTypeLines, relLines, routeLines, typeLines } from "./schemaFormat";
 
 export const MARKER_TEXT = "%% карта %%";
-export const MARKER_RE = /^[ \t]{0,3}%%[ \t]*карта[ \t]*%%[ \t]*$/iu;
+/** схема (0.7.0): узлы на своих местах, связи, области */
+export const SCHEMA_MARKER_TEXT = "%% схема %%";
+export const MARKER_RE = /^[ \t]{0,3}%%[ \t]*(карта|схема)[ \t]*%%[ \t]*$/iu;
+
+/** строка-метка: карта или схема; null — не метка */
+export function markerKind(line: string): DocKind | null {
+	const m = MARKER_RE.exec(line);
+	if (!m) return null;
+	return m[1].toLowerCase() === "схема" ? "schema" : "map";
+}
 const ITEM_RE = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*))?$/;
 const TASK_RE = /^\[([^\]])\](?:[ \t]+(.*))?$/;
 const FENCE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
@@ -27,6 +37,8 @@ export interface MapBlock {
 	listStart: number;
 	/** последняя непустая строка списка (включительно) */
 	endLine: number;
+	/** карта или схема */
+	kind: DocKind;
 }
 
 export function splitLines(text: string): string[] {
@@ -116,24 +128,29 @@ export function findMapBlocks(lines: string[]): MapBlock[] {
 			fence = f[1];
 			continue;
 		}
-		if (!isMarkerLine(line)) continue;
+		const kind = markerKind(line);
+		if (!kind) continue;
 		let s = i + 1;
 		while (s < n && isBlank(lines[s])) s++;
 		if (s >= n) continue;
 		const body = s;
-		// стили карты — комментарием сразу под `%% карта %%`
-		if (STYLES_OPEN_RE.test(lines[s])) {
+		// стили карты (у схемы ещё связи, типы, маршруты) — комментариями сразу под меткой
+		let broken = false;
+		while (s < n && HEADER_OPEN_RE.test(lines[s])) {
 			let close = s + 1;
-			while (close < n && !STYLES_CLOSE_RE.test(lines[close])) close++;
-			if (close >= n) continue;
+			while (close < n && !HEADER_CLOSE_RE.test(lines[close])) close++;
+			if (close >= n) {
+				broken = true;
+				break;
+			}
 			s = close + 1;
 			while (s < n && isBlank(lines[s])) s++;
-			if (s >= n) continue;
 		}
+		if (broken || s >= n) continue;
 		const first = matchItem(lines[s]);
 		if (!first || first.indent > 3) continue;
 		const end = listEnd(lines, s, first.indent);
-		blocks.push({ index: blocks.length, markerLine: i, startLine: body, listStart: s, endLine: end });
+		blocks.push({ index: blocks.length, markerLine: i, startLine: body, listStart: s, endLine: end, kind });
 		i = end;
 	}
 	return blocks;
@@ -181,25 +198,33 @@ export interface ParseOptions {
 	defaultUseTab?: boolean;
 	/** название корня, если пунктов верхнего уровня несколько и заголовка над картой нет */
 	fallbackTitle?: string;
+	/** карта или схема (по строке-метке) */
+	kind?: DocKind;
 }
 
-/** разбор строк карты (startLine..endLine: блок стилей, если есть, и список) в дерево */
+/** разбор строк карты (startLine..endLine: блоки стилей, связей, типов, маршрутов и список) в дерево */
 export function parseList(bodyLines: string[], opts: ParseOptions & { title?: string } = {}): MapDoc {
-	let listLines = bodyLines;
-	let styleSrc: string[] = [];
-	let k0 = 0;
-	while (k0 < bodyLines.length && isBlank(bodyLines[k0])) k0++;
-	if (k0 < bodyLines.length && STYLES_OPEN_RE.test(bodyLines[k0])) {
-		let close = k0 + 1;
-		while (close < bodyLines.length && !STYLES_CLOSE_RE.test(bodyLines[close])) close++;
-		styleSrc = bodyLines.slice(k0 + 1, close);
-		listLines = bodyLines.slice(close + 1);
+	let k = 0;
+	const head: Record<string, string[]> = {};
+	for (;;) {
+		while (k < bodyLines.length && isBlank(bodyLines[k])) k++;
+		const m = k < bodyLines.length ? HEADER_OPEN_RE.exec(bodyLines[k]) : null;
+		if (!m) break;
+		let close = k + 1;
+		while (close < bodyLines.length && !HEADER_CLOSE_RE.test(bodyLines[close])) close++;
+		if (close >= bodyLines.length) break;
+		head[m[1].toLowerCase()] = bodyLines.slice(k + 1, close);
+		k = close + 1;
 	}
+	const listLines = Object.keys(head).length ? bodyLines.slice(k) : bodyLines;
 	const doc = parseItems(listLines, opts);
-	// строки пунктов — от начала строк карты (с блоком стилей)
+	// строки пунктов — от начала строк карты (с блоками в начале)
 	const shift = bodyLines.length - listLines.length;
 	if (shift) for (const n of doc.walk()) if (n.srcLine >= 0) n.srcLine += shift;
-	doc.styles = parseStyleLines(styleSrc);
+	doc.styles = parseStyleLines(head["стили"] ?? []);
+	doc.relTypes = parseRelLines(head["связи"] ?? []);
+	doc.nodeTypes = parseTypeLines(head["типы"] ?? []);
+	doc.routes = parseRouteLines(head["маршруты"] ?? []);
 	return doc;
 }
 
@@ -304,6 +329,19 @@ function parseItems(listLines: string[], opts: ParseOptions & { title?: string }
 		spaceUnit: spaceUnit || 4,
 		baseIndent,
 	};
+	// схема: центра нет — узлы и области пункты первого уровня, у каждого своё место
+	if (opts.kind === "schema") {
+		const root = new MapNode(opts.title || opts.fallbackTitle || "Схема");
+		for (const t of tops) {
+			t.free = false;
+			t.side = null;
+			t.parent = root;
+			root.children.push(t);
+		}
+		const doc = new MapDoc(root, true, root.text, style);
+		doc.kind = "schema";
+		return doc;
+	}
 	// свободные блоки — пункты первого уровня с пометкой «свободно»: на карте они дети центра без линии
 	for (const t of tops) for (const n of walkTree(t)) if (n !== t) n.free = false;
 	const linked = tops.filter((t) => !t.free);
@@ -337,6 +375,7 @@ export function parseMapAt(text: string, index: number, opts: ParseOptions = {})
 	if (!block) return null;
 	const doc = parseList(lines.slice(block.startLine, block.endLine + 1), {
 		...opts,
+		kind: block.kind,
 		title: headingAbove(lines, block.markerLine) || opts.fallbackTitle,
 	});
 	return { doc, block, lines };
@@ -401,9 +440,9 @@ function emitGroup(out: string[], items: MapNode[], indentStr: string, style: Ma
 	});
 }
 
-/** строки карты: блок стилей (если в карте есть свои) и список */
+/** строки карты: блоки в начале (стили; у схемы — связи, типы, маршруты) и список */
 export function serializeDoc(doc: MapDoc): string[] {
-	const out: string[] = [...styleLines(doc.styles)];
+	const out: string[] = [...styleLines(doc.styles), ...relLines(doc.relTypes), ...typeLines(doc.nodeTypes), ...routeLines(doc.routes)];
 	if (doc.virtual && doc.root.children.length === 0) return [...out, `${doc.style.baseIndent}- ${doc.title}`];
 	if (doc.virtual) {
 		emitGroup(out, doc.root.children, doc.style.baseIndent, doc.style);

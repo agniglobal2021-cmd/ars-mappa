@@ -2,6 +2,10 @@
 // Всё, что знает карта, записывается обратно в список (см. parse.ts → serializeDoc).
 
 import { Deco, Dir, StyleDef, cloneDeco } from "./deco";
+import { NodeType, RelType, SchemaRoute, cloneRel } from "./schemaFormat";
+
+/** что под строкой-меткой: карта (`%% карта %%`) или схема (`%% схема %%`, 0.7.0) */
+export type DocKind = "map" | "schema";
 
 export interface ExtraLine {
 	/** текст строки без отступа содержимого пункта; пустая строка — пустая */
@@ -116,6 +120,12 @@ export class MapDoc {
 	style: MapStyle;
 	/** стили, описанные в начале карты (встроенные — в deco.ts) */
 	styles: StyleDef[] = [];
+	/** карта или схема (0.7.0). У схемы центр всегда придуманный: узлы — пункты первого уровня */
+	kind: DocKind = "map";
+	/** схема: типы связей, типы узлов, маршруты — блоки в начале (schemaFormat.ts) */
+	relTypes: RelType[] = [];
+	nodeTypes: NodeType[] = [];
+	routes: SchemaRoute[] = [];
 
 	constructor(root: MapNode, virtual: boolean, title: string, style: MapStyle) {
 		this.root = root;
@@ -350,6 +360,10 @@ export class MapDoc {
 		};
 		const out = new MapDoc(copy(this.root, null), this.virtual, this.title, { ...this.style });
 		out.styles = this.styles.map((s) => ({ name: s.name, look: { ...s.look }, unknown: s.unknown ? [...s.unknown] : undefined }));
+		out.kind = this.kind;
+		out.relTypes = this.relTypes.map(cloneRel);
+		out.nodeTypes = this.nodeTypes.map((t) => ({ name: t.name, fields: [...t.fields] }));
+		out.routes = this.routes.map((r) => ({ name: r.name, ids: [...r.ids] }));
 		return out;
 	}
 }

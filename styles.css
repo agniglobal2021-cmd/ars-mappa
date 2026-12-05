@@ -2284,3 +2284,437 @@ body.ars-no-grain .mappa-grain { display: none; }
 	font-size: 12.5px;
 }
 .mappa-editor.is-keyboard .mappa-threads-btn { display: none !important; }
+
+/* ───────────── схема (0.7.0): медальоны на местах, связи, области, линзы ───────────── */
+
+body {
+	--mappa-link-ink: color-mix(in srgb, var(--mappa-ink) 62%, transparent);
+	--mappa-hot: var(--mappa-thread, #c9a227);
+}
+
+/* узел — медальон: круг, пока подпись короткая; длинная — пилюля */
+.mappa-stage .mappa-node.mappa-sch-node {
+	z-index: 1;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	text-align: center;
+	gap: .1em;
+	min-width: 4.6em;
+	min-height: 4.6em;
+	max-width: 9.5em;
+	padding: .55em .75em;
+	border-radius: 999px;
+	font-size: calc(.95em * var(--mappa-scale, 1));
+	font-weight: 700;
+	line-height: 1.15;
+	background-color: var(--mappa-card);
+	border: 1px solid var(--mappa-frame);
+	box-shadow: 2px 2px 0 var(--mappa-shadow), inset 0 0 0 3px var(--mappa-card), inset 0 0 0 4px color-mix(in srgb, var(--mappa-frame) 55%, transparent);
+}
+.mappa-stage .mappa-node.mappa-sch-node.is-window,
+.mappa-stage .mappa-node.mappa-sch-node.is-picture { border-radius: 0; padding: 0; min-width: 0; min-height: 0; max-width: none; }
+.mappa-stage .mappa-node.mappa-sch-node.has-tone {
+	background-color: color-mix(in srgb, var(--mappa-tone) var(--mappa-tint), var(--mappa-card));
+	border-color: color-mix(in srgb, var(--mappa-tone) 72%, var(--mappa-frame));
+	box-shadow: 2px 2px 0 var(--mappa-shadow), inset 0 0 0 3px color-mix(in srgb, var(--mappa-tone) var(--mappa-tint), var(--mappa-card)), inset 0 0 0 4px color-mix(in srgb, var(--mappa-tone) 55%, transparent);
+}
+/* линза: узлы окрашены цветом своей области */
+.mappa-stage .mappa-node.mappa-sch-node.is-lens {
+	background-color: color-mix(in srgb, var(--mappa-lens) 24%, var(--mappa-card));
+	border-color: var(--mappa-lens);
+	box-shadow: 2px 2px 0 var(--mappa-shadow), inset 0 0 0 3px color-mix(in srgb, var(--mappa-lens) 24%, var(--mappa-card)), inset 0 0 0 4px var(--mappa-lens);
+}
+.mappa-viewport .mappa-node.mappa-sch-node.is-selected {
+	outline: 3px solid var(--mappa-accent);
+	outline-offset: 3px;
+	background-color: var(--mappa-well);
+}
+.mappa-viewport .mappa-node.mappa-sch-node.is-dragging { opacity: .88; cursor: grabbing; }
+.mappa-viewport .mappa-node.mappa-sch-node.is-drop-target { outline: 3px dashed var(--mappa-accent); outline-offset: 4px; }
+.mappa-sch-node .mappa-text { max-width: 100%; }
+.mappa-sch-node .mappa-door { position: absolute; bottom: -9px; left: 50%; transform: translateX(-50%); }
+.mappa-sch-node.is-echo { box-shadow: 0 0 0 3px var(--mappa-page), 0 0 0 4px var(--mappa-frame) !important; }
+
+/* издали — буква или номер, ближе — имена, вплотную — и поле */
+.mappa-sch-abbr { display: none; }
+.mappa-schema.lod-far .mappa-sch-node > .mappa-text,
+.mappa-schema.lod-far .mappa-sch-node > .mappa-icon { visibility: hidden; }
+.mappa-schema.lod-far .mappa-sch-abbr {
+	display: flex;
+	position: absolute;
+	inset: 0;
+	align-items: center;
+	justify-content: center;
+	font-family: var(--mappa-gothic);
+	font-weight: 400;
+	font-size: 2.3em;
+	line-height: 1;
+}
+.mappa-sch-field {
+	display: none;
+	position: absolute;
+	top: calc(100% + .4em);
+	left: 50%;
+	transform: translateX(-50%);
+	max-width: 14em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	padding: 0 .35em;
+	font-size: .74em;
+	font-weight: 400;
+	font-style: italic;
+	color: var(--mappa-muted);
+	background-color: color-mix(in srgb, var(--mappa-page) 86%, transparent);
+	pointer-events: none;
+}
+.mappa-schema.lod-near .mappa-sch-field { display: block; }
+
+/* линии связей: вид — от типа (цвет, толщина, узор — прямо на линии); у выбранного — золотые */
+.mappa-sch-svg path.mappa-sch-link { fill: none; stroke-linecap: round; transition: opacity .15s; }
+.mappa-sch-svg path.mappa-sch-arrow { stroke: none; transition: opacity .15s; }
+@media (prefers-reduced-motion: reduce) {
+	.mappa-sch-svg path.mappa-sch-link,
+	.mappa-sch-svg path.mappa-sch-arrow { transition: none; }
+}
+.mappa-sch-svg path.mappa-sch-link.is-dim,
+.mappa-sch-svg path.mappa-sch-arrow.is-dim { opacity: .3; }
+.mappa-sch-svg path.mappa-sch-link.is-hot { stroke: var(--mappa-hot) !important; opacity: 1; }
+.mappa-sch-svg path.mappa-sch-arrow.is-hot { fill: var(--mappa-hot) !important; }
+.mappa-sch-svg path.mappa-sch-link.is-selected { stroke: var(--mappa-accent) !important; stroke-width: 3.4px !important; stroke-dasharray: none !important; }
+.mappa-sch-svg path.mappa-sch-link.is-route { stroke: var(--mappa-accent) !important; opacity: 1; }
+.mappa-sch-label {
+	position: absolute;
+	z-index: 2;
+	visibility: hidden;
+	padding: .05em .38em .1em;
+	font-size: .78em;
+	font-weight: 700;
+	line-height: 1.2;
+	white-space: nowrap;
+	color: var(--mappa-muted);
+	background-color: var(--mappa-page);
+	border: 1px solid color-mix(in srgb, var(--mappa-frame) 45%, transparent);
+}
+.mappa-schema.lod-near .mappa-sch-label,
+.mappa-sch-label.is-hot,
+.mappa-sch-label.is-selected { visibility: visible; }
+.mappa-sch-label.is-hot { color: var(--mappa-ink); border-color: var(--mappa-hot); }
+.mappa-sch-label.is-selected { color: var(--mappa-ink); border: 2px solid var(--mappa-accent); }
+
+/* области — плавный контур вокруг своих узлов; вторая линза и «Все» — только контур */
+.mappa-sch-svg path.mappa-sch-area {
+	fill: color-mix(in srgb, var(--mappa-tone) var(--mappa-area-tint, 10%), transparent);
+	stroke: color-mix(in srgb, var(--mappa-tone) 72%, transparent);
+	stroke-width: 1.6px;
+	stroke-dasharray: 7 5;
+	stroke-linejoin: round;
+}
+.mappa-sch-svg path.mappa-sch-area.is-ghost { fill: none; stroke-dasharray: 2 5; stroke-width: 1.5px; }
+.mappa-sch-svg path.mappa-sch-area.is-selected { stroke-width: 2.6px; stroke-dasharray: none; fill: color-mix(in srgb, var(--mappa-tone) 17%, transparent); }
+.mappa-sch-area-label {
+	position: absolute;
+	z-index: 2;
+	padding: .02em .42em .12em;
+	font-family: var(--mappa-gothic);
+	font-size: 1.05em;
+	line-height: 1.1;
+	white-space: nowrap;
+	color: color-mix(in srgb, var(--mappa-tone) 82%, var(--mappa-ink));
+	background-color: color-mix(in srgb, var(--mappa-page) 88%, transparent);
+	cursor: pointer;
+}
+.mappa-sch-area-label.is-ghost { opacity: .72; font-size: .92em; }
+.mappa-sch-area-label.is-selected { outline: 2px solid var(--mappa-accent); outline-offset: 1px; opacity: 1; }
+.mappa-schema.lod-far .mappa-sch-area-label { font-size: 1.7em; }
+
+/* маршрут: молния по шагам */
+.mappa-sch-svg path.mappa-sch-route { fill: none; stroke: var(--mappa-accent); stroke-width: 3.5px; stroke-linecap: round; opacity: .92; }
+.mappa-sch-svg path.mappa-sch-route-arrow { stroke: none; fill: var(--mappa-accent); }
+.mappa-sch-step {
+	position: absolute;
+	top: -.55em;
+	right: -.25em;
+	min-width: 1.6em;
+	height: 1.6em;
+	padding: 0 .2em;
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 999px;
+	font: 700 .72em/1 var(--font-interface);
+	color: var(--mappa-page);
+	background-color: var(--mappa-accent);
+}
+.mappa-stage .mappa-node.mappa-sch-node.is-route-now { outline: 3px solid var(--mappa-accent); outline-offset: 5px; }
+
+/* прикреплённое на полях: карточки и нити к своему узлу */
+.mappa-sch-svg path.mappa-sch-branch { fill: none; stroke-width: 1.5px; stroke-linecap: round; opacity: .85; }
+.mappa-stage .mappa-node.mappa-sch-att { z-index: 1; max-width: 15em; }
+.mappa-sch-more {
+	flex: none;
+	font: 700 11px/1 var(--font-interface);
+	color: var(--mappa-muted);
+}
+
+/* правка схемы */
+.mappa-sch-overlay { position: absolute; inset: 0; z-index: 3; pointer-events: none; overflow: visible; }
+.mappa-sch-overlay path { fill: none; }
+.mappa-sch-overlay path.mappa-sch-guide { stroke: var(--mappa-accent); stroke-width: 1px; stroke-dasharray: 4 4; opacity: .75; }
+.mappa-sch-overlay path.mappa-sch-rect { stroke: var(--mappa-accent); stroke-width: 1.5px; stroke-dasharray: 5 4; fill: color-mix(in srgb, var(--mappa-accent) 8%, transparent); }
+.mappa-sch-overlay path.mappa-sch-lasso { stroke: var(--mappa-accent); stroke-width: 2.2px; stroke-dasharray: 6 4; stroke-linejoin: round; fill: color-mix(in srgb, var(--mappa-accent) 6%, transparent); }
+.mappa-sch-overlay path.mappa-sch-wire { stroke: var(--mappa-muted); stroke-width: 2.5px; stroke-dasharray: 6 5; stroke-linecap: round; }
+.mappa-sch-overlay path.mappa-sch-wire.is-on { stroke: var(--mappa-accent); stroke-dasharray: none; }
+.mappa-sch-editor[data-mode="select"] .mappa-viewport,
+.mappa-sch-editor[data-mode="area"] .mappa-viewport { cursor: crosshair; }
+.mappa-sch-editor[data-mode="look"] .mappa-viewport .mappa-node { cursor: pointer; }
+
+/* сетка точек в «Выборе»: к ней притягиваются узлы; едет и растёт вместе со схемой */
+.mappa-sch-grid {
+	position: absolute;
+	inset: 0;
+	display: none;
+	background-image: radial-gradient(circle, var(--mappa-link-ink) 0 1.1px, transparent 1.6px);
+	opacity: .5;
+}
+.mappa-sch-editor[data-mode="select"] .mappa-sch-grid { display: block; }
+
+/* внизу: режимы — всегда на одном месте, рядом — что можно с выбранным */
+.mappa-bottom.mappa-sch-bottom { justify-content: space-between; gap: 10px; flex-wrap: nowrap; }
+.mappa-sch-modes { flex: none; display: flex; order: 0; }
+.mappa-sch-actions { flex: 1 1 auto; min-width: 0; display: flex; justify-content: flex-end; gap: 6px; order: 1; }
+.mappa-bottom .mappa-btn.mappa-sch-mode { flex: none; max-width: none; min-width: 84px; padding: 0 12px; }
+.mappa-btn.mappa-sch-mode + .mappa-btn.mappa-sch-mode { margin-left: -2px; }
+.mappa-btn.mappa-sch-mode.is-on {
+	border-color: var(--mappa-btn-sh) var(--mappa-btn-hi) var(--mappa-btn-hi) var(--mappa-btn-sh);
+	box-shadow: inset 1px 1px 0 var(--mappa-btn-mid);
+	background-color: var(--mappa-well, var(--mappa-btn));
+	font-weight: 700;
+	color: var(--mappa-accent);
+}
+/* значок режима: на iPad — рядом со словом, на iPhone — над ним (слово мелко, подписью) */
+.mappa-btn.mappa-sch-mode { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+.mappa-btn.mappa-sch-mode .mappa-pix { width: 16px; height: 16px; -webkit-mask-size: 16px 16px; mask-size: 16px 16px; }
+.mappa-btn.mappa-sch-mode.is-on .mappa-pix { background-color: var(--mappa-accent); }
+.mappa-pix-mode-look { -webkit-mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M3 2h1v1h-1zM4 2h1v1h-1zM5 2h1v1h-1zM1 3h1v1h-1zM2 3h1v1h-1zM4 3h1v1h-1zM6 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM8 4h1v1h-1zM1 5h1v1h-1zM2 5h1v1h-1zM4 5h1v1h-1zM6 5h1v1h-1zM7 5h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M3 2h1v1h-1zM4 2h1v1h-1zM5 2h1v1h-1zM1 3h1v1h-1zM2 3h1v1h-1zM4 3h1v1h-1zM6 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM8 4h1v1h-1zM1 5h1v1h-1zM2 5h1v1h-1zM4 5h1v1h-1zM6 5h1v1h-1zM7 5h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1z'/%3E%3C/svg%3E"); }
+.mappa-pix-mode-select { -webkit-mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h-1zM0 1h1v1h-1zM1 1h1v1h-1zM0 2h1v1h-1zM1 2h1v1h-1zM2 2h1v1h-1zM0 3h1v1h-1zM1 3h1v1h-1zM2 3h1v1h-1zM3 3h1v1h-1zM0 4h1v1h-1zM1 4h1v1h-1zM2 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM0 5h1v1h-1zM1 5h1v1h-1zM2 5h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM5 5h1v1h-1zM0 6h1v1h-1zM1 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM0 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM5 8h1v1h-1z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h-1zM0 1h1v1h-1zM1 1h1v1h-1zM0 2h1v1h-1zM1 2h1v1h-1zM2 2h1v1h-1zM0 3h1v1h-1zM1 3h1v1h-1zM2 3h1v1h-1zM3 3h1v1h-1zM0 4h1v1h-1zM1 4h1v1h-1zM2 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM0 5h1v1h-1zM1 5h1v1h-1zM2 5h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM5 5h1v1h-1zM0 6h1v1h-1zM1 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM0 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM5 8h1v1h-1z'/%3E%3C/svg%3E"); }
+.mappa-pix-mode-link { -webkit-mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h-1zM1 0h1v1h-1zM2 0h1v1h-1zM0 1h1v1h-1zM2 1h1v1h-1zM0 2h1v1h-1zM1 2h1v1h-1zM2 2h1v1h-1zM3 3h1v1h-1zM4 4h1v1h-1zM5 5h1v1h-1zM6 6h1v1h-1zM7 6h1v1h-1zM8 6h1v1h-1zM6 7h1v1h-1zM8 7h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1zM8 8h1v1h-1z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h-1zM1 0h1v1h-1zM2 0h1v1h-1zM0 1h1v1h-1zM2 1h1v1h-1zM0 2h1v1h-1zM1 2h1v1h-1zM2 2h1v1h-1zM3 3h1v1h-1zM4 4h1v1h-1zM5 5h1v1h-1zM6 6h1v1h-1zM7 6h1v1h-1zM8 6h1v1h-1zM6 7h1v1h-1zM8 7h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1zM8 8h1v1h-1z'/%3E%3C/svg%3E"); }
+.mappa-pix-mode-area { -webkit-mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h1v1h-1zM2 0h1v1h-1zM3 0h1v1h-1zM4 0h1v1h-1zM0 1h1v1h-1zM5 1h1v1h-1zM0 2h1v1h-1zM5 2h1v1h-1zM0 3h1v1h-1zM4 3h1v1h-1zM5 3h1v1h-1zM6 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h1v1h-1zM5 4h1v1h-1zM8 4h1v1h-1zM1 5h1v1h-1zM2 5h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM8 5h1v1h-1zM3 6h1v1h-1zM8 6h1v1h-1zM3 7h1v1h-1zM8 7h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h1v1h-1zM2 0h1v1h-1zM3 0h1v1h-1zM4 0h1v1h-1zM0 1h1v1h-1zM5 1h1v1h-1zM0 2h1v1h-1zM5 2h1v1h-1zM0 3h1v1h-1zM4 3h1v1h-1zM5 3h1v1h-1zM6 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h1v1h-1zM5 4h1v1h-1zM8 4h1v1h-1zM1 5h1v1h-1zM2 5h1v1h-1zM3 5h1v1h-1zM4 5h1v1h-1zM8 5h1v1h-1zM3 6h1v1h-1zM8 6h1v1h-1zM3 7h1v1h-1zM8 7h1v1h-1zM4 8h1v1h-1zM5 8h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1z'/%3E%3C/svg%3E"); }
+.mappa-bottom .mappa-btn.mappa-sch-act { flex: 0 1 112px; }
+.is-phone .mappa-bottom.mappa-sch-bottom,
+.mappa-sch-editor.is-narrow .mappa-bottom.mappa-sch-bottom { flex-direction: column; align-items: stretch; gap: 6px; }
+.is-phone .mappa-sch-actions,
+.mappa-sch-editor.is-narrow .mappa-sch-actions { order: 0; justify-content: center; }
+.is-phone .mappa-sch-actions:not(:has(.mappa-btn:not([style*="none"]))) { display: none; }
+/* «Смотреть» на iPhone: пока ничего не выбрано, ряд с погасшей «Сводкой» не занимает места */
+.is-phone .mappa-sch-editor[data-mode="look"] .mappa-sch-actions:not(:has(.mappa-btn:not(:disabled):not([style*="none"]))),
+.mappa-sch-editor.is-narrow[data-mode="look"] .mappa-sch-actions:not(:has(.mappa-btn:not(:disabled):not([style*="none"]))) { display: none; }
+.is-phone .mappa-sch-modes,
+.mappa-sch-editor.is-narrow .mappa-sch-modes { order: 1; }
+.is-phone .mappa-bottom .mappa-btn.mappa-sch-mode,
+.mappa-sch-editor.is-narrow .mappa-bottom .mappa-btn.mappa-sch-mode { flex: 1 1 0; min-width: 0; padding: 0 2px; flex-direction: column; gap: 3px; height: 50px; }
+.is-phone .mappa-btn.mappa-sch-mode .mappa-pix,
+.mappa-sch-editor.is-narrow .mappa-btn.mappa-sch-mode .mappa-pix { width: 18px; height: 18px; -webkit-mask-size: 18px 18px; mask-size: 18px 18px; }
+.is-phone .mappa-sch-mode-label,
+.mappa-sch-editor.is-narrow .mappa-sch-mode-label { font-size: 11px; line-height: 1.1; letter-spacing: 0; }
+.is-phone .mappa-bottom .mappa-btn.mappa-sch-act { flex: 1 1 0; }
+
+/* линзы — ряд вверху: какие области видно */
+.mappa-sch-lenses {
+	position: absolute;
+	top: 8px;
+	left: 8px;
+	right: 8px;
+	z-index: 4;
+	display: flex;
+	gap: 6px;
+	overflow-x: auto;
+	scrollbar-width: none;
+	-webkit-overflow-scrolling: touch;
+}
+.mappa-sch-lenses::-webkit-scrollbar { display: none; }
+.mappa-sch-editor.has-entrances .mappa-sch-lenses { top: 54px; }
+.mappa-sch-editor.has-threads .mappa-sch-lenses { right: 150px; }
+/* подсказка внизу не заходит под легенду */
+.mappa-sch-editor.has-legend .mappa-hint { left: 210px; right: 210px; }
+.mappa-sch-editor.is-playing .mappa-hint { display: none; }
+.mappa-sch-lens {
+	flex: none;
+	height: 44px;
+	margin: 0;
+	padding: 0 14px;
+	box-sizing: border-box;
+	font: 13.5px/1 var(--font-interface);
+	color: var(--mappa-ink);
+	background-color: var(--mappa-btn);
+	border: 2px solid;
+	border-color: var(--mappa-btn-hi) var(--mappa-btn-sh) var(--mappa-btn-sh) var(--mappa-btn-hi);
+	border-radius: 0;
+	box-shadow: none;
+	cursor: pointer;
+	touch-action: manipulation;
+	-webkit-user-select: none;
+	user-select: none;
+}
+.mappa-sch-lens.is-on {
+	border-color: var(--mappa-btn-sh) var(--mappa-btn-hi) var(--mappa-btn-hi) var(--mappa-btn-sh);
+	background-color: var(--mappa-well, var(--mappa-btn));
+	font-weight: 700;
+	color: var(--mappa-accent);
+}
+.mappa-sch-lens.is-second { outline: 2px dashed var(--mappa-accent); outline-offset: -6px; }
+
+/* легенда связей и маршруты — внизу слева */
+.mappa-sch-legend {
+	position: absolute;
+	left: 8px;
+	bottom: 34px;
+	z-index: 4;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	max-width: min(250px, 62%);
+	max-height: 55%;
+	overflow: auto;
+	padding: 3px;
+	box-sizing: border-box;
+	font-family: var(--font-interface);
+	background-color: color-mix(in srgb, var(--mappa-face) 94%, transparent);
+	border: 2px solid;
+	border-color: var(--mappa-face-hi) var(--mappa-face-sh) var(--mappa-face-sh) var(--mappa-face-hi);
+}
+.mappa-sch-legend-head,
+.mappa-sch-legend-row,
+.mappa-sch-route-btn {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 40px;
+	margin: 0;
+	padding: 0 8px;
+	box-sizing: border-box;
+	font: 13px/1.2 var(--font-interface);
+	color: var(--mappa-ink);
+	text-align: left;
+	background: transparent;
+	border: none;
+	box-shadow: none;
+	border-radius: 0;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+.mappa-sch-legend-head { font-weight: 700; min-height: 36px; color: var(--mappa-muted); }
+.mappa-sch-legend-row.is-off { opacity: .45; }
+.mappa-sch-legend-row.is-off .mappa-sch-legend-name { text-decoration: line-through; }
+.mappa-sch-legend-line { flex: none; overflow: visible; }
+.mappa-sch-legend-line path { fill: none; stroke-linecap: round; }
+.mappa-sch-legend-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mappa-sch-legend-count { margin-left: auto; padding-left: 6px; font-size: 12px; color: var(--mappa-muted); }
+.mappa-sch-route-btn { font-weight: 700; color: var(--mappa-accent); }
+.mappa-sch-route-btn.is-on { background-color: var(--mappa-well); }
+/* на iPhone легенда — вверху слева, под линзами: внизу место подсказке */
+.is-phone .mappa-sch-legend,
+.mappa-sch-editor.is-narrow .mappa-sch-legend { bottom: auto; top: 60px; max-height: 50%; }
+.is-phone .mappa-sch-editor.has-entrances .mappa-sch-legend,
+.mappa-sch-editor.is-narrow.has-entrances .mappa-sch-legend { top: 106px; }
+.is-phone .mappa-sch-editor.has-legend .mappa-hint,
+.mappa-sch-editor.is-narrow.has-legend .mappa-hint { left: 16px; right: 16px; }
+
+/* маршрут по шагам — сверху посередине */
+.mappa-sch-player {
+	position: absolute;
+	top: 60px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 5;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	max-width: calc(100% - 16px);
+	padding: 4px;
+	box-sizing: border-box;
+	background-color: var(--mappa-face);
+	border: 2px solid;
+	border-color: var(--mappa-face-hi) var(--mappa-face-sh) var(--mappa-face-sh) var(--mappa-face-hi);
+	box-shadow: 0 4px 14px var(--mappa-shadow);
+}
+.is-phone .mappa-sch-player,
+.mappa-sch-editor.is-narrow .mappa-sch-player { top: auto; bottom: 8px; left: 8px; right: 8px; transform: none; }
+.mappa-sch-player-text { flex: 1 1 auto; min-width: 0; padding: 0 6px; font: 700 13px/1.2 var(--font-interface); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mappa-sch-player .mappa-btn { height: 44px; }
+
+/* протянули связь — над целью ряд типов */
+.mappa-sch-pick {
+	position: absolute;
+	z-index: 6;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	max-width: calc(100% - 16px);
+	padding: 5px;
+	box-sizing: border-box;
+	overflow-x: auto;
+	background-color: var(--mappa-face);
+	border: 2px solid;
+	border-color: var(--mappa-face-hi) var(--mappa-face-sh) var(--mappa-face-sh) var(--mappa-face-hi);
+	box-shadow: 0 6px 18px var(--mappa-shadow);
+}
+.mappa-sch-pick .mappa-btn { flex: none; height: 44px; }
+.mappa-sch-pick .mappa-sch-pick-input { width: 190px; flex: 1 1 auto; }
+
+/* лист схемы: на iPad — справа во всю высоту, схема остаётся видна; на iPhone — снизу */
+.mappa-sheet.mappa-sch-sheet {
+	left: auto;
+	right: 8px;
+	top: 64px;
+	bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+	transform: none;
+	width: min(380px, 46%);
+	max-height: none;
+}
+.is-phone .mappa-sheet.mappa-sch-sheet,
+.mappa-sch-editor.is-narrow .mappa-sheet.mappa-sch-sheet {
+	left: 8px;
+	right: 8px;
+	top: auto;
+	bottom: calc(118px + env(safe-area-inset-bottom, 0px));
+	width: auto;
+	max-height: 58%;
+}
+.mappa-sch-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mappa-sheet .mappa-btn.mappa-sch-chip { height: 40px; min-width: 40px; padding: 0 12px; }
+.mappa-btn.mappa-sch-chip.is-on {
+	border-color: var(--mappa-btn-sh) var(--mappa-btn-hi) var(--mappa-btn-hi) var(--mappa-btn-sh);
+	background-color: var(--mappa-well, var(--mappa-btn));
+	font-weight: 700;
+	color: var(--mappa-accent);
+}
+.mappa-btn.mappa-sch-chip.has-tone { border-left: 5px solid var(--mappa-tone); }
+.mappa-sheet .mappa-btn.mappa-sch-swatch { width: 40px; padding: 0; background-color: var(--mappa-tone); }
+.mappa-btn.mappa-sch-swatch.is-on { outline: 3px solid var(--mappa-accent); outline-offset: 1px; }
+.mappa-sch-field-row { display: flex; align-items: center; gap: 8px; }
+.mappa-sch-field-name { flex: 0 0 36%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--mappa-muted); }
+.mappa-sch-list { display: flex; flex-direction: column; gap: 4px; }
+.mappa-sheet .mappa-btn.mappa-sch-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mappa-btn.mappa-sch-add-field.is-quiet { color: var(--mappa-muted); }
+
+/* «Новая схема»: заготовка карточками */
+.mappa-schema-cards { display: flex; flex-direction: column; gap: 8px; }
+.mappa-schema-card {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+	min-height: 64px;
+	height: auto !important;
+	padding: 10px 12px !important;
+	text-align: left;
+	white-space: normal !important;
+	cursor: pointer;
+}
+.mappa-schema-card.is-on { outline: 2px solid var(--interactive-accent, var(--mappa-accent)); outline-offset: 1px; }
+.mappa-schema-card-title { font-weight: 700; font-size: 1.05em; }
+.mappa-schema-card-text { font-size: .88em; color: var(--text-muted); line-height: 1.35; }
+.mappa-schema-opts.is-hidden { display: none; }

@@ -87,6 +87,86 @@ export function doorIcon(d: Document, size = 11): SVGSVGElement {
 	return svg;
 }
 
+/** окно заметки или картинка в карточке (карта и схема): что вышло и адрес картинки.
+ *  onRatio — пропорции картинки стали известны (карточка другой высоты: разложить заново) */
+export function fillEmbedEl(
+	el: HTMLElement,
+	emb: NonNullable<ReturnType<typeof soleEmbed>>,
+	opts: Pick<CanvasOptions, "embedOf" | "fillWindow">,
+	onRatio: () => void,
+): { kind: "window" | "picture"; src?: string } {
+	const d = el.ownerDocument;
+	const known = opts.embedOf ? opts.embedOf(emb.target) : undefined;
+	const name = emb.target.replace(/#.*$/, "").split("/").pop()!.replace(/\.md$/i, "");
+	const info: EmbedInfo | null = known === undefined ? { kind: emb.image ? "image" : "note", title: name } : known;
+	const title = emb.alias || info?.title || name;
+	if (info?.kind === "image") {
+		el.classList.add("is-picture");
+		const frame = d.createElement("span");
+		frame.className = "mappa-pic";
+		if (info.src) {
+			const img = d.createElement("img");
+			img.alt = title;
+			img.draggable = false;
+			img.decoding = "async";
+			img.addEventListener("load", () => {
+				if (!img.naturalWidth) return;
+				const r = img.naturalHeight / img.naturalWidth;
+				const was = ratios.get(info.src!);
+				ratios.set(info.src!, r);
+				// пропорции стали известны — карточка другой высоты: разложить заново
+				if (was === undefined || Math.abs(was - r) > 0.005) onRatio();
+			});
+			img.src = info.src;
+			frame.appendChild(img);
+		} else {
+			frame.classList.add("is-missing");
+			frame.textContent = title;
+		}
+		el.appendChild(frame);
+		el.setAttribute("aria-label", `Картинка «${title}»`);
+		return { kind: "picture", src: info.src };
+	}
+	el.classList.add("is-window");
+	const head = d.createElement("span");
+	head.className = "mappa-win-head";
+	const svg = d.createElementNS(SVG_NS, "svg") as SVGSVGElement;
+	svg.setAttribute("viewBox", "0 0 16 16");
+	svg.setAttribute("width", "13");
+	svg.setAttribute("height", "13");
+	svg.setAttribute("aria-hidden", "true");
+	svg.classList.add("mappa-win-icon");
+	for (const dd of WIN_ICON) {
+		const p = d.createElementNS(SVG_NS, "path");
+		p.setAttribute("d", dd);
+		svg.appendChild(p);
+	}
+	head.appendChild(svg);
+	const tt = d.createElement("span");
+	tt.className = "mappa-win-title";
+	tt.textContent = title;
+	head.appendChild(tt);
+	el.appendChild(head);
+	const body = d.createElement("span");
+	body.className = "mappa-win-body";
+	// сначала в окно, потом заполнить: «3/5» ставится в шапку рядом
+	el.appendChild(body);
+	if (!info) {
+		el.classList.add("is-missing");
+		body.textContent = "Такой заметки нет";
+	} else if (opts.fillWindow) opts.fillWindow(body, emb.target);
+	el.setAttribute("aria-label", `Заметка «${title}»`);
+	return { kind: "window" };
+}
+
+/** размер окна или картинки (в точках карты): заданный уголком или обычный */
+export function embedSize(kind: "window" | "picture", src: string | undefined, box: { w?: number; h?: number } | undefined): { w: number; h: number } {
+	if (kind === "window") return { w: box?.w ?? WINDOW_SIZE.w, h: box?.h ?? WINDOW_SIZE.h };
+	const w = box?.w ?? PICTURE_W;
+	const r = (src && ratios.get(src)) || 0.66;
+	return { w, h: Math.max(24, Math.round(w * r)) };
+}
+
 /** первая ссылка мысли, которая ведёт в отдельное древо */
 export function doorOfText(text: string, doorOf: CanvasOptions["doorOf"]): { target: string; info: DoorInfo } | null {
 	if (!doorOf) return null;
@@ -676,70 +756,11 @@ export class MapCanvas {
 
 	/** окно заметки или картинка вместо текста мысли */
 	private fillEmbed(el: HTMLElement, emb: NonNullable<ReturnType<typeof soleEmbed>>, entry: Entry | undefined) {
-		const d = el.ownerDocument;
-		const known = this.opts.embedOf ? this.opts.embedOf(emb.target) : undefined;
-		const name = emb.target.replace(/#.*$/, "").split("/").pop()!.replace(/\.md$/i, "");
-		const info: EmbedInfo | null = known === undefined ? { kind: emb.image ? "image" : "note", title: name } : known;
-		const title = emb.alias || info?.title || name;
-		if (info?.kind === "image") {
-			el.classList.add("is-picture");
-			if (entry) entry.kind = "picture";
-			const frame = d.createElement("span");
-			frame.className = "mappa-pic";
-			if (info.src) {
-				if (entry) entry.src = info.src;
-				const img = d.createElement("img");
-				img.alt = title;
-				img.draggable = false;
-				img.decoding = "async";
-				img.addEventListener("load", () => {
-					if (!img.naturalWidth) return;
-					const r = img.naturalHeight / img.naturalWidth;
-					const was = ratios.get(info.src!);
-					ratios.set(info.src!, r);
-					// пропорции стали известны — карточка другой высоты: разложить заново
-					if (was === undefined || Math.abs(was - r) > 0.005) this.queueRelayout();
-				});
-				img.src = info.src;
-				frame.appendChild(img);
-			} else {
-				frame.classList.add("is-missing");
-				frame.textContent = title;
-			}
-			el.appendChild(frame);
-			el.setAttribute("aria-label", `Картинка «${title}»`);
-			return;
+		const got = fillEmbedEl(el, emb, this.opts, () => this.queueRelayout());
+		if (entry) {
+			entry.kind = got.kind;
+			entry.src = got.src;
 		}
-		el.classList.add("is-window");
-		if (entry) entry.kind = "window";
-		const head = d.createElement("span");
-		head.className = "mappa-win-head";
-		const svg = d.createElementNS(SVG_NS, "svg") as SVGSVGElement;
-		svg.setAttribute("viewBox", "0 0 16 16");
-		svg.setAttribute("width", "13");
-		svg.setAttribute("height", "13");
-		svg.setAttribute("aria-hidden", "true");
-		svg.classList.add("mappa-win-icon");
-		for (const dd of WIN_ICON) {
-			const p = d.createElementNS(SVG_NS, "path");
-			p.setAttribute("d", dd);
-			svg.appendChild(p);
-		}
-		head.appendChild(svg);
-		const tt = d.createElement("span");
-		tt.className = "mappa-win-title";
-		tt.textContent = title;
-		head.appendChild(tt);
-		el.appendChild(head);
-		const body = d.createElement("span");
-		body.className = "mappa-win-body";
-		// сначала в окно, потом заполнить: «3/5» ставится в шапку рядом
-		el.appendChild(body);
-		if (!info) {
-			el.classList.add("is-missing");
-			body.textContent = "Такой заметки нет";
-		} else if (this.opts.fillWindow) this.opts.fillWindow(body, emb.target);
-		el.setAttribute("aria-label", `Заметка «${title}»`);
 	}
 
 	private relayoutTimer: number | null = null;
@@ -759,12 +780,7 @@ export class MapCanvas {
 	/** размер, заданный карточке: окно, картинка или уголок; null — по тексту */
 	fixedSize(e: Entry): { w: number | null; h: number | null } {
 		const box = e.node.deco.box;
-		if (e.kind === "window") return { w: box?.w ?? WINDOW_SIZE.w, h: box?.h ?? WINDOW_SIZE.h };
-		if (e.kind === "picture") {
-			const w = box?.w ?? PICTURE_W;
-			const r = (e.src && ratios.get(e.src)) || 0.66;
-			return { w, h: Math.max(24, Math.round(w * r)) };
-		}
+		if (e.kind) return embedSize(e.kind, e.src, box);
 		return { w: e.node.isRoot ? null : (box?.w ?? null), h: null };
 	}
 
