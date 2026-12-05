@@ -61,6 +61,14 @@ export class VaultStore implements SessionStore<MapTarget> {
 		return this.plugin.entrancesOf(ref.file);
 	}
 
+	lastParent(ref: MapTarget): MapTarget | null {
+		return ref.file ? this.plugin.lastParent(ref.file, ref.index) : null;
+	}
+
+	rememberParent(ref: MapTarget, parent: MapTarget) {
+		if (ref.file && parent.file) this.plugin.rememberParent(ref.file, ref.index, parent.file, parent.index);
+	}
+
 	linkExists(target: string, from: MapTarget): boolean {
 		return this.plugin.linkExists(target, from.file?.path ?? "");
 	}

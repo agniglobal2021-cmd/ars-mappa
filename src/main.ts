@@ -58,13 +58,19 @@ interface MappaSettings {
 	dashboard: string;
 	/** недавние узлы окна «Привязать к…» (id), свежие первыми */
 	recent: string[];
+	/** откуда пришли в древо в прошлый раз: «путь#номер» древа → «путь#номер» древа выше (0.6.4) */
+	parents: Record<string, string>;
 }
 
 const DEFAULT_SETTINGS: MappaSettings = {
 	folder: "03 Resources/Карты",
 	dashboard: "01 Permanent Notes/010 Карты",
 	recent: [],
+	parents: {},
 };
+
+/** сколько деревьев помнить для «Выше» */
+const PARENTS_LIMIT = 300;
 
 const NEW_MAP_TITLE = "Новая карта";
 
@@ -362,6 +368,7 @@ export default class MappaPlugin extends Plugin {
 
 	async loadSettings() {
 		this.settings = { ...DEFAULT_SETTINGS, ...((await this.loadData()) as Partial<MappaSettings> | null) };
+		this.settings.parents = { ...(this.settings.parents ?? {}) };
 	}
 
 	async saveSettings() {
@@ -470,9 +477,38 @@ export default class MappaPlugin extends Plugin {
 		const out: Entrance<MapTarget>[] = [];
 		for (const e of this.index.entrances(file.path)) {
 			const src = this.app.vault.getAbstractFileByPath(e.map.path);
-			if (src instanceof TFile) out.push({ ref: new MapTarget(this.app, src, e.map.index), label: e.map.title, path: e.at });
+			if (!(src instanceof TFile)) continue;
+			// мысли от центра до двери — звенья пути над картой
+			const via: { label: string; path: number[] }[] = [];
+			for (let k = 1; k < e.at.length; k++) {
+				const p = e.at.slice(0, k);
+				const t = e.map.texts.find((x) => x.path.length === k && x.path.every((v, j) => v === p[j]));
+				if (t) via.push({ label: t.text || "…", path: p });
+			}
+			out.push({ ref: new MapTarget(this.app, src, e.map.index), label: e.map.title, path: e.at, via });
 		}
 		return out;
+	}
+
+	/** «Выше» помнит прошлый путь: из какого древа пришли в это */
+	lastParent(file: TFile, index: number): MapTarget | null {
+		const key = this.settings.parents?.[`${file.path}#${index}`];
+		if (!key) return null;
+		const i = key.lastIndexOf("#");
+		const f = this.app.vault.getAbstractFileByPath(key.slice(0, i));
+		return f instanceof TFile ? new MapTarget(this.app, f, Number(key.slice(i + 1)) || 0) : null;
+	}
+
+	rememberParent(file: TFile, index: number, parent: TFile, parentIndex: number) {
+		const parents = (this.settings.parents ??= {});
+		const key = `${file.path}#${index}`;
+		const val = `${parent.path}#${parentIndex}`;
+		if (parents[key] === val) return;
+		delete parents[key];
+		parents[key] = val;
+		const keys = Object.keys(parents);
+		for (const k of keys.slice(0, Math.max(0, keys.length - PARENTS_LIMIT))) delete parents[k];
+		void this.saveSettings();
 	}
 
 	/** «Вырастить в отдельное древо»: ветка уходит в свою заметку; карточке — ссылка на неё */

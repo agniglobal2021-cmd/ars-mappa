@@ -611,8 +611,8 @@ const tree = (page) =>
 	page.evaluate(() => ({
 		title: document.querySelector(".mappa-editor .mappa-title")?.textContent ?? null,
 		crumbs: [...document.querySelectorAll(".mappa-editor .mappa-crumb")].map((b) => b.textContent),
-		entrancesLabel: document.querySelector(".mappa-entrances")?.style.display === "none" ? null : document.querySelector(".mappa-entrances-label")?.textContent ?? null,
-		entrances: [...document.querySelectorAll(".mappa-entrance")].map((b) => b.textContent),
+		routesBtn: document.querySelector(".mappa-entrances")?.style.display === "none" ? null : document.querySelector(".mappa-routes-btn")?.textContent ?? null,
+		routes: [...document.querySelectorAll(".mappa-route")].map((b) => b.textContent),
 		doors: [...document.querySelectorAll(".mappa-editor .mappa-node.is-door")].map((n) => `${n.querySelector(".mappa-text").textContent}:${n.querySelector(".mappa-door").textContent}`),
 		selected: document.querySelector(".mappa-editor .mappa-node.is-selected .mappa-text")?.textContent ?? null,
 		treeBtn: [...document.querySelectorAll(".mappa-btn")].find((b) => b.classList.contains("mappa-tree-btn"))?.textContent ?? null,
@@ -650,7 +650,7 @@ console.log("8. двери: войти в древо, путь назад, вы�
 	await page.waitForTimeout(100);
 	let t = await tree(page);
 	eq(t.doors, ["Фехтование:5"], "ссылка на древо — дверь с числом мыслей за ней");
-	eq([t.title, t.crumbs, t.entrancesLabel], ["Путь воина", [], null], "в корневом древе нет пути и входов");
+	eq([t.title, t.crumbs, t.routesBtn], ["Путь воина", [], null], "в корневом древе нет пути и «+N»");
 	await page.screenshot({ path: path.join(out, "8-doors-ipad-light.png") });
 
 	// значок колоды — сразу внутрь
@@ -659,7 +659,8 @@ console.log("8. двери: войти в древо, путь назад, вы�
 	await page.waitForTimeout(80);
 	t = await tree(page);
 	eq(t.crumbs, ["Путь воина", "Тело", "Боевые искусства"], "путь сверху: древо и мысли до двери");
-	eq([t.entrancesLabel, t.entrances], ["Ещё входит в", ["Герметизм"]], "видно, из какого ещё древа сюда ведёт дверь");
+	eq([t.routesBtn, t.routes], ["+1 путь", ["Герметизм"]], "«+1 путь» — другой путь наверх, через «Герметизм»");
+	check(!(await page.evaluate(() => document.querySelector(".mappa-entrances").classList.contains("is-open"))), "список путей закрыт, пока не коснулись «+1 путь»");
 	eq(t.editors, 1, "на экране одно древо");
 	await page.screenshot({ path: path.join(out, "8-inside-ipad-light.png") });
 
@@ -702,7 +703,11 @@ console.log("8. двери: войти в древо, путь назад, вы�
 	await tapNode(page, "Фехтование");
 	await tapButton(page, "Войти");
 	await page.waitForFunction(() => document.querySelector(".mappa-editor .mappa-title")?.textContent === "Фехтование");
-	await tapText(page, ".mappa-entrance", "Герметизм");
+	await tapSel(page, ".mappa-routes-btn");
+	await page.waitForTimeout(60);
+	check(await page.evaluate(() => document.querySelector(".mappa-entrances").classList.contains("is-open")), "касание «+1 путь» — список путей");
+	await page.screenshot({ path: path.join(out, "8-routes-ipad-light.png") });
+	await tapText(page, ".mappa-route", "Герметизм");
 	await page.waitForFunction(() => document.querySelector(".mappa-editor .mappa-title")?.textContent === "Герметизм");
 	await page.waitForTimeout(80);
 	t = await tree(page);
@@ -719,6 +724,39 @@ console.log("8. двери: войти в древо, путь назад, вы�
 	t = await tree(page);
 	eq(t.crumbs, ["Герметизм", "Дисциплина тела"], "ссылка-дверь ведёт внутрь, путь — через «Дисциплина тела»");
 	check(!(await page.evaluate(() => window.events.some((e) => e.startsWith("link:")))), "карта не закрылась ради ссылки");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+console.log("8в. 0.6.4: древо открыли прямо — путь над ним, «Выше» по нему, круг ↻ (iPad, светлая)");
+{
+	const { page, ctx, errors } = await open("ipad", "light");
+	await page.evaluate(
+		(n) =>
+			(window.notes = {
+				...JSON.parse(JSON.stringify(n)),
+				"Круг А": ["- Круг А", "\t- [[Круг Б]]"],
+				"Круг Б": ["- Круг Б", "\t- [[Круг А]]"],
+			}),
+		NOTES,
+	);
+	await page.evaluate(() => window.mountSession("Фехтование"));
+	await page.waitForSelector(".mappa-editor .mappa-node");
+	await page.waitForTimeout(100);
+	let t = await tree(page);
+	eq([t.title, t.crumbs, t.routesBtn, t.routes], ["Фехтование", ["Путь воина"], "+1 путь", ["Герметизм"]], "открыли прямо: над картой — путь наверх, другой — в «+1 путь»");
+	await tapButton(page, "На древо выше");
+	await page.waitForFunction(() => document.querySelector(".mappa-editor .mappa-title")?.textContent === "Путь воина");
+	await page.waitForTimeout(80);
+	t = await tree(page);
+	eq([t.selected, t.crumbs], ["Фехтование", []], "«Выше» — по пути над картой, выбрана дверь");
+	// круг: А ведёт в Б, Б — в А
+	await page.evaluate(() => window.mountSession("Круг А"));
+	await page.waitForSelector(".mappa-editor .mappa-node");
+	await page.waitForTimeout(100);
+	t = await tree(page);
+	eq([t.title, t.crumbs, t.routesBtn], ["Круг А", ["↻ Круг Б"], null], "путь по кругу помечен ↻ и дальше не идёт");
+	await page.screenshot({ path: path.join(out, "8-loop-ipad-light.png") });
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }
@@ -4078,6 +4116,53 @@ for (const [device, theme] of [
 		"«Открыть её» — открыта существующая карта, дубликата нет",
 	);
 
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 29. 0.6.4: несколько путей наверх — «Выше» помнит, откуда пришли ──
+{
+	console.log("29. 0.6.4: древо в двух деревьях — путь помнится (iPhone, тёмная)");
+	const ROUTE_VAULT = {
+		"03 Resources/Карты/Мой путь.md": "%% карта %%\n- Мой путь\n\t- Macrocosmus\n\t\t- [[Работа]]\n",
+		"03 Resources/Карты/Magnum Opus.md": "%% карта %%\n- Magnum Opus\n\t- Corpus\n\t\t- [[Работа]]\n",
+		"03 Resources/Карты/Работа.md": "%% карта %%\n- Работа\n\t- Заказы\n",
+	};
+	const { page, ctx, errors } = await appOpen("iphone", "dark", ROUTE_VAULT, "03 Resources/Карты/Работа.md");
+	await page.waitForTimeout(300);
+	const st = () =>
+		page.evaluate(() => {
+			const c = window.app.workspace.activeLeaf.containerEl;
+			return {
+				title: c.querySelector(".mappa-title")?.textContent ?? null,
+				trail: [...c.querySelectorAll(".mappa-trail .mappa-crumb.is-tree")].map((b) => b.textContent),
+				more: c.querySelector(".mappa-entrances")?.style.display === "none" ? null : c.querySelector(".mappa-routes-btn")?.textContent ?? null,
+				routes: [...c.querySelectorAll(".mappa-route")].map((b) => b.textContent),
+			};
+		});
+	const first = await st();
+	eq([first.title, first.trail.length, first.more, first.routes.length], ["Работа", 1, "+1 путь", 1], "открыли прямо: над картой — один путь, второй — в «+1 путь»");
+	const other = first.routes[0];
+	await page.screenshot({ path: path.join(out, `29-routes-iphone-dark.png`) });
+	// другим путём: «+1 путь» → то древо, оттуда снова в «Работа»
+	await tapSel(page, ".mappa-map-view .mappa-routes-btn");
+	await page.waitForTimeout(80);
+	await page.screenshot({ path: path.join(out, `29-routes-open-iphone-dark.png`) });
+	await tapText(page, ".mappa-map-view .mappa-route", other);
+	await page.waitForFunction((t) => window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-title")?.textContent === t, other, { timeout: 3000 }).catch(() => {});
+	await page.waitForTimeout(500);
+	await tapButton(page, "Войти");
+	await page.waitForFunction(() => window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-title")?.textContent === "Работа", null, { timeout: 3000 }).catch(() => {});
+	await page.waitForTimeout(300);
+	eq((await st()).trail, [other], "вошли через другое древо — оно над картой");
+	// открыли «Работа» заново — путь тот, которым пришли в прошлый раз
+	await page.evaluate(async () => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath("03 Resources/Карты/Работа.md")));
+	await page.waitForTimeout(500);
+	const again = await st();
+	eq([again.trail, again.routes.length], [[other], 1], "открыли снова — «Выше» ведёт туда, откуда пришли в прошлый раз");
+	await tapButton(page, "На древо выше");
+	await page.waitForFunction((t) => window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-title")?.textContent === t, other, { timeout: 3000 }).catch(() => {});
+	eq((await st()).title, other, "«Выше» — без выбора, по запомненному пути");
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }

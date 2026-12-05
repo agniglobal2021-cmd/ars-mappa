@@ -1314,6 +1314,14 @@ body.ars-no-grain .mappa-grain { display: none; }
 	touch-action: manipulation;
 }
 .mappa-entrance.is-pressed { border-color: var(--mappa-btn-sh) var(--mappa-btn-hi) var(--mappa-btn-hi) var(--mappa-btn-sh); }
+/* «+N путей» (0.6.4): другие пути наверх — списком под кнопкой, по касанию */
+.mappa-entrances { flex-direction: column; align-items: flex-start; right: auto; max-width: calc(100% - 20px); }
+.mappa-routes-btn { font-weight: 400; color: var(--mappa-muted); }
+.mappa-entrances.is-open .mappa-routes-btn { color: var(--mappa-ink); border-color: var(--mappa-btn-sh) var(--mappa-btn-hi) var(--mappa-btn-hi) var(--mappa-btn-sh); }
+.mappa-routes { display: none; flex-direction: column; align-items: stretch; gap: 4px; max-width: 100%; }
+.mappa-entrances.is-open .mappa-routes { display: flex; }
+.mappa-route { max-width: 100%; }
+.mappa-route.is-loop { color: var(--mappa-muted); }
 .mappa-editor.is-keyboard .mappa-entrances { display: none !important; }
 
 /* ───────────── дашборд «Карты» ───────────── */

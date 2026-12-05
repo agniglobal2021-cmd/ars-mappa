@@ -331,7 +331,7 @@ export class MapEditor {
 		this.hintEl = el(d, "div", "mappa-hint");
 		this.viewport.appendChild(this.hintEl);
 
-		// в какие ещё деревья ведут двери сюда
+		// другие пути наверх: «+N» (0.6.4; раньше — строка «Входит в»)
 		this.entrancesEl = el(d, "div", "mappa-entrances");
 		this.entrancesEl.style.display = "none";
 		this.viewport.appendChild(this.entrancesEl);
@@ -1471,23 +1471,43 @@ export class MapEditor {
 		t.scrollLeft = t.scrollWidth;
 	}
 
-	/** в какие ещё деревья ведут двери сюда */
-	setEntrances(label: string, items: string[], onTap: (i: number) => void) {
+	/** другие пути наверх (кроме того, что над картой): кнопка «+N», касание — список путей.
+	 *  Путь — деревья сверху вниз; ↻ — путь замкнулся в круг (дальше не идём) */
+	setRoutes(items: { labels: string[]; loop: boolean }[], onTap: (i: number) => void) {
 		const box = this.entrancesEl;
+		const d = box.ownerDocument;
 		while (box.firstChild) box.removeChild(box.firstChild);
+		box.classList.remove("is-open");
 		box.style.display = items.length ? "" : "none";
 		// «Выше» знает, есть ли куда
 		if (!this.destroyed) this.updateChrome();
 		if (!items.length) return;
-		box.appendChild(el(box.ownerDocument, "span", "mappa-entrances-label", label));
-		items.forEach((text, i) => {
-			const b = el(box.ownerDocument, "button", "mappa-entrance", text);
-			b.type = "button";
-			b.title = `Открыть древо «${text}»`;
-			b.prepend(doorIcon(box.ownerDocument, 12));
-			bindTap(b, () => onTap(i));
-			box.appendChild(b);
+		const n = items.length;
+		const word = n % 10 === 1 && n % 100 !== 11 ? "путь" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "пути" : "путей";
+		const toggle = el(d, "button", "mappa-entrance mappa-routes-btn", `+${n} ${word}`);
+		toggle.type = "button";
+		toggle.title = "Другие пути наверх";
+		toggle.setAttribute("aria-expanded", "false");
+		bindTap(toggle, () => {
+			const open = !box.classList.contains("is-open");
+			box.classList.toggle("is-open", open);
+			toggle.setAttribute("aria-expanded", String(open));
 		});
+		box.appendChild(toggle);
+		const list = el(d, "div", "mappa-routes");
+		items.forEach((r, i) => {
+			const text = (r.loop ? "↻ " : "") + r.labels.join(" › ");
+			const b = el(d, "button", "mappa-entrance mappa-route" + (r.loop ? " is-loop" : ""), text);
+			b.type = "button";
+			b.title = r.loop ? `Путь по кругу: ${r.labels.join(" › ")}` : `Подняться: ${r.labels.join(" › ")}`;
+			b.prepend(doorIcon(d, 12));
+			bindTap(b, () => {
+				box.classList.remove("is-open");
+				onTap(i);
+			});
+			list.appendChild(b);
+		});
+		box.appendChild(list);
 	}
 
 	/** заметки в окнах поменялись (files — пересобрать: файлы появились или исчезли) */

@@ -16,7 +16,20 @@ export interface Entrance<R> {
 	label: string;
 	/** где в нём дверь */
 	path: number[];
+	/** мысли от центра до двери — звенья пути (0.6.4) */
+	via?: { label: string; path: number[] }[];
 }
+
+/** путь до верхнего древа: деревья сверху вниз (последнее — то, в которое входит это) */
+export interface Route<R> {
+	steps: Entrance<R>[];
+	/** путь замкнулся: первое древо уже было ниже на этом пути */
+	loop: boolean;
+}
+
+/** сколько путей наверх показывать, и как глубоко искать */
+const ROUTES_MAX = 5;
+const ROUTE_DEPTH = 8;
 
 export interface SessionStore<R> {
 	load(ref: R): Promise<MapDoc | null>;
@@ -27,6 +40,9 @@ export interface SessionStore<R> {
 	door(target: string, from: R): R | null;
 	doorInfo(target: string, from: R): DoorInfo | null;
 	entrances(ref: R): Entrance<R>[];
+	/** «Выше» помнит, откуда пришли в это древо в прошлый раз (0.6.4) */
+	lastParent?(ref: R): R | null;
+	rememberParent?(ref: R, parent: R): void;
 	linkExists?(target: string, from: R): boolean;
 	grow?(from: R, node: MapNode, doc: MapDoc): Promise<{ link: string; token: string } | null>;
 	unGrow?(token: string): void;
@@ -115,7 +131,8 @@ export class MapSession<R> {
 	private frames: Frame<R>[] = [];
 	private first: Frame<R> | null = null;
 	private trail: { frame: number; path: number[] | null }[] = [];
-	private entrances: Entrance<R>[] = [];
+	/** все пути наверх, кроме того, что над картой (0.6.4) */
+	private routes: Route<R>[] = [];
 	editor: MapEditor | null = null;
 	private timer: number | null = null;
 	private dirty = false;
@@ -228,7 +245,7 @@ export class MapSession<R> {
 	}
 
 	private mount(frame: Frame<R>, doc: MapDoc, opts: EditorOptions) {
-		this.entrances = [];
+		this.routes = [];
 		frame.doc = doc;
 		frame.label = labelOf(doc);
 		const ref = frame.ref;
@@ -316,19 +333,60 @@ export class MapSession<R> {
 		}
 	}
 
-	/** есть ли древо выше: откуда пришли или куда это древо входит дверью */
+	/** есть ли древо выше: путь над картой (по нему пришли или по нему пришли в прошлый раз) */
 	canUp(): boolean {
-		return this.frames.length > 1 || this.entrances.length > 0;
+		return this.frames.length > 1;
 	}
 
-	/** «Выше» */
+	/** «Выше»: всегда по пути над картой — без выбора, чтобы не путаться */
 	up() {
 		if (this.frames.length > 1) {
 			const prev = this.frames[this.frames.length - 2];
 			return this.navigate(this.frames.slice(0, -1), prev.selectPath, "out");
 		}
-		if (this.entrances.length) return this.goEntrance(0);
 		return undefined;
+	}
+
+	/** все пути наверх, до деревьев, в которые никто не входит; круг — отмечен и дальше не идёт */
+	private routesOf(ref: R): Route<R>[] {
+		const out: Route<R>[] = [];
+		const same = (a: R, b: R) => this.store.same(a, b);
+		const dup = (steps: Entrance<R>[]) =>
+			out.some((r) => r.steps.length === steps.length && r.steps.every((s, k) => same(s.ref, steps[k].ref)));
+		const push = (steps: Entrance<R>[], loop: boolean) => {
+			if (out.length < ROUTES_MAX && steps.length && !dup(steps)) out.push({ steps, loop });
+		};
+		const walk = (r: R, below: Entrance<R>[], seen: R[]) => {
+			if (out.length >= ROUTES_MAX) return;
+			const ups = this.store.entrances(r);
+			if (!ups.length) return push(below, false);
+			for (const e of ups) {
+				if (out.length >= ROUTES_MAX) return;
+				const steps = [e, ...below];
+				if (seen.some((s) => same(s, e.ref))) push(steps, true);
+				else if (steps.length >= ROUTE_DEPTH) push(steps, false);
+				else walk(e.ref, steps, [...seen, e.ref]);
+			}
+		};
+		walk(ref, [], [ref]);
+		return out;
+	}
+
+	/** путь — деревьями (без последнего, текущего) */
+	private framesOf(route: Route<R>): Frame<R>[] {
+		return route.steps.map((s) => {
+			const f = this.frame(s.ref, null);
+			f.label = s.label;
+			f.selectPath = s.path;
+			f.via = s.via ?? [];
+			return f;
+		});
+	}
+
+	/** совпадает ли путь с тем, что над картой */
+	private isShown(route: Route<R>): boolean {
+		const up = this.frames.slice(0, -1);
+		return up.length === route.steps.length && route.steps.every((s, k) => this.store.same(s.ref, up[k].ref));
 	}
 
 	/** связь с узлом другого древа: путь начинается заново с того древа */
@@ -395,11 +453,13 @@ export class MapSession<R> {
 		return this.navigate(frames, t.path ?? frames[t.frame].selectPath, t.path ? undefined : "out");
 	}
 
-	/** древо, из которого ведёт дверь сюда: путь начинается заново с него, выбрана дверь */
-	private goEntrance(i: number) {
-		const e = this.entrances[i];
-		if (!e) return;
-		return this.navigate([this.frame(e.ref, null)], e.path, "out");
+	/** другой путь из «+N»: подняться по нему в древо, из которого дверь ведёт сюда (выбрана дверь) */
+	private goRoute(i: number) {
+		const r = this.routes[i];
+		if (!r) return;
+		const frames = this.framesOf(r);
+		const last = frames[frames.length - 1];
+		return this.navigate(frames, last.selectPath, "out");
 	}
 
 	private renderTrail() {
@@ -416,15 +476,31 @@ export class MapSession<R> {
 		this.editor?.setTrail(items);
 	}
 
+	/** пути наверх: над картой — тот, по которому пришли (или пришли в прошлый раз), остальные — в «+N» */
 	private renderEntrances() {
 		const cur = this.current;
 		if (!cur || !this.editor) return;
+		const all = this.routesOf(cur.ref);
+		let shown: Route<R> | null = null;
+		// открыли древо прямо (с дашборда, из заметки): путь над ним — прошлый, а нет его — первый
+		if (this.frames.length === 1 && all.length) {
+			const last = this.store.lastParent?.(cur.ref) ?? null;
+			const open = all.filter((r) => !r.loop);
+			const pool = open.length ? open : all;
+			const pick = (last && pool.find((r) => this.store.same(r.steps[r.steps.length - 1].ref, last))) || pool[0];
+			// круг: само древо в начале пути не повторяем, путь помечен ↻
+			const frames = this.framesOf(pick.loop ? { steps: pick.steps.slice(1), loop: true } : pick);
+			if (pick.loop && frames.length) frames[0].label = `↻ ${frames[0].label}`;
+			this.frames = [...frames, cur];
+			shown = pick;
+			this.renderTrail();
+		}
 		const prev = this.frames[this.frames.length - 2];
-		this.entrances = this.store.entrances(cur.ref).filter((e) => !(prev && this.store.same(e.ref, prev.ref)));
-		this.editor.setEntrances(
-			prev ? "Ещё входит в" : "Входит в",
-			this.entrances.map((e) => e.label),
-			(i) => void this.goEntrance(i),
+		if (prev) this.store.rememberParent?.(cur.ref, prev.ref);
+		this.routes = all.filter((r) => r !== shown && !this.isShown(r) && !(r.loop && this.isShown({ steps: r.steps.slice(1), loop: true })));
+		this.editor.setRoutes(
+			this.routes.map((r) => ({ labels: r.steps.map((s) => s.label), loop: r.loop })),
+			(i) => void this.goRoute(i),
 		);
 	}
 
