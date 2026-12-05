@@ -2453,6 +2453,34 @@ body {
 /* прикреплённое на полях: карточки и нити к своему узлу */
 .mappa-sch-svg path.mappa-sch-branch { fill: none; stroke-width: 1.5px; stroke-linecap: round; opacity: .85; }
 .mappa-stage .mappa-node.mappa-sch-att { z-index: 1; max-width: 15em; }
+/* «−» у начала веток прикреплённого (у выбранного) и «+N» у свёрнутого: одного размера на экране при любом масштабе */
+.mappa-sch-fold {
+	position: absolute;
+	z-index: 3;
+	display: none;
+	box-sizing: border-box;
+	min-width: calc(22px * var(--mappa-k, 1));
+	height: calc(22px * var(--mappa-k, 1));
+	padding: 0 calc(6px * var(--mappa-k, 1));
+	border: calc(1px * var(--mappa-k, 1)) solid var(--mappa-frame);
+	border-radius: calc(11px * var(--mappa-k, 1));
+	background-color: var(--mappa-page);
+	color: var(--mappa-muted);
+	font-family: var(--font-interface, sans-serif);
+	font-size: calc(13px * var(--mappa-k, 1));
+	font-weight: 700;
+	line-height: calc(20px * var(--mappa-k, 1));
+	text-align: center;
+	white-space: nowrap;
+	cursor: pointer;
+	transform: translate(-50%, -50%);
+}
+.mappa-sch-fold[data-side="right"] { transform: translate(calc(-50% + 16px * var(--mappa-k, 1)), -50%); }
+.mappa-sch-fold[data-side="left"] { transform: translate(calc(-50% - 16px * var(--mappa-k, 1)), -50%); }
+.mappa-sch-fold.is-near,
+.mappa-sch-fold.is-folded { display: block; }
+.mappa-sch-fold.is-folded { color: var(--mappa-ink); border-color: var(--mappa-link-ink); }
+.mappa-schema.lod-far .mappa-sch-fold { display: none; }
 .mappa-sch-more {
 	flex: none;
 	font: 700 11px/1 var(--font-interface);

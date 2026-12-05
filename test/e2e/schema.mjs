@@ -211,6 +211,8 @@ const view = (page) =>
 /** ONLY=S2 npm run e2e — прогнать только эти разделы (при отладке) */
 const only = (process.env.ONLY ?? "").split(",").filter(Boolean);
 const run = (id) => !only.length || only.includes(id);
+/** COMBO=iphone-dark — только это устройство и тема (при отладке) */
+const combo = process.env.COMBO ?? "";
 
 const COMBOS = [
 	["ipad", "light"],
@@ -250,7 +252,7 @@ const pickFirst = async (page, query) => {
 const schemaLeaf = (page) => page.evaluate(() => window.app.workspace.setActiveLeaf(window.app.workspace.getLeavesOfType("mappa-map")[0]));
 
 // ── S1. Новая схема, замок, сводка, перенос с зеркалом, связь протяжкой, лассо, линзы, легенда, маршрут, подробность ──
-for (const [device, theme] of run("S1") ? COMBOS : []) {
+for (const [device, theme] of run("S1") ? COMBOS.filter(([d, t]) => !combo || combo === `${d}-${t}`) : []) {
 	console.log(`S1. схема: заготовка, режимы, протяжка, лассо, линзы, легенда, маршрут (${device}, ${themeName(theme)})`);
 	const { page, ctx, errors, cdp } = await open(device, theme);
 	const tag = `${device}-${theme}`;
@@ -495,6 +497,26 @@ for (const [device, theme] of run("S1") ? COMBOS : []) {
 	check(await page.evaluate(() => [...document.querySelectorAll(".mappa-map-view .mappa-node.mappa-sch-att")].some((n) => n.textContent.includes("Милость — конспект"))), "на схеме — окно заметки на ветке от области");
 	await page.screenshot({ path: path.join(out, `s1-area-${tag}.png`) });
 	await tapButton(page, "Закрыть");
+	// «−» у начала ветки прикреплённого — свернуть, «+1» — развернуть
+	const fold = () =>
+		page.evaluate(() => {
+			const f = [...(window.app.workspace.activeLeaf?.containerEl ?? document).querySelectorAll(".mappa-sch-fold")].find((x) => getComputedStyle(x).display !== "none");
+			if (!f) return null;
+			const r = f.getBoundingClientRect();
+			return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: f.textContent, h: Math.round(r.height) };
+		});
+	const windows = () => page.evaluate(() => [...document.querySelectorAll(".mappa-map-view .mappa-node.mappa-sch-att")].filter((n) => n.style.display !== "none").length);
+	const fb = await fold();
+	eq([fb?.text, fb?.h], ["−", 22], "у выбранной области — «−» у начала ветки прикреплённого, 22 точки на экране");
+	const unfolded = await text(page);
+	await tap(page, fb, "−");
+	await settle(page, 450);
+	eq([await windows(), (await fold())?.text], [0, "+1"], "«−» свернул прикреплённое: окна нет, у края «+1»");
+	await page.screenshot({ path: path.join(out, `s1-fold-${tag}.png`) });
+	eq(await text(page), unfolded, "свёртка не пишет в заметку");
+	await tap(page, await fold(), "+1");
+	await page.waitForTimeout(150);
+	eq([await windows(), (await fold())?.text], [1, "−"], "«+1» развернул обратно");
 
 	// линзы: «Души» — свои области; вторая — удержанием, только контур
 	await tapMode(page, "look");

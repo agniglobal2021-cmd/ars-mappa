@@ -205,6 +205,12 @@ export class SchemaCanvas {
 	width = 0;
 	height = 0;
 	/** где начало схемы (0, 0) на холсте */
+	/** свёрнутое прикреплённое: id владельцев (узел, связь, область); только пока открыта правка */
+	private folded = new Set<number>();
+	/** «−» и «+N» у прикреплённого (только в правке) */
+	private foldEls = new Map<number, HTMLElement>();
+	/** середина фигуры по x (в точках схемы): прикреплённое правее — справа, левее — слева */
+	private midX = 0;
 	/** место сверху под стопку подписей областей */
 	private labelRoom = 0;
 	private fixingRoom = false;
@@ -593,12 +599,14 @@ export class SchemaCanvas {
 			return a;
 		};
 		const gapX = this.unit * 3;
+		this.midX = midX;
 		const showAtt = this.view.attachments;
 		// прикреплённое к спрятанному (область другой линзы, связь спрятанного типа) — тоже прячется
 		const hiddenType = (t: string) => this.view.hidden.some((h) => sameName(h, t));
 		const attShown = (e: AttEntry): boolean => {
 			if (!showAtt) return false;
 			const o = e.owner;
+			if (this.folded.has(o.id)) return false;
 			if ("owner" in o) return !hiddenType(o.type ?? "");
 			return o.kind !== "area" || this.areaVisible(o);
 		};
@@ -907,7 +915,71 @@ export class SchemaCanvas {
 				svg.appendChild(p);
 			}
 		}
+		this.drawFolds(anchorOf);
 		this.applyView();
+	}
+
+	/** «−» у начала веток прикреплённого (видно у выбранного), «+N» у свёрнутого — всегда */
+	private drawFolds(anchorOf: (o: SItem | SLink) => { x: number; y: number }) {
+		const keep = new Set<number>();
+		if (this.opts.interactive && this.view.attachments && this.model) {
+			const m = this.model;
+			const hiddenType = (t: string) => this.view.hidden.some((h) => sameName(h, t));
+			const owners: (SItem | SLink)[] = [...m.nodes, ...m.areas, ...m.links].filter((o) => o.attachments.length);
+			for (const o of owners) {
+				if ("owner" in o ? hiddenType(o.type ?? "") || !o.to : o.kind === "area" && !this.areaVisible(o)) continue;
+				const a = anchorOf(o);
+				const side: 1 | -1 = a.x < this.midX - 1 ? -1 : 1;
+				let at: { x: number; y: number } | null = null;
+				if ("owner" in o) {
+					const ld = this.linkDraws.find((x) => x.l === o);
+					at = ld ? ld.m : null;
+				} else if (o.kind === "node") {
+					const ne = this.nodes.get(o.id);
+					at = ne ? edgeOf(ne, ne.cx + side * 10000, ne.cy, 2) : null;
+				} else {
+					const pts = this.areaDraws.find((x) => x.it === o)?.pts ?? [];
+					at = pts.length ? pts.reduce((best, q) => (side > 0 ? (q.x > best.x ? q : best) : q.x < best.x ? q : best), pts[0]) : null;
+				}
+				if (!at) continue;
+				keep.add(o.id);
+				let el = this.foldEls.get(o.id);
+				if (!el) {
+					el = this.stage.ownerDocument.createElement("div");
+					el.className = "mappa-sch-fold";
+					el.dataset.owner = String(o.id);
+					this.stage.appendChild(el);
+					this.foldEls.set(o.id, el);
+				}
+				const folded = this.folded.has(o.id);
+				const n = o.attachments.length;
+				el.textContent = folded ? `+${n}` : "−";
+				el.classList.toggle("is-folded", folded);
+				el.dataset.side = side > 0 ? "right" : "left";
+				el.title = folded ? `Развернуть прикреплённое (${n})` : "Свернуть прикреплённое";
+				el.setAttribute("aria-label", el.title);
+				el.style.left = `${at.x.toFixed(1)}px`;
+				el.style.top = `${at.y.toFixed(1)}px`;
+			}
+		}
+		for (const [id, el] of this.foldEls)
+			if (!keep.has(id)) {
+				el.remove();
+				this.foldEls.delete(id);
+			}
+	}
+
+	/** свернуть или развернуть прикреплённое владельца; true — теперь свёрнуто */
+	toggleFold(ownerId: number): boolean {
+		const now = !this.folded.has(ownerId);
+		if (now) this.folded.add(ownerId);
+		else this.folded.delete(ownerId);
+		this.relayout(false);
+		return now;
+	}
+
+	isFolded(ownerId: number): boolean {
+		return this.folded.has(ownerId);
 	}
 
 	/** узел для конца связи; у области — её подпись */
@@ -1029,6 +1101,11 @@ export class SchemaCanvas {
 			a.path?.classList.toggle("is-selected", selected);
 		}
 		for (const e of this.atts.values()) e.el.classList.toggle("is-selected", this.sel.ids.has(e.node.id) || primary === e.node.id);
+		// «−» — у выбранного владельца и когда выбрано его прикреплённое
+		const near = new Set<number>(this.sel.ids);
+		if (primary !== null) near.add(primary);
+		for (const e of this.atts.values()) if (near.has(e.node.id)) near.add(e.owner.id);
+		for (const [id, el] of this.foldEls) el.classList.toggle("is-near", near.has(id));
 	}
 
 	setSelection(ids: Iterable<number>, primary: number | null) {

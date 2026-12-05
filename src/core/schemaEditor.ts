@@ -60,7 +60,7 @@ const MIN_SCALE = 0.15;
 const MAX_SCALE = 3;
 const HISTORY_LIMIT = 100;
 
-type Hit = { kind: "node"; id: number } | { kind: "att"; id: number } | { kind: "link"; id: number } | { kind: "area"; id: number } | { kind: "none" };
+type Hit = { kind: "node"; id: number } | { kind: "att"; id: number } | { kind: "link"; id: number } | { kind: "area"; id: number } | { kind: "fold"; id: number } | { kind: "none" };
 
 type Gesture =
 	| { kind: "none" }
@@ -617,6 +617,8 @@ export class SchemaEditor implements MapEditorLike {
 		this.canvas.stage.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.scale})`;
 		this.canvas.setScale(this.scale);
 		this.el.dataset.detail = detailAt(this.scale);
+		// «−» и «+N» у прикреплённого — одного размера на экране при любом масштабе
+		this.canvas.stage.style.setProperty("--mappa-k", (1 / Math.max(this.scale, 0.05)).toFixed(3));
 		this.placeGrid();
 		this.drawOverlay();
 		this.placePick();
@@ -1001,6 +1003,14 @@ export class SchemaEditor implements MapEditorLike {
 
 	/** что под пальцем: узел, прикреплённое, подпись связи или области, линия */
 	private hitAt(clientX: number, clientY: number, target: Element | null, touch: boolean): Hit {
+		// «−» и «+N» у прикреплённого: маленькие, поэтому ловятся с запасом до 44 точек
+		for (const f of Array.from(this.canvas.stage.querySelectorAll<HTMLElement>(".mappa-sch-fold"))) {
+			if (getComputedStyle(f).display === "none") continue;
+			const r = f.getBoundingClientRect();
+			const padX = Math.max(0, (44 - r.width) / 2);
+			const padY = Math.max(0, (44 - r.height) / 2);
+			if (clientX >= r.left - (touch ? padX : 0) && clientX <= r.right + (touch ? padX : 0) && clientY >= r.top - (touch ? padY : 0) && clientY <= r.bottom + (touch ? padY : 0)) return { kind: "fold", id: Number(f.dataset.owner) };
+		}
 		const card = target?.closest?.(".mappa-node, .mappa-sch-area-label, .mappa-sch-label") as HTMLElement | null;
 		const id = card?.dataset.id ? Number(card.dataset.id) : NaN;
 		if (card && isFinite(id)) {
@@ -1047,7 +1057,7 @@ export class SchemaEditor implements MapEditorLike {
 		this.gesture = { kind: "pending", id: e.pointerId, x0: e.clientX, y0: e.clientY, tx0: this.tx, ty0: this.ty, hit, target: t };
 		window.clearTimeout(this.pressTimer);
 		this.pressFired = false;
-		if (hit.kind !== "none" && !this.editing) {
+		if (hit.kind !== "none" && hit.kind !== "fold" && !this.editing) {
 			const pid = e.pointerId;
 			this.pressTimer = window.setTimeout(() => {
 				const g = this.gesture;
@@ -1257,6 +1267,15 @@ export class SchemaEditor implements MapEditorLike {
 			return;
 		}
 		this.lastTap = { t: 0, x: 0, y: 0 };
+		if (hit.kind === "fold") {
+			if (this.editing) this.stopEditing();
+			const it = this.model.byId.get(hit.id);
+			const n = it?.attachments.length ?? 0;
+			const folded = this.canvas.toggleFold(hit.id);
+			this.drawOverlay();
+			this.flash(folded ? `Прикреплённое свёрнуто: ${n}` : "Прикреплённое развёрнуто");
+			return;
+		}
 		if (this.editing) {
 			if (this.editing.id === hit.id) return;
 			this.stopEditing();
