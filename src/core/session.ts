@@ -8,6 +8,7 @@ import { GraftResult } from "./graft";
 import { plainText } from "./inline";
 import { MapDoc, MapNode } from "./model";
 import { DoorInfo, EmbedInfo } from "./render";
+import { ThreadMode } from "./threads";
 
 /** древо, из которого дверь ведёт сюда */
 export interface Entrance<R> {
@@ -40,6 +41,15 @@ export interface SessionStore<R> {
 	door(target: string, from: R): R | null;
 	doorInfo(target: string, from: R): DoorInfo | null;
 	entrances(ref: R): Entrance<R>[];
+	// ── двойники и нити (0.6.4) ──
+	echoText?(target: string, id: string, from: R): string | null;
+	threads?(from: R, doc: MapDoc): {
+		inner: { from: number; to: number }[];
+		outer: { node: number; key: string; tree: string; dir: "out" | "in"; ref: R; path: number[] }[];
+	};
+	threadMode?(): ThreadMode;
+	setThreadMode?(mode: ThreadMode): void;
+	pickNodeLink?(from: R, node: MapNode, doc: MapDoc): Promise<{ linktext: string; id: string; label: string } | null>;
 	/** «Выше» помнит, откуда пришли в это древо в прошлый раз (0.6.4) */
 	lastParent?(ref: R): R | null;
 	rememberParent?(ref: R, parent: R): void;
@@ -211,6 +221,7 @@ export class MapSession<R> {
 	refresh(doors = true) {
 		if (this.closed || this.busy) return;
 		if (doors) this.editor?.refreshDoors();
+		else this.editor?.refreshThreads();
 		this.renderEntrances();
 	}
 
@@ -268,6 +279,19 @@ export class MapSession<R> {
 				newBlockId: store.newBlockId ? () => store.newBlockId!() : undefined,
 				onCopyLink: store.copyLink ? (node, d) => store.copyLink!(ref, node, d) : undefined,
 				doorDoc: store.doorDoc ? (t) => store.doorDoc!(t, ref) : undefined,
+				echoOf: store.echoText ? (t, id) => store.echoText!(t, id, ref) : undefined,
+				threadsOf: store.threads
+					? (d) => {
+							const t = store.threads!(ref, d);
+							return {
+								inner: t.inner,
+								outer: t.outer.map((o) => ({ node: o.node, key: o.key, tree: o.tree, dir: o.dir, go: () => void this.jump(o.ref, o.path) })),
+							};
+						}
+					: undefined,
+				threadMode: store.threadMode ? () => store.threadMode!() : undefined,
+				setThreadMode: store.setThreadMode ? (m) => store.setThreadMode!(m) : undefined,
+				pickNodeLink: store.pickNodeLink ? (node, d) => store.pickNodeLink!(ref, node, d) : undefined,
 				canUp: () => this.canUp(),
 				onUp: () => void this.up(),
 				onHome: this.host.onHome

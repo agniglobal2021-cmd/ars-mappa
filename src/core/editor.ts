@@ -5,7 +5,7 @@
 // Один палец по пустому месту двигает карту, два — масштаб. Двойное касание пустого места — новая карточка там.
 // Этот модуль не знает про Obsidian: всё внешнее приходит через EditorHost.
 
-import { carryIds } from "./binding";
+import { carryIds, threadLink } from "./binding";
 import { plural } from "./board";
 import { CardInput } from "./cardInput";
 import { BOX_H, BOX_W, Dir, clampBox, effectiveStyles } from "./deco";
@@ -17,6 +17,7 @@ import { BACK, colIndent, gapV, gapX } from "./layout";
 import { MapDoc, MapNode, editText, sameExtra, splitNote } from "./model";
 import { PeekView, Pt } from "./peek";
 import { DoorInfo, EmbedInfo, MapCanvas, Rect, doorIcon, soleEmbed } from "./render";
+import { THREAD_MODES, THREAD_MODE_LABEL, ThreadData, ThreadLayer, ThreadMode } from "./threads";
 
 export interface EditorHost {
 	/** карта изменилась — записать в заметку */
@@ -71,6 +72,15 @@ export interface EditorHost {
 	onAttach?(): Promise<string | null>;
 	/** связь мысли с узлом другого древа (ссылка [[Карта#^id]] в её тексте): подпись и переход */
 	linkOf?(node: MapNode): { label: string; go: () => void } | null;
+	// ── двойники и нити (0.6.4) ──
+	/** двойник [[Карта#^id|…]]: нынешний текст подлинника; null — не нашёлся */
+	echoOf?(target: string, id: string): string | null;
+	/** нити этой карты: внутри древа и в другие деревья (и из них сюда) */
+	threadsOf?(doc: MapDoc): ThreadData;
+	threadMode?(): ThreadMode;
+	setThreadMode?(mode: ThreadMode): void;
+	/** «Связать…»: выбрать мысль любой карты; текст ссылки на неё отсюда, id и подпись */
+	pickNodeLink?(node: MapNode, doc: MapDoc): Promise<{ linktext: string; id: string; label: string } | null>;
 	// ── «Влить» (0.6.2): древо за дверью становится частью этой карты ──
 	/** почему древо за дверью влить нельзя (одной фразой); null — можно */
 	mergeCheck?(target: string, node: MapNode, doc: MapDoc): string | null;
@@ -147,7 +157,7 @@ function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls?: 
 }
 
 /** кнопка, которая не забирает фокус у поля правки: клавиатура на iPhone и iPad остаётся открытой */
-type SheetMode = "menu" | "merge" | "note";
+type SheetMode = "menu" | "merge" | "note" | "link";
 
 function bindTap(b: HTMLElement, action: () => void) {
 	let pressed: number | null = null;
@@ -194,6 +204,11 @@ export class MapEditor {
 	private readonly titleEl: HTMLElement;
 	private readonly trailEl: HTMLElement;
 	private readonly entrancesEl: HTMLElement;
+	/** нити (0.6.4) */
+	private threads: ThreadLayer | null = null;
+	private threadsBtn: HTMLButtonElement | null = null;
+	private threadsDirty = true;
+	private threadsRaf: number | null = null;
 	private readonly hintEl: HTMLElement;
 	private readonly dropLine: HTMLElement;
 	private readonly handles: HTMLElement;
@@ -285,7 +300,39 @@ export class MapEditor {
 			},
 			embedOf: host.embedOf ? (t) => host.embedOf!(t) : undefined,
 			fillWindow: host.fillWindow ? (b, t) => host.fillWindow!(b, t) : undefined,
+			echoOf: host.echoOf ? (t, id) => host.echoOf!(t, id) : undefined,
+			onBuilt: () => {
+				this.threadsDirty = true;
+				this.queueThreads();
+			},
+			onLaidOut: () => this.queueThreads(),
 		});
+		// нити между мыслями (0.6.4): дуги и плашки поверх карты, «Связи» — тихо / ярко / спрятать
+		if (host.threadsOf) {
+			this.threads = new ThreadLayer(this.viewport, {
+				rectOf: (id) => {
+					const r = this.canvas.rectOf(id);
+					if (!r || !this.canvas.elementOf(id)?.isConnected) return null;
+					return { x: r.x * this.scale + this.tx, y: r.y * this.scale + this.ty, w: r.w * this.scale, h: r.h * this.scale };
+				},
+				element: (id) => this.canvas.elementOf(id),
+				selected: () => this.selected?.id ?? null,
+				cards: () => {
+					const out: { x: number; y: number; w: number; h: number }[] = [];
+					for (const n of this.canvas.visibleNodes()) {
+						const r = this.canvas.rectOf(n.id);
+						if (r) out.push({ x: r.x * this.scale + this.tx, y: r.y * this.scale + this.ty, w: r.w * this.scale, h: r.h * this.scale });
+					}
+					return out;
+				},
+			});
+			this.threads.setMode(host.threadMode?.() ?? "quiet");
+			const tb = el(d, "button", "mappa-btn mappa-threads-btn");
+			tb.type = "button";
+			bindTap(tb, () => this.cycleThreadMode());
+			this.viewport.appendChild(tb);
+			this.threadsBtn = tb;
+		}
 		// приоткрытая дверь (0.6.2): первые ветки вложенного древа рядом с выбранной дверью
 		this.peek = new PeekView({
 			canvas: this.canvas,
@@ -344,7 +391,7 @@ export class MapEditor {
 		this.buttons.remove = this.button(bottom, "Удалить", "mappa-btn mod-warning", () => this.removeSelected());
 		this.buttons.format = this.button(bottom, "Оформить", "mappa-btn mappa-format-btn", () => this.toggleFormat(), "Оформить выбранную карточку");
 		// лист узла: прикрепить, скопировать ссылку (задач в карте с 0.6.4 нет — чек-листы в прикреплённых заметках)
-		if (host.onCopyLink || host.pickNote || host.createNote || host.pickImage)
+		if (host.onCopyLink || host.pickNote || host.createNote || host.pickImage || host.pickNodeLink)
 			this.buttons.node = this.button(bottom, "Узел", "mappa-btn mappa-node-btn", () => this.openSheet("menu"), "Прикрепить, связать, скопировать ссылку");
 		this.el.appendChild(bottom);
 		this.format = new FormatPanel(this.el, bottom, {
@@ -403,6 +450,8 @@ export class MapEditor {
 	destroy() {
 		this.destroyed = true;
 		window.clearTimeout(this.pressTimer);
+		if (this.threadsRaf !== null) cancelAnimationFrame(this.threadsRaf);
+		this.threads?.destroy();
 		this.input.detach();
 		if (this.autoPanRaf !== null) cancelAnimationFrame(this.autoPanRaf);
 		for (const c of this.cleanups) c();
@@ -477,7 +526,7 @@ export class MapEditor {
 	/** к узлу можно привязывать: центр в файле или мысль, но не придуманный центр и не пояснение */
 	private canBind(node: MapNode | null): boolean {
 		const h = this.host;
-		if (!node || !(h.onCopyLink || h.pickNote || h.createNote || h.pickImage)) return false;
+		if (!node || !(h.onCopyLink || h.pickNote || h.createNote || h.pickImage || h.pickNodeLink)) return false;
 		if (node.isRoot && this.doc.virtual) return false;
 		return !node.isNote && !!plainText(node.text);
 	}
@@ -642,7 +691,7 @@ export class MapEditor {
 			bindTap(back, () => this.openSheet("menu", node));
 			head.appendChild(back);
 		}
-		const titles: Record<SheetMode, string> = { menu: label, merge: `Влить древо · ${label}`, note: `Новая заметка · ${label}` };
+		const titles: Record<SheetMode, string> = { menu: label, merge: `Влить древо · ${label}`, note: `Новая заметка · ${label}`, link: `Связать · ${label}` };
 		head.appendChild(el(d, "div", "mappa-sheet-title", titles[st.mode]));
 		const close = el(d, "button", "mappa-btn mappa-sheet-close", "✕");
 		close.type = "button";
@@ -657,6 +706,13 @@ export class MapEditor {
 			copy.title = "Ссылка [[Карта#^id|…]] на этот узел — вставь её в любую заметку";
 			bindTap(copy, () => void this.copyLink(node));
 			this.renderAttachRow(box, node);
+			if (this.host.pickNodeLink) {
+				const link = el(d, "button", "mappa-btn mappa-sheet-item mappa-sheet-link", "Связать…");
+				link.type = "button";
+				link.title = "С мыслью любой карты — двойником или нитью";
+				bindTap(link, () => void this.pickLink(node));
+				box.appendChild(link);
+			}
 			if (this.host.onCopyLink) box.appendChild(copy);
 			if (this.canMerge(node)) {
 				const why = this.mergeWhy(node);
@@ -673,6 +729,75 @@ export class MapEditor {
 		}
 		if (st.mode === "merge") return this.renderMergePane(box, node);
 		if (st.mode === "note") return this.renderNotePane(box, node);
+		if (st.mode === "link") return this.renderLinkPane(box, node);
+	}
+
+	// ── «Связать…»: двойник или нить (0.6.4) ──
+
+	private linkDraft: { linktext: string; id: string; label: string } | null = null;
+
+	private async pickLink(node: MapNode) {
+		let got: { linktext: string; id: string; label: string } | null = null;
+		try {
+			got = (await this.host.pickNodeLink?.(node, this.doc)) ?? null;
+		} catch (err) {
+			console.error("Mappa: связать", err);
+			this.flash("Связать не вышло");
+			return;
+		}
+		if (!got || this.destroyed || !this.doc.find(node.id)) return;
+		this.linkDraft = got;
+		this.openSheet("link", node);
+	}
+
+	private renderLinkPane(box: HTMLElement, node: MapNode) {
+		const d = box.ownerDocument;
+		const got = this.linkDraft;
+		if (!got) return this.openSheet("menu", node);
+		box.appendChild(el(d, "div", "mappa-sheet-label", `С «${got.label}»`));
+		const row = el(d, "div", "mappa-sheet-attach");
+		const add = (text: string, title: string, fn: () => void) => {
+			const b = el(d, "button", "mappa-btn mappa-sheet-item", text);
+			b.type = "button";
+			b.title = title;
+			bindTap(b, fn);
+			row.appendChild(b);
+		};
+		add("Двойником", "Та же мысль и здесь: новая карточка-двойник под этим узлом", () => this.linkAs(node, "echo"));
+		add("Нитью", "Нить от этой мысли к той: дуга на карте, звёздочка на карточке", () => this.linkAs(node, "thread"));
+		box.appendChild(row);
+		box.appendChild(
+			el(d, "div", "mappa-sheet-note", "Двойник — та же мысль в этом древе, в двойной рамке; касание ведёт к подлиннику. Нить — связь без новой карточки: дуга, а в другое древо — плашка у края."),
+		);
+	}
+
+	private linkAs(node: MapNode, kind: "echo" | "thread") {
+		const got = this.linkDraft;
+		if (!got || !this.doc.find(node.id)) return;
+		this.linkDraft = null;
+		const snapshot = this.doc.clone();
+		let show: MapNode = node;
+		if (kind === "echo") {
+			const n = this.doc.addChild(node);
+			const label = got.label.replace(/[|[\]]/g, " ").replace(/\s+/g, " ").trim() || "…";
+			n.text = `[[${got.linktext}#^${got.id}|${label}]]`;
+			show = n;
+		} else {
+			const link = threadLink(got.linktext, got.id);
+			if (node.text.includes(link)) {
+				this.closeSheet();
+				this.flash("Эта нить уже есть");
+				return;
+			}
+			node.text = node.text.trim() ? `${node.text.replace(/[ \t]+$/, "")} ${link}` : link;
+		}
+		this.pushHistory(snapshot);
+		this.closeSheet();
+		this.rebuildKeeping(node);
+		this.changed();
+		this.select(show);
+		this.ensureVisible(show);
+		this.flash(kind === "echo" ? `Двойник: «${got.label}»` : `Нить к «${got.label}»`);
 	}
 
 	private async copyLink(node: MapNode) {
@@ -1335,6 +1460,7 @@ export class MapEditor {
 		// фокус — это выбор: ветка выбранной карточки и путь к центру яркие, остальное бледнее
 		this.canvas.setFocus(node && !node.isRoot ? node.id : null);
 		this.updateChrome();
+		this.queueThreads();
 	}
 
 	private startEdit(node: MapNode, o: { selectAll?: boolean; isNew?: boolean; snapshot?: MapDoc } = {}) {
@@ -2133,6 +2259,59 @@ export class MapEditor {
 		if (this.canvas.needsCatchUp()) this.catchUp();
 		this.canvas.stage.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.scale})`;
 		this.placeHandles();
+		this.queueThreads();
+	}
+
+	// ── нити (0.6.4) ──
+
+	/** перерисовать нити в следующем кадре (карта сдвинулась, карточки встали, выбор поменялся) */
+	private queueThreads() {
+		if (!this.threads || this.threadsRaf !== null || this.destroyed) return;
+		this.threadsRaf = requestAnimationFrame(() => {
+			this.threadsRaf = null;
+			this.drawThreads();
+		});
+	}
+
+	private drawThreads() {
+		const t = this.threads;
+		if (!t || this.destroyed) return;
+		if (this.threadsDirty && this.host.threadsOf) {
+			this.threadsDirty = false;
+			t.setData(this.host.threadsOf(this.doc));
+		}
+		t.draw();
+		const b = this.threadsBtn;
+		if (b) {
+			b.style.display = t.has ? "" : "none";
+			const mode = this.host.threadMode?.() ?? "quiet";
+			b.textContent = `✦ Связи: ${THREAD_MODE_LABEL[mode]}`;
+			b.title = "Нити между мыслями: тихо, ярко или спрятать";
+		}
+	}
+
+	/** «Связи»: тихо → ярко → спрятать */
+	private cycleThreadMode() {
+		const cur = this.host.threadMode?.() ?? "quiet";
+		const next = THREAD_MODES[(THREAD_MODES.indexOf(cur) + 1) % THREAD_MODES.length];
+		this.host.setThreadMode?.(next);
+		this.threads?.setMode(next);
+		this.drawThreads();
+	}
+
+	/** в хранилище поменялись нити или подлинники двойников — пересчитать */
+	refreshThreads() {
+		if (this.destroyed) return;
+		let echo = false;
+		for (const n of this.doc.walk()) {
+			if (this.canvas.elementOf(n.id)?.dataset.echo) {
+				echo = true;
+				break;
+			}
+		}
+		if (echo) return this.refreshDoors();
+		this.threadsDirty = true;
+		this.queueThreads();
 	}
 
 	/** вся карта на экране; first — при открытии: не мельче читаемого, центр карты посередине */
@@ -2502,6 +2681,14 @@ export class MapEditor {
 			// окно заметки и картинка: ещё касание — открыть; строку правит «Изменить»
 			const emb = !node.isNote && !node.isRoot ? soleEmbed(node.text) : null;
 			if (emb && this.host.onOpenEmbed) return this.host.onOpenEmbed(emb.target);
+			// двойник: ещё касание — к подлиннику; ссылку правит «Изменить»
+			if (this.canvas.elementOf(node.id)?.dataset.echo) {
+				const l = this.host.linkOf?.(node);
+				if (l && !this.flying) {
+					this.flush();
+					return l.go();
+				}
+			}
 			this.startEdit(node);
 			return;
 		}

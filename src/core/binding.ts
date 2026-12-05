@@ -123,7 +123,8 @@ export function chainOf(doc: MapDoc, node: MapNode): string[] {
 	const out: string[] = [];
 	let n: MapNode | null = node;
 	while (n) {
-		out.unshift(plainText(n.isRoot && doc.virtual ? doc.title : n.text) || "…");
+		// нити ([[…|✦]]) — не часть мысли: в пути и подписях их нет
+		out.unshift(plainText(n.isRoot && doc.virtual ? doc.title : withoutThreads(n.text)) || "…");
 		n = n.parent;
 	}
 	return out;
@@ -164,4 +165,48 @@ export function soleMapEmbed(line: string): { target: string; id: string | null 
 export function embedSrc(src: string): { target: string; id: string | null } | null {
 	const m = /^([^#|]+?)(?:#\^([A-Za-z0-9-]+))?(?:\|.*)?$/.exec(src.trim());
 	return m ? { target: m[1].trim(), id: m[2] ?? null } : null;
+}
+
+// ── двойники и нити (0.6.4) ──
+
+/** подпись нити: ссылка [[Карта#^id|✦]] — на карточке видна звёздочка, а не текст ссылки */
+export const THREAD_MARK = "✦";
+
+export function isThreadAlias(alias: string | null | undefined): boolean {
+	return (alias ?? "").trim() === THREAD_MARK;
+}
+
+/** нити карточки: ссылки на узлы с подписью ✦ */
+export function threadLinksOf(text: string): BlockLink[] {
+	return blockLinksOf(text).filter((l) => isThreadAlias(l.alias));
+}
+
+/** текст карточки без нитей — то, что видно */
+export function withoutThreads(text: string): string {
+	const links = threadLinksOf(text);
+	if (!links.length) return text;
+	let out = "";
+	let at = 0;
+	for (const l of links) {
+		out += text.slice(at, l.from).replace(/[ \t]+$/, "");
+		at = l.to;
+	}
+	out += text.slice(at);
+	return out.trim();
+}
+
+/** двойник: весь текст карточки — одна ссылка на узел (не нить) */
+export function echoLinkOf(text: string): BlockLink | null {
+	const t = text.trim();
+	if (t.startsWith("!")) return null;
+	const links = blockLinksOf(t);
+	if (links.length !== 1) return null;
+	const l = links[0];
+	if (l.from !== 0 || l.to !== t.length || isThreadAlias(l.alias)) return null;
+	return l;
+}
+
+/** ссылка-нить на узел */
+export function threadLink(linktext: string, id: string): string {
+	return `[[${linktext}#^${id}|${THREAD_MARK}]]`;
 }

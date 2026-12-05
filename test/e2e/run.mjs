@@ -2135,7 +2135,7 @@ const DAILY = "Дневник.md";
 const MAP_PATH = "03 Resources/Карты/Путь воина.md";
 /** вся карта активной вкладки на экране */
 /** лист узла с 0.6.4: без задач */
-const SHEET_ITEMS = ["✕", "Заметку…", "Новую заметку…", "Картинку…", "Скопировать ссылку"];
+const SHEET_ITEMS = ["✕", "Заметку…", "Новую заметку…", "Картинку…", "Связать…", "Скопировать ссылку"];
 const fitTab = async (page) => {
 	await page.evaluate(() => window.app.workspace.activeLeaf.view.mappa?.session?.editor?.fit(false));
 	await page.waitForTimeout(60);
@@ -4163,6 +4163,147 @@ for (const [device, theme] of [
 	await tapButton(page, "На древо выше");
 	await page.waitForFunction((t) => window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-title")?.textContent === t, other, { timeout: 3000 }).catch(() => {});
 	eq((await st()).title, other, "«Выше» — без выбора, по запомненному пути");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 30. 0.6.4: двойники и нити ──
+const TH_WAR = "03 Resources/Карты/Путь воина.md";
+const TH_MAG = "03 Resources/Карты/Магия.md";
+const TH_VAULT = {
+	[TH_MAG]: "%% карта %%\n- Магия\n\t- Ритуал ^rit001\n\t- Символы [[Путь воина#^disc01|✦]]\n\t- Звёзды\n",
+	[TH_WAR]:
+		"%% карта %%\n- Путь воина\n\t- Тело\n\t\t- Дисциплина [[Путь воина#^duh001|✦]] ^disc01\n\t\t- Бокс [[Магия#^rit001|✦]]\n\t- Дух [[Путь воина#^disc01|✦]] ^duh001\n\t\t- [[Магия#^rit001|Ритуал]]\n",
+	"Заметка.md": "# Заметка\n\n![[Путь воина]]\n",
+};
+const thState = (page) =>
+	page.evaluate(() => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		const card = (t) => [...c.querySelectorAll(".mappa-viewport > .mappa-stage > .mappa-node")].find((n) => n.querySelector(".mappa-text")?.textContent === t);
+		const layer = c.querySelector(".mappa-threads");
+		return {
+			title: c.querySelector(".mappa-title")?.textContent ?? null,
+			selected: c.querySelector(".mappa-viewport > .mappa-stage > .mappa-node.is-selected .mappa-text")?.textContent ?? null,
+			echo: [...c.querySelectorAll(".mappa-node.is-echo .mappa-text")].map((t) => t.textContent),
+			stars: ["Дисциплина", "Бокс", "Дух", "Тело"].map((t) => {
+				const m = card(t)?.querySelector(":scope > .mappa-thread-mark");
+				return m ? (m.classList.contains("is-in") ? "in" : "out") : null;
+			}),
+			paths: layer ? [...layer.querySelectorAll("path.mappa-thread")].map((p) => ((s, e) => (s && e ? "both" : e ? "out" : s ? "in" : "line"))(p.getAttribute("marker-start"), p.getAttribute("marker-end")) + (p.classList.contains("is-hot") ? ":hot" : "")) : [],
+			plaques: layer ? [...layer.querySelectorAll(".mappa-thread-plaque")].map((p) => p.textContent + (p.classList.contains("is-hot") ? ":hot" : "")) : [],
+			mode: c.querySelector(".mappa-threads-btn")?.textContent ?? null,
+			hidden: layer ? getComputedStyle(layer.querySelector(".mappa-threads-svg")).display === "none" : null,
+		};
+	});
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`30. 0.6.4: двойники и нити (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const { page, ctx, errors } = await appOpen(device, theme, TH_VAULT, TH_WAR);
+	await page.waitForTimeout(500);
+	let st = await thState(page);
+	eq(st.echo, ["Ритуал"], "двойник — двойной рамкой, с текстом подлинника");
+	eq(st.stars, ["out", "out", "out", null], "у карточек с нитями — звёздочка ✦ (своя нить)");
+	eq([...st.paths].sort(), ["both", "in", "out"], "в древе — одна дуга со стрелками на обоих концах (⇄); к «Магии» — дуга к плашке, из «Магии» — дуга к карточке");
+	eq(st.plaques, ["Магия · 2"], "нити в другое древо — одна плашка «Магия · 2» у правого края");
+	eq(st.mode, "✦ Связи: тихо", "кнопка «Связи» — тихо");
+	await page.screenshot({ path: path.join(out, `30-threads-${device}-${theme}.png`) });
+	// выбранная карточка: её нити золотые
+	await tapTab(page, "Бокс");
+	await page.waitForTimeout(150);
+	st = await thState(page);
+	eq([st.paths.filter((p) => p.endsWith(":hot")).length, st.plaques], [1, ["Магия · 2:hot"]], "у выбранной «Бокс» нить и плашка — золотые, остальные тише");
+	await page.screenshot({ path: path.join(out, `30-hot-${device}-${theme}.png`) });
+	// «Связи»: ярко → спрятаны → тихо
+	await tapSel(page, ".mappa-map-view .mappa-threads-btn");
+	await page.waitForTimeout(100);
+	eq((await thState(page)).mode, "✦ Связи: ярко", "«Связи» — ярко");
+	await tapSel(page, ".mappa-map-view .mappa-threads-btn");
+	await page.waitForTimeout(100);
+	st = await thState(page);
+	eq([st.mode, st.hidden, st.stars[1]], ["✦ Связи: спрятаны", true, "out"], "«Связи» — спрятаны: дуг нет, звёздочки остались");
+	await tapSel(page, ".mappa-map-view .mappa-threads-btn");
+	await page.waitForTimeout(100);
+	eq((await page.evaluate(() => window.plugin.settings.threadMode)), "quiet", "выбор «Связей» запоминается");
+
+	// подлинник переименовали — двойник показывает новое
+	await page.evaluate(async (p) => {
+		const f = window.app.vault.getAbstractFileByPath(p);
+		await window.app.vault.modify(f, window.fileText(p).replace("- Ритуал ^rit001", "- Великий ритуал ^rit001"));
+	}, TH_MAG);
+	await page.waitForTimeout(1100);
+	eq((await thState(page)).echo, ["Великий ритуал"], "подлинник переименовали — двойник показывает новое");
+
+	// «Связать…» → «Нитью»: от «Тело» к «Звёзды» в «Магии»
+	await tapTab(page, "Тело");
+	await page.waitForTimeout(100);
+	await tapButton(page, "Узел");
+	await page.waitForSelector(".mappa-sheet");
+	await tapText(page, ".mappa-sheet .mappa-btn", "Связать…");
+	await page.waitForSelector(".mappa-picker .suggestion-item");
+	await page.fill(".mappa-picker .prompt-input", "звёзд");
+	await page.waitForTimeout(60);
+	await page.click(".mappa-picker .suggestion-item");
+	await page.waitForSelector(".mappa-sheet .mappa-sheet-label", { timeout: 3000 }).catch(() => {});
+	await page.waitForTimeout(150);
+	eq(
+		await page.evaluate(() => ({ title: document.querySelector(".mappa-sheet-title")?.textContent, label: document.querySelector(".mappa-sheet-label")?.textContent, items: [...document.querySelectorAll(".mappa-sheet-attach .mappa-btn")].map((b) => b.textContent) })),
+		{ title: "Связать · Тело", label: "С «Звёзды»", items: ["Двойником", "Нитью"] },
+		"«Связать…»: выбрали мысль — «Двойником» или «Нитью»",
+	);
+	await page.screenshot({ path: path.join(out, `30-link-${device}-${theme}.png`) });
+	await tapText(page, ".mappa-sheet .mappa-btn", "Нитью");
+	await page.waitForTimeout(1200);
+	const zid = /\t- Звёзды \^([a-z][a-z0-9]{5})/.exec(await page.evaluate((p) => window.fileText(p), TH_MAG))?.[1] ?? null;
+	check(!!zid, "у «Звёзды» в «Магии» появился id");
+	check((await page.evaluate((p) => window.fileText(p), TH_WAR)).includes(`\t- Тело [[Магия#^${zid}|✦]]`), "нить записана в карточку «Тело» ссылкой [[Магия#^id|✦]]");
+	st = await thState(page);
+	eq([st.stars[3], st.plaques], ["out", ["Магия · 3:hot"]], "у «Тело» — звёздочка, плашка «Магия · 3» (золотая: «Тело» выбрано)");
+	// «Двойником»: под «Дух» — двойник «Символы»
+	await tapTab(page, "Дух");
+	await tapButton(page, "Узел");
+	await page.waitForSelector(".mappa-sheet");
+	await tapText(page, ".mappa-sheet .mappa-btn", "Связать…");
+	await page.waitForSelector(".mappa-picker .suggestion-item");
+	await page.fill(".mappa-picker .prompt-input", "символ");
+	await page.waitForTimeout(60);
+	await page.click(".mappa-picker .suggestion-item");
+	await page.waitForSelector(".mappa-sheet .mappa-sheet-label", { timeout: 3000 }).catch(() => {});
+	await tapText(page, ".mappa-sheet .mappa-btn", "Двойником");
+	await page.waitForTimeout(1200);
+	st = await thState(page);
+	eq([st.echo.sort(), st.selected], [["Великий ритуал", "Символы"], "Символы"], "двойник «Символы» встал веткой под «Дух» и выбран");
+	const sid = /\t- Символы \[\[Путь воина#\^disc01\|✦\]\] \^([a-z][a-z0-9]{5})/.exec(await page.evaluate((p) => window.fileText(p), TH_MAG))?.[1] ?? null;
+	check((await page.evaluate((p) => window.fileText(p), TH_WAR)).includes(`\t\t- [[Магия#^${sid}|Символы]]`), "двойник записан ссылкой [[Магия#^id|Символы]]");
+
+	// касание выбранного двойника — к подлиннику
+	await tapTab(page, "Символы");
+	await page.waitForFunction(() => window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-title")?.textContent === "Магия", null, { timeout: 3000 }).catch(() => {});
+	await page.waitForTimeout(400);
+	st = await thState(page);
+	eq([st.title, st.selected], ["Магия", "Символы"], "касание выбранного двойника — к подлиннику в «Магии»");
+	eq(st.plaques, ["Путь воина · 3:hot"], "и с той стороны видно нити: плашка «Путь воина» (Символы, Ритуал, Звёзды)");
+	// плашка — туда
+	await tapSel(page, ".mappa-map-view .mappa-thread-plaque");
+	await page.waitForFunction(() => window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-title")?.textContent === "Путь воина", null, { timeout: 3000 }).catch(() => {});
+	eq((await thState(page)).title, "Путь воина", "касание плашки — в то древо");
+
+	// вклейка в заметке: только звёздочки, без дуг
+	await page.evaluate(async () => {
+		const leaf = window.app.workspace.getLeaf("tab");
+		await leaf.openFile(window.app.vault.getAbstractFileByPath("Заметка.md"));
+	});
+	await page.waitForTimeout(400);
+	eq(
+		await page.evaluate(() => ({
+			stars: document.querySelectorAll(".markdown-preview-view .mappa-map-embed .mappa-thread-mark").length,
+			arcs: document.querySelectorAll(".markdown-preview-view .mappa-threads").length,
+			echo: [...document.querySelectorAll(".markdown-preview-view .mappa-node.is-echo .mappa-text")].map((t) => t.textContent).sort(),
+		})),
+		{ stars: 4, arcs: 0, echo: ["Великий ритуал", "Символы"] },
+		"во вклейке в заметке — звёздочки и двойники, дуг нет",
+	);
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }

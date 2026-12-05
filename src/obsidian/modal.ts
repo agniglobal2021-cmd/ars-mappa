@@ -8,6 +8,7 @@ import { MapDoc, MapNode } from "../core/model";
 import { GraftResult } from "../core/graft";
 import { serializeDoc } from "../core/parse";
 import { MapSession, ParentFrame, SessionStore } from "../core/session";
+import { ThreadMode } from "../core/threads";
 import type MappaPlugin from "../main";
 import { MapTarget } from "./target";
 
@@ -59,6 +60,27 @@ export class VaultStore implements SessionStore<MapTarget> {
 	entrances(ref: MapTarget) {
 		if (!ref.file || ref.index !== 0) return [];
 		return this.plugin.entrancesOf(ref.file);
+	}
+
+	echoText(target: string, id: string, from: MapTarget): string | null {
+		return this.plugin.echoText(target, id, from.file?.path ?? "");
+	}
+
+	threads(from: MapTarget, doc: MapDoc) {
+		if (!from.file) return { inner: [], outer: [] };
+		return this.plugin.threadsFor(from.file, from.index, doc);
+	}
+
+	threadMode() {
+		return this.plugin.threadMode();
+	}
+
+	setThreadMode(mode: ThreadMode) {
+		this.plugin.setThreadMode(mode);
+	}
+
+	pickNodeLink(from: MapTarget, node: MapNode, doc: MapDoc) {
+		return this.plugin.pickNodeLink(from.file, node, doc);
 	}
 
 	lastParent(ref: MapTarget): MapTarget | null {

@@ -30,7 +30,7 @@ import { MapDoc, MapNode } from "./core/model";
 import { MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, serializeDoc, splitLines } from "./core/parse";
 import { DoorInfo } from "./core/render";
 import { Entrance, MapSession, ParentFrame } from "./core/session";
-import { blockLinksOf } from "./core/binding";
+import { blockLinksOf, threadLinksOf } from "./core/binding";
 import { Binder, NodePicker } from "./obsidian/binder";
 import { NodeHit } from "./obsidian/mapIndex";
 import { MAPS_VIEW, MapsView, baseBlock } from "./obsidian/dashboard";
@@ -40,6 +40,7 @@ import { MapIndex } from "./obsidian/mapIndex";
 import { MAP_VIEW, MapView } from "./obsidian/mapView";
 import { Attacher } from "./obsidian/attach";
 import { MapEmbed } from "./obsidian/mapEmbed";
+import { THREAD_MODES, ThreadMode } from "./core/threads";
 import { askTwin } from "./obsidian/twin";
 import type { IndexedMap } from "./core/catalog";
 import { Shelf } from "./obsidian/shelf";
@@ -60,6 +61,8 @@ interface MappaSettings {
 	recent: string[];
 	/** откуда пришли в древо в прошлый раз: «путь#номер» древа → «путь#номер» древа выше (0.6.4) */
 	parents: Record<string, string>;
+	/** нити на карте: тихо, ярко или спрятаны (0.6.4) */
+	threadMode: ThreadMode;
 }
 
 const DEFAULT_SETTINGS: MappaSettings = {
@@ -67,6 +70,7 @@ const DEFAULT_SETTINGS: MappaSettings = {
 	dashboard: "01 Permanent Notes/010 Карты",
 	recent: [],
 	parents: {},
+	threadMode: "quiet",
 };
 
 /** сколько деревьев помнить для «Выше» */
@@ -651,6 +655,87 @@ export default class MappaPlugin extends Plugin {
 		return { name, path };
 	}
 
+	// ── двойники и нити (0.6.4) ──
+
+	/** двойник: нынешний текст подлинника (без разметки); null — не нашёлся */
+	echoText(target: string, id: string, sourcePath: string): string | null {
+		const hit = this.binder.resolve(target, id, sourcePath);
+		return hit ? (hit.node.chain[hit.node.chain.length - 1] ?? null) : null;
+	}
+
+	/** нити карты file#index (doc — то, что сейчас на экране): внутри древа и в другие деревья, туда и оттуда */
+	threadsFor(file: TFile, index: number, doc: MapDoc) {
+		const inner: { from: number; to: number }[] = [];
+		const outer: { node: number; key: string; tree: string; dir: "out" | "in"; ref: MapTarget; path: number[] }[] = [];
+		const byBid = new Map<string, MapNode>();
+		for (const n of doc.walk()) if (n.bid) byBid.set(n.bid, n);
+		const here = (p: string, i: number) => p === file.path && i === index;
+		// свои нити
+		for (const n of doc.walk()) {
+			if (n.isNote) continue;
+			for (const l of threadLinksOf(n.text)) {
+				const hit = this.binder.resolve(l.target, l.id, file.path);
+				if (!hit) continue;
+				if (here(hit.map.path, hit.map.index)) {
+					const to = byBid.get(l.id);
+					if (to) inner.push({ from: n.id, to: to.id });
+					continue;
+				}
+				const f = this.app.vault.getAbstractFileByPath(hit.map.path);
+				if (f instanceof TFile) outer.push({ node: n.id, key: `${hit.map.path}#${hit.map.index}`, tree: hit.map.title, dir: "out", ref: new MapTarget(this.app, f, hit.map.index), path: hit.node.path });
+			}
+		}
+		// нити из других деревьев сюда
+		if (byBid.size) {
+			for (const m of this.index.all()) {
+				if (here(m.path, m.index) || !m.threads?.length) continue;
+				for (const t of m.threads) {
+					const to = byBid.get(t.id);
+					if (!to) continue;
+					const hit = this.binder.resolve(t.target, t.id, m.path);
+					if (!hit || !here(hit.map.path, hit.map.index)) continue;
+					const f = this.app.vault.getAbstractFileByPath(m.path);
+					if (f instanceof TFile) outer.push({ node: to.id, key: `${m.path}#${m.index}`, tree: m.title, dir: "in", ref: new MapTarget(this.app, f, m.index), path: t.path });
+				}
+			}
+		}
+		return { inner, outer };
+	}
+
+	threadMode(): ThreadMode {
+		return THREAD_MODES.includes(this.settings.threadMode) ? this.settings.threadMode : "quiet";
+	}
+
+	setThreadMode(mode: ThreadMode) {
+		this.settings.threadMode = mode;
+		void this.saveSettings();
+	}
+
+	/** «Связать…»: мысль любой карты (кроме самой этой) — id ей, ссылка отсюда */
+	pickNodeLink(file: TFile | null, node: MapNode, doc: MapDoc): Promise<{ linktext: string; id: string; label: string } | null> {
+		const self = file ? doc.pathOf(node) : null;
+		return new Promise((resolve) => {
+			new NodePicker(
+				this,
+				async (hit) => {
+					const bid = hit.node.bid ?? (await this.binder.ensureId(hit.map.path, hit.map.index, hit.node.path));
+					const f = this.app.vault.getAbstractFileByPath(hit.map.path);
+					if (!bid || !(f instanceof TFile)) {
+						new Notice("Mappa: мысль не нашлась — карту поменяли. Попробуй ещё раз.");
+						return resolve(null);
+					}
+					this.binder.remember(bid);
+					resolve({ linktext: this.binder.linktext(f, file?.path ?? ""), id: bid, label: hit.node.chain[hit.node.chain.length - 1] ?? hit.map.title });
+				},
+				{
+					placeholder: "Связать с… — мысль любой карты",
+					filter: (h) => !(file && h.map.path === file.path && self && h.node.path.length === self.length && h.node.path.every((v, i) => v === self[i])),
+					onCancel: () => resolve(null),
+				},
+			).open();
+		});
+	}
+
 	/** связь мысли с узлом другого древа: первая ссылка [[Карта#^id]] в её тексте */
 	nodeLink(sourcePath: string, node: MapNode): { label: string; ref: MapTarget; path: number[] } | null {
 		for (const l of blockLinksOf(node.text)) {
@@ -783,6 +868,8 @@ export default class MappaPlugin extends Plugin {
 		if (isig !== this.idSig) {
 			this.idSig = isig;
 			refreshPills(this);
+			// двойники во вклейках: подлинник переименовали
+			if (!doors) for (const f of this.figures) if (f.hasIds) f.refresh();
 		}
 		for (const leaf of this.app.workspace.getLeavesOfType(MAPS_VIEW)) {
 			if (leaf.view instanceof MapsView) leaf.view.refresh(doors);

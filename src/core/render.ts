@@ -1,6 +1,7 @@
 // Отрисовка карты: карточки — блоки HTML поверх одного SVG с плавными ветками.
 // Холст ничего не знает об Obsidian: его используют и вклейка в заметке, и правка во весь экран.
 
+import { THREAD_MARK, echoLinkOf, threadLinksOf, withoutThreads } from "./binding";
 import { Dir, Fork, Look, StyleDef, Tone, effectiveStyles, resolveLook } from "./deco";
 import { glyph } from "./icons";
 import { InlineContext, renderInline, wikilinksOf } from "./inline";
@@ -31,6 +32,12 @@ export interface CanvasOptions extends InlineContext {
 	embedOf?: (target: string) => EmbedInfo | null;
 	/** начало заметки в окне: Markdown рисует плагин */
 	fillWindow?: (body: HTMLElement, target: string) => void;
+	/** двойник [[Карта#^id|…]]: нынешний текст подлинника; null — подлинник не нашёлся (0.6.4) */
+	echoOf?: (target: string, id: string) => string | null;
+	/** карточки построены заново (для слоя нитей) */
+	onBuilt?: () => void;
+	/** карточки встали на места */
+	onLaidOut?: () => void;
 }
 
 /** что за вставкой ![[…]] */
@@ -389,7 +396,9 @@ export class MapCanvas {
 		this.rootLn = make(doc.root, { branch: "", line: {}, fork: "curve" });
 		if (peekReq) this.buildPeek(peekReq.doorId, peekReq.doc);
 		if (!this.peek) this.peekAmount = 0;
-		return this.relayout();
+		const ok = this.relayout();
+		this.opts.onBuilt?.();
+		return ok;
 	}
 
 	// ── приоткрытая дверь: первые ветки вложенного древа рядом с дверью ──
@@ -571,12 +580,26 @@ export class MapCanvas {
 		if (emb) this.fillEmbed(el, emb, entry);
 		const t = d.createElement("span");
 		t.className = "mappa-text";
-		const text = depth === 0 && this.doc?.virtual ? this.doc.title : node.text;
+		let text = depth === 0 && this.doc?.virtual ? this.doc.title : node.text;
+		// двойник: двойная рамка и текст подлинника, каким он стал (0.6.4)
+		delete el.dataset.echo;
+		const echo = depth > 0 && !node.isNote && !emb ? echoLinkOf(text) : null;
+		if (echo) {
+			const now = this.opts.echoOf?.(echo.target, echo.id) ?? null;
+			el.classList.add("is-echo");
+			if (now === null) el.classList.add("is-echo-lost");
+			el.dataset.echo = `${echo.target}#^${echo.id}`;
+			text = now ?? (echo.alias || "…");
+		}
+		// нити: ссылки [[…|✦]] не видны, на карточке — звёздочка
+		const threads = !emb && !echo ? threadLinksOf(text).length : 0;
+		if (threads) text = withoutThreads(text);
 		if (emb) {
 			// строка вставки — только для правки («Изменить»); видно окно или картинку
 			t.classList.add("mappa-embed-src");
 			t.textContent = text;
-		} else if (text.trim()) renderInline(t, text, this.opts);
+		} else if (echo) renderInline(t, text.replace(/\[\[|\]\]/g, ""), this.opts);
+		else if (text.trim()) renderInline(t, text, this.opts);
 		else {
 			t.classList.add("is-empty");
 			t.textContent = " ";
@@ -592,6 +615,22 @@ export class MapCanvas {
 			}
 		}
 		el.appendChild(t);
+		if (threads) {
+			const m = d.createElement("span");
+			m.className = "mappa-thread-mark";
+			m.textContent = THREAD_MARK;
+			const label = threads === 1 ? "Нить к другой мысли" : `Нити к другим мыслям · ${threads}`;
+			m.setAttribute("aria-label", label);
+			m.title = label;
+			el.appendChild(m);
+			el.classList.add("has-threads");
+		}
+		if (echo) {
+			const m = d.createElement("span");
+			m.className = "mappa-echo-mark";
+			m.setAttribute("aria-hidden", "true");
+			el.appendChild(m);
+		}
 		// свёрнутые пояснения — значок «i» у карточки
 		const folded = node.children.filter((c) => c.isNote && c.deco.note === "folded").length;
 		if (folded) {
@@ -938,6 +977,7 @@ export class MapCanvas {
 		this.drawAreas();
 		const rebuilt = this.drawLinks();
 		if (rebuilt || !quick) this.applyFocus();
+		this.opts.onLaidOut?.();
 	}
 
 	/** где каждый блок в этой раскладке (координаты на холсте и размер холста) */

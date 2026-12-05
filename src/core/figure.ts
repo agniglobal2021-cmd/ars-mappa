@@ -18,6 +18,8 @@ export interface FigureHost {
 	/** вставка ![[…]] на карте: окно заметки или картинка (0.6.3) */
 	embedOf?(target: string): EmbedInfo | null;
 	fillWindow?(body: HTMLElement, target: string): void;
+	/** двойник [[Карта#^id|…]]: нынешний текст подлинника (0.6.4) */
+	echoOf?(target: string, id: string): string | null;
 	/** войти в древо за дверью; path — где дверь на этой карте */
 	onOpenDoor?(target: string, path: number[]): void;
 	/** «Сохранить картинкой»: PNG карты */
@@ -81,6 +83,7 @@ export class MapFigure {
 			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
 			embedOf: host.embedOf ? (t) => host.embedOf!(t) : undefined,
 			fillWindow: host.fillWindow ? (b, t) => host.fillWindow!(b, t) : undefined,
+			echoOf: host.echoOf ? (t, id) => host.echoOf!(t, id) : undefined,
 		});
 
 		// касание ловим сами и гасим touchend: иначе iPad ставит курсор в заметку рядом с вклейкой,
@@ -217,7 +220,7 @@ export class MapFigure {
 		return false;
 	}
 
-	/** есть ли на карте узлы с id или ссылки — им нужен свежий индекс */
+	/** есть ли на карте узлы с id или ссылки — им нужен свежий индекс (двойники, нити) */
 	get hasIds(): boolean {
 		for (const n of this.doc.walk()) if (n.bid || n.text.includes("[[")) return true;
 		return false;

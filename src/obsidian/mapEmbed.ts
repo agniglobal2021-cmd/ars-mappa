@@ -63,6 +63,7 @@ export class MapEmbed {
 			doorOf: (t) => p.doorInfo(t, at),
 			embedOf: (t) => p.attacher.info(t, at),
 			fillWindow: (b, t) => p.attacher.fill(b, t, at),
+			echoOf: (t, id) => p.echoText(t, id, at),
 			onOpenDoor: (t, sub) => void p.openDoorFrom(file, map.index, full, path.concat(sub), t),
 		});
 		this.mappa.fig = fig;

@@ -1851,7 +1851,7 @@ body.ars-no-grain .mappa-grain { display: none; }
 }
 .mappa-editor.has-sheet .mappa-why { display: none; }
 
-/* на iPhone справа внизу стоит квадратик «Задачи» — подсказка его не заходит под него */
+/* на iPhone справа внизу стоит квадратик «Узел» — подсказка его не заходит под него */
 .is-phone .mappa-hint { right: 60px; }
 
 /* ───────────── приоткрытая дверь (0.6.2): первые ветки вложенного древа рядом с дверью ───────────── */
@@ -2177,3 +2177,110 @@ body.ars-no-grain .mappa-grain { display: none; }
 .mappa-collect-buttons { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .mappa-collect-buttons button { min-height: 44px; }
 .mappa-collect-note { color: var(--text-muted); font-size: .9em; }
+
+/* ───────────── двойники и нити (0.6.4) ───────────── */
+
+/* двойник: двойная рамка — та же мысль, что живёт в другом месте; текст — подлинника */
+.mappa-node.is-echo { box-shadow: 0 0 0 3px var(--mappa-page), 0 0 0 4px var(--mappa-frame) !important; }
+.mappa-node.is-echo.is-selected { box-shadow: 0 0 0 3px var(--mappa-page), 0 0 0 4px var(--mappa-accent) !important; }
+.mappa-node.is-echo-lost .mappa-text { opacity: .55; text-decoration: line-through dotted; }
+.mappa-echo-mark { display: none; }
+
+/* звёздочка нити: у своих нитей и у тех, куда ведут чужие */
+.mappa-thread-mark {
+	position: absolute;
+	top: -10px;
+	right: -8px;
+	font-size: 15px;
+	font-weight: 700;
+	line-height: 1;
+	padding: 1px 2px;
+	color: var(--mappa-thread, #c9a227);
+	background-color: var(--mappa-page);
+	pointer-events: none;
+}
+.mappa-thread-mark.is-in { opacity: .7; }
+
+/* слой нитей — поверх карты, в координатах экрана; касания проходят сквозь, кроме плашек */
+.mappa-threads {
+	--mappa-thread: #c9a227;
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+	pointer-events: none;
+	overflow: hidden;
+}
+.mappa-threads-svg { position: absolute; left: 0; top: 0; overflow: visible; }
+.mappa-thread {
+	fill: none;
+	stroke: var(--mappa-muted);
+	stroke-width: 1.4;
+	stroke-dasharray: 5 4;
+	opacity: .45;
+	transition: opacity .15s;
+}
+.mappa-threads.is-bright .mappa-thread { stroke: var(--mappa-ink); opacity: .8; stroke-width: 1.6; }
+.mappa-thread.is-hot { stroke: var(--mappa-thread) !important; opacity: 1 !important; stroke-width: 2.2 !important; stroke-dasharray: 6 3; }
+.mappa-thread.is-dim { opacity: .18 !important; }
+.mappa-thread-arrow { fill: var(--mappa-muted); }
+.mappa-thread-both {
+	fill: var(--mappa-muted);
+	font: 700 14px var(--font-interface);
+	text-anchor: middle;
+	dominant-baseline: central;
+	paint-order: stroke;
+	stroke: var(--mappa-page);
+	stroke-width: 4px;
+	opacity: .7;
+}
+.mappa-threads.is-bright .mappa-thread-both { fill: var(--mappa-ink); opacity: 1; }
+.mappa-thread-both.is-hot { fill: var(--mappa-thread); opacity: 1; }
+.mappa-thread-both.is-dim { opacity: .25; }
+.mappa-thread-arrow.is-hot { fill: var(--mappa-thread); }
+.mappa-threads.is-bright .mappa-thread-arrow.is-plain { fill: var(--mappa-ink); }
+.mappa-threads.is-hidden .mappa-threads-svg,
+.mappa-threads.is-hidden .mappa-thread-plaques { display: none; }
+.mappa-thread-plaques { position: absolute; inset: 0; }
+.mappa-thread-plaque {
+	position: absolute;
+	right: 8px;
+	height: 30px;
+	max-width: min(170px, 42%);
+	margin: 0;
+	padding: 0 10px;
+	box-sizing: border-box;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-family: var(--font-interface);
+	font-size: 12.5px;
+	font-weight: 700;
+	line-height: 1;
+	color: var(--mappa-ink);
+	background-color: var(--mappa-btn) !important;
+	border: 1px dashed var(--mappa-frame);
+	border-radius: 0;
+	box-shadow: none !important;
+	pointer-events: auto;
+	cursor: pointer;
+	touch-action: manipulation;
+	opacity: .8;
+}
+.mappa-threads.is-bright .mappa-thread-plaque { opacity: 1; border-style: solid; }
+.mappa-thread-plaque.is-hot { opacity: 1; border: 2px solid var(--mappa-thread); color: var(--mappa-ink); }
+.mappa-thread-plaque.is-dim { opacity: .4; }
+.mappa-editor.is-flying .mappa-threads,
+.mappa-editor.is-keyboard .mappa-thread-plaques { visibility: hidden; }
+
+/* «Связи»: тихо / ярко / спрятать — в правом верхнем углу карты, только если нити есть */
+.mappa-btn.mappa-threads-btn {
+	position: absolute;
+	top: 10px;
+	right: 10px;
+	z-index: 4;
+	height: 32px;
+	min-height: 32px;
+	padding: 0 10px;
+	font-size: 12.5px;
+}
+.mappa-editor.is-keyboard .mappa-threads-btn { display: none !important; }

@@ -1,6 +1,6 @@
 // Карты в тексте заметки — для указателя: центр, размер, ссылки, тексты мыслей, отдельная ли это заметка-карта.
 
-import { chainOf } from "./binding";
+import { chainOf, threadLinksOf } from "./binding";
 import { plainText, wikilinksOf } from "./inline";
 import { MapBlock, findMapBlocks, headingAbove, parseList, splitLines } from "./parse";
 import { MapProps, mapProps } from "./props";
@@ -18,6 +18,8 @@ export interface IndexedMap {
 	count: number;
 	/** ссылки [[…]] в мыслях и где они */
 	links: { target: string; path: number[] }[];
+	/** нити [[Карта#^id|✦]] в мыслях и где они (0.6.4) */
+	threads: { target: string; id: string; path: number[] }[];
 	/** тексты мыслей без разметки — для поиска */
 	texts: { path: number[]; text: string }[];
 	/** строки списка карты — для миниатюры */
@@ -73,6 +75,7 @@ export function indexText(path: string, basename: string, text: string, useTab: 
 		const links: IndexedMap["links"] = [];
 		const texts: IndexedMap["texts"] = [];
 		const nodes: IndexedNode[] = [];
+		const threads: IndexedMap["threads"] = [];
 		let count = 0;
 		for (const n of doc.walk()) {
 			if (n.isRoot && doc.virtual) continue;
@@ -82,8 +85,9 @@ export function indexText(path: string, basename: string, text: string, useTab: 
 			if (!n.isNote && n.srcLine >= 0) nodes.push({ path, line: b.startLine + n.srcLine, bid: n.bid, chain: chainOf(doc, n) });
 			if (n.isRoot) continue;
 			for (const l of wikilinksOf(n.text)) links.push({ target: l.target, path });
+			for (const t of threadLinksOf(n.text)) threads.push({ target: t.target, id: t.id, path });
 		}
-		return { path, index: b.index, title: plainText(doc.rootLabel()) || heading, heading, count, links, texts, src, standalone, nodes, props };
+		return { path, index: b.index, title: plainText(doc.rootLabel()) || heading, heading, count, links, threads, texts, src, standalone, nodes, props };
 	});
 }
 
