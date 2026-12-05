@@ -15,6 +15,45 @@ export function bodyLines(text: string): string[] {
 	return lines;
 }
 
+/** чек-лист заметки: сколько пунктов отмечено и сколько всего (код в ``` не считаем) */
+export function checklistOf(text: string): { done: number; total: number } {
+	let done = 0;
+	let total = 0;
+	let fence = false;
+	for (const line of bodyLines(text)) {
+		if (/^[ \t]*(```|~~~)/.test(line)) {
+			fence = !fence;
+			continue;
+		}
+		if (fence) continue;
+		const m = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\[(.)\](?:[ \t]|$)/.exec(line);
+		if (!m) continue;
+		total++;
+		if (m[1] !== " ") done++;
+	}
+	return { done, total };
+}
+
+/** «3/5» в шапке окна заметки, если в ней есть чек-лист; нет чек-листа — убрать */
+export function setChecklist(body: HTMLElement, text: string) {
+	const head = body.parentElement?.querySelector<HTMLElement>(":scope > .mappa-win-head");
+	if (!head) return;
+	const c = checklistOf(text);
+	let el = head.querySelector<HTMLElement>(":scope > .mappa-win-count");
+	if (!c.total) {
+		el?.remove();
+		return;
+	}
+	if (!el) {
+		el = head.ownerDocument.createElement("span");
+		el.className = "mappa-win-count";
+		head.appendChild(el);
+	}
+	el.textContent = `${c.done}/${c.total}`;
+	el.classList.toggle("is-done", c.done === c.total);
+	el.setAttribute("aria-label", `Отмечено ${c.done} из ${c.total}`);
+}
+
 export interface PreviewLine {
 	kind: "h" | "li" | "task" | "q" | "p";
 	text: string;

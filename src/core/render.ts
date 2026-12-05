@@ -23,8 +23,6 @@ export interface CanvasOptions extends InlineContext {
 	interactive: boolean;
 	/** ведёт ли ссылка [[…]] в отдельное древо */
 	doorOf?: (target: string) => DoorInfo | null;
-	/** открытые задачи у карточек — по ветке (id карточки → число) */
-	taskCounts?: (doc: MapDoc) => Map<number, number>;
 	/** холст снова на экране, а пересборка ждёт: сделать её самому (с привязкой вида), иначе холст пересоберётся сам */
 	onShown?: () => void;
 	/** холст сам разложил карту заново (догрузилась картинка) */
@@ -197,8 +195,6 @@ export class MapCanvas {
 	selectedId: number | null = null;
 	/** «Фокус»: эта карточка, её ветка и путь к центру яркие, остальное приглушено */
 	focusId: number | null = null;
-	/** открытые задачи по веткам — считаются при пересборке */
-	private counts: Map<number, number> | null = null;
 	/** пересборка не удалась: холст был скрыт (вкладка в фоне) и мерить было нечего; сделать, когда он появится */
 	private stale = false;
 	/** документ, по которому построены нынешние карточки */
@@ -281,7 +277,7 @@ export class MapCanvas {
 			this.dropAll();
 			return false;
 		}
-		const was = { entries: this.entries, root: this.rootLn, styles: this.styles, counts: this.counts, peek: this.peek };
+		const was = { entries: this.entries, root: this.rootLn, styles: this.styles, peek: this.peek };
 		const keepOld = was.entries.size > 0 && this.builtDoc === doc;
 		// приоткрытое древо живёт и после пересборки: оно строится заново вместе с карточками
 		const peekReq = this.peek ? { doorId: this.peek.doorId, doc: this.peek.doc } : null;
@@ -314,7 +310,6 @@ export class MapCanvas {
 			this.entries = was.entries;
 			this.rootLn = was.root;
 			this.styles = was.styles;
-			this.counts = was.counts;
 			this.peek = was.peek;
 		} else {
 			// откатываться не к чему (первая сборка или другой документ): старое убираем, чтобы чужие линии не торчали
@@ -382,7 +377,6 @@ export class MapCanvas {
 	/** построить карточки по документу и разложить */
 	private build(doc: MapDoc, peekReq: { doorId: number; doc: MapDoc } | null): boolean {
 		this.styles = effectiveStyles(doc.styles);
-		this.counts = this.opts.taskCounts?.(doc) ?? null;
 		const make = (node: MapNode, inherited: Inherited): LNode => {
 			const { entry, next } = this.makeEntry(node, inherited);
 			const ln = entry.ln;
@@ -530,11 +524,6 @@ export class MapCanvas {
 	}
 
 	/** как выглядит мысль: стиль и своё оформление */
-	/** открытые задачи ветки этой карточки */
-	taskCountOf(id: number): number {
-		return this.counts?.get(id) ?? 0;
-	}
-
 	lookOf(node: MapNode, peek = !!this.entries.get(node.id)?.peek): Look {
 		// у приоткрытого древа свои стили — те, что в его заметке
 		return resolveLook(node.deco, peek && this.peek ? this.peek.styles : this.styles);
@@ -628,17 +617,6 @@ export class MapCanvas {
 			b.title = label;
 			el.appendChild(b);
 		}
-		// открытые задачи ветки — счётчик в углу карточки
-		const tasks = node.isNote ? 0 : (this.counts?.get(node.id) ?? 0);
-		if (tasks > 0) {
-			const b = d.createElement("span");
-			b.className = "mappa-tasks";
-			b.textContent = String(tasks);
-			const label = `Открытых задач в ветке: ${tasks}`;
-			b.setAttribute("aria-label", label);
-			b.title = label;
-			el.appendChild(b);
-		}
 		const branches = node.children.filter((c) => !c.isNote);
 		if (depth > 0 && branches.length && (this.opts.interactive || node.collapsed)) {
 			const f = d.createElement("span");
@@ -716,11 +694,12 @@ export class MapCanvas {
 		el.appendChild(head);
 		const body = d.createElement("span");
 		body.className = "mappa-win-body";
+		// сначала в окно, потом заполнить: «3/5» ставится в шапку рядом
+		el.appendChild(body);
 		if (!info) {
 			el.classList.add("is-missing");
 			body.textContent = "Такой заметки нет";
 		} else if (this.opts.fillWindow) this.opts.fillWindow(body, emb.target);
-		el.appendChild(body);
 		el.setAttribute("aria-label", `Заметка «${title}»`);
 	}
 

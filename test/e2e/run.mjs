@@ -2087,30 +2087,26 @@ console.log("18. 0.5.1: «Сохранить картинкой» у вклей�
 	await ctx.close();
 }
 
-// ── 19. 0.6.0: привязка — id узлов, «Задача отсюда», счётчики, «Привязать к…», плашки, «В древо» ──
+// ── 19. 0.6.0: привязка — id узлов, «Узел», ссылка на узел, «Привязать к…», плашки, «В древо» (задачи убраны в 0.6.4) ──
 const BIND_VAULT = {
 	"03 Resources/Карты/Путь воина.md": "%% карта %%\n- Путь воина\n\t- Тело\n\t\t- Противостояние\n\t\t\t- Бокс\n\t\t\t- Борьба\n\t\t- [[Фехтование]]\n\t- Дух\n",
 	"03 Resources/Карты/Фехтование.md": "%% карта %%\n- Фехтование\n\t- Мейер\n\t- Лихтенауэр\n",
-	"06 Other/Templates/Шаблон ежедневной заметки.md": "# {{title}}\n\n## Задачи\n\n## Заметки\n",
 	"Тренировка.md": "# Тренировка\n\nПробежка утром\n- [ ] размяться\n",
 };
-const DAILY = "04 Personal/Daily Notes/03 декабря 2026.md";
+const DAILY = "Дневник.md";
 const MAP_PATH = "03 Resources/Карты/Путь воина.md";
 /** вся карта активной вкладки на экране */
+/** лист узла с 0.6.4: без задач */
+const SHEET_ITEMS = ["✕", "Заметку…", "Новую заметку…", "Картинку…", "Скопировать ссылку"];
 const fitTab = async (page) => {
 	await page.evaluate(() => window.app.workspace.activeLeaf.view.mappa?.session?.editor?.fit(false));
 	await page.waitForTimeout(60);
 };
-const badge = (page, text) =>
-	page.evaluate((t) => {
-		const n = [...document.querySelectorAll(".mappa-map-view .mappa-node")].find((x) => x.querySelector(".mappa-text")?.textContent === t);
-		return n?.querySelector(".mappa-tasks")?.textContent ?? null;
-	}, text);
 for (const [device, theme] of [
 	["ipad", "light"],
 	["iphone", "dark"],
 ]) {
-	console.log(`19. 0.6.0: привязка — задача отсюда, счётчики, «Привязать к…», плашки, «В древо» (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	console.log(`19. 0.6.0: привязка — «Узел», ссылка на узел, «Привязать к…», плашки, «В древо» (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
 	const d = devices[device];
 	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true });
 	const page = await ctx.newPage();
@@ -2126,28 +2122,29 @@ for (const [device, theme] of [
 	await page.waitForTimeout(200);
 	await fitTab(page);
 
-	// кнопка «Задачи» внизу есть и все кнопки помещаются
+	// кнопка «Узел» внизу есть и все кнопки помещаются; «Задачи» больше нет
 	const bottom = await page.evaluate(() => {
 		const bar = document.querySelector(".mappa-map-view .mappa-bottom").getBoundingClientRect();
 		const bs = [...document.querySelectorAll(".mappa-map-view .mappa-bottom .mappa-btn")].filter((b) => getComputedStyle(b).position !== "absolute");
 		return {
-			has: !!document.querySelector(".mappa-map-view .mappa-tasks-btn"),
+			has: !!document.querySelector(".mappa-map-view .mappa-node-btn"),
+			tasks: [...document.querySelectorAll(".mappa-map-view .mappa-btn")].some((b) => b.textContent === "Задачи"),
 			fit: bs.every((b) => {
 				const r = b.getBoundingClientRect();
 				return r.left >= bar.left && r.right <= bar.right && b.scrollWidth <= b.clientWidth + 1 && r.height >= 38;
 			}),
 		};
 	});
-	eq(bottom, { has: true, fit: true }, "кнопка «Задачи» есть, все кнопки внизу помещаются");
+	eq(bottom, { has: true, tasks: false, fit: true }, "кнопка «Узел» есть, «Задачи» нет, все кнопки внизу помещаются");
 	if (device === "iphone") {
 		await tapNode(page, "Бокс");
 		const fl = await page.evaluate(() => {
-			const b = document.querySelector(".mappa-map-view .mappa-tasks-btn").getBoundingClientRect();
+			const b = document.querySelector(".mappa-map-view .mappa-node-btn").getBoundingClientRect();
 			const vp = document.querySelector(".mappa-map-view .mappa-viewport").getBoundingClientRect();
 			return { shown: b.width >= 44 && b.height >= 44, inside: b.right <= vp.right && b.bottom <= vp.bottom && b.top >= vp.top };
 		});
-		eq(fl, { shown: true, inside: true }, "на iPhone «Задачи» — квадратик в углу карты, когда карточка выбрана");
-		await tapSel(page, ".mappa-map-view .mappa-tasks-btn");
+		eq(fl, { shown: true, inside: true }, "на iPhone «Узел» — квадратик в углу карты, когда карточка выбрана");
+		await tapSel(page, ".mappa-map-view .mappa-node-btn");
 		await page.waitForTimeout(80);
 		eq(await page.evaluate(() => document.querySelector(".mappa-sheet .mappa-sheet-title")?.textContent ?? null), "Бокс", "касание квадратика — лист узла");
 		await tapSel(page, ".mappa-sheet-close");
@@ -2166,30 +2163,32 @@ for (const [device, theme] of [
 		selected: document.querySelector(".mappa-map-view .mappa-node.is-selected .mappa-text")?.textContent ?? null,
 		dragged: !!document.querySelector(".mappa-node.is-dragging"),
 	}));
-	eq(
-		sheet,
-		{ title: "Бокс", items: ["✕", "Задача отсюда", "Задачи ветки", "Скопировать ссылку", "Заметку…", "Новую заметку…", "Картинку…"], selected: "Бокс", dragged: false },
-		"долгое касание карточки — лист узла (с 0.6.3 и «Прикрепить»), карточка не уехала",
-	);
+	eq(sheet, { title: "Бокс", items: SHEET_ITEMS, selected: "Бокс", dragged: false }, "долгое касание карточки — лист узла без задач, карточка не уехала");
 	const big = await page.evaluate(() => [...document.querySelectorAll(".mappa-sheet .mappa-btn, .mappa-sheet input")].every((b) => b.getBoundingClientRect().height >= 44));
-	check(big, "кнопки и поле листа — не ниже 44 точек");
+	check(big, "кнопки листа — не ниже 44 точек");
 	await page.screenshot({ path: path.join(out, `19-sheet-${device}-${theme}.png`) });
 
-	// «Задача отсюда»: id узла — в карту, строка задачи — в ежедневную заметку по шаблону
-	await tapSel(page, ".mappa-sheet-input");
-	await page.keyboard.type("купить перчатки");
-	await tapText(page, ".mappa-sheet .mappa-btn", "Задача отсюда");
-	await page.waitForFunction((p) => !!window.fileText(p), DAILY, { timeout: 3000 }).catch(() => {});
+	// «Скопировать ссылку»: id узла — в карту, ссылка — в буфер
+	await page.evaluate(() => {
+		window.__clip = null;
+		navigator.clipboard.writeText = async (t) => {
+			window.__clip = t;
+		};
+	});
+	await tapText(page, ".mappa-sheet .mappa-btn", "Скопировать ссылку");
 	await page.waitForTimeout(700);
 	const mapText = await page.evaluate((p) => window.fileText(p), MAP_PATH);
 	const id = /\t\t\t- Бокс \^([a-z][a-z0-9]{5})\n/.exec(mapText)?.[1] ?? null;
 	check(!!id, `у «Бокс» в карте — id в конце строки (${JSON.stringify(mapText)})`);
-	eq(await page.evaluate((p) => window.fileText(p), DAILY), `# 03 декабря 2026\n\n## Задачи\n- [ ] купить перчатки [[Путь воина#^${id}|Бокс]]\n\n## Заметки\n`, "ежедневная заметка создана по шаблону, задача — в разделе «Задачи»");
+	eq(await page.evaluate(() => window.__clip), `[[Путь воина#^${id}|Бокс]]`, "в буфере — ссылка на узел");
 	check(!(await page.evaluate(() => !!document.querySelector(".mappa-sheet"))), "лист закрылся");
-	eq(await page.evaluate(() => document.querySelector(".mappa-map-view .mappa-hint")?.textContent), "Задача в «03 декабря 2026»", "подсказка внизу: куда легла задача");
-	await page.waitForFunction(() => !!document.querySelector(".mappa-map-view .mappa-tasks"), null, { timeout: 3000 }).catch(() => {});
-	eq(await Promise.all(["Бокс", "Противостояние", "Тело", "Путь воина", "Борьба", "Дух"].map((t) => badge(page, t))), ["1", "1", "1", "1", null, null], "счётчик открытых задач — у узла и вверх по ветке, на карте узлов не прибавилось");
-	eq(await page.evaluate(() => document.querySelectorAll(".mappa-map-view .mappa-node").length), 7, "задача не добавила карточек");
+	eq(await page.evaluate(() => document.querySelectorAll(".mappa-map-view .mappa-node").length), 7, "карточек не прибавилось");
+	await page.evaluate(
+		([p, l]) => window.app.vault.create(p, `# Дневник\n\n- [ ] купить перчатки ${l}\n`),
+		[DAILY, `[[Путь воина#^${id}|Бокс]]`],
+	);
+	await page.waitForTimeout(500);
+	eq(await page.evaluate(() => document.querySelectorAll(".mappa-map-view .mappa-tasks").length), 0, "чек-лист в заметке не рисует счётчиков на карте");
 
 	// «Привязать к…» из заметки: недавние сверху, поиск, узел без id получает id в своей карте
 	await page.evaluate(() => window.bindLine("Тренировка.md", 3));
@@ -2205,34 +2204,6 @@ for (const [device, theme] of [
 	const mid = /\t- Мейер \^([a-z][a-z0-9]{5})\n/.exec(fen)?.[1] ?? null;
 	check(!!mid, `«Мейер» получил id в своей карте (${JSON.stringify(fen)})`);
 	eq((await page.evaluate(() => window.fileText("Тренировка.md"))).split("\n")[3], `- [ ] размяться [[Фехтование#^${mid}|Мейер]]`, "ссылка на узел — в конце строки");
-	await page.waitForTimeout(400);
-	eq(await Promise.all(["Фехтование", "Тело", "Путь воина"].map((t) => badge(page, t))), ["1", "2", "2"], "дверь считает задачи древа за ней");
-
-	// касание счётчика — задачи ветки; «Сделано» закрывает задачу в заметке
-	await tapSel(page, ".mappa-map-view .mappa-node.is-l1 .mappa-tasks");
-	await page.waitForTimeout(100);
-	const list = await page.evaluate(() => [...document.querySelectorAll(".mappa-sheet-task")].map((r) => [r.querySelector(".mappa-sheet-task-text").textContent, r.querySelector(".mappa-sheet-task-where").textContent]));
-	eq(
-		[...list].sort(),
-		[
-			["купить перчатки", "03 декабря 2026 · Противостояние › Бокс"],
-			["размяться", "Тренировка · Фехтование › Мейер"],
-		],
-		"касание счётчика — открытые задачи ветки, с заметкой и путём",
-	);
-	await page.screenshot({ path: path.join(out, `19-tasks-${device}-${theme}.png`) });
-	const doneIdx = list.findIndex((r) => r[0] === "купить перчатки");
-	await page.evaluate((i) => {
-		const b = document.querySelectorAll(".mappa-sheet-check")[i].getBoundingClientRect();
-		window.__chk = { x: b.left + b.width / 2, y: b.top + b.height / 2 };
-	}, doneIdx);
-	const chk = await page.evaluate(() => window.__chk);
-	await page.touchscreen.tap(chk.x, chk.y);
-	await page.waitForTimeout(700);
-	check((await page.evaluate((p) => window.fileText(p), DAILY)).includes(`- [x] купить перчатки [[Путь воина#^${id}|Бокс]]`), "«Сделано» отмечает задачу в ежедневной заметке");
-	eq(await Promise.all(["Бокс", "Тело"].map((t) => badge(page, t))), [null, "1"], "сделанная задача ушла из счётчиков");
-	await tapSel(page, ".mappa-sheet-close");
-	await page.waitForTimeout(60);
 
 	// плашка пути в режиме чтения: касание открывает карту на узле
 	await page.evaluate(async () => {
@@ -2277,7 +2248,7 @@ for (const [device, theme] of [
 	await page.waitForTimeout(700);
 	const grown = await page.evaluate((p) => ({ tree: window.fileText("03 Resources/Карты/Противостояние.md"), daily: window.fileText(p), map: window.fileText("03 Resources/Карты/Путь воина.md") }), DAILY);
 	eq(grown.tree, `%% карта %%\n- Противостояние\n\t- Бокс ^${id}\n\t- Борьба\n`, "в новом древе узел с тем же id");
-	check(grown.daily.includes(`[[Противостояние#^${id}|Бокс]]`), "ссылка в ежедневной заметке переписана на новое древо");
+	check(grown.daily.includes(`[[Противостояние#^${id}|Бокс]]`), "ссылка в заметке переписана на новое древо");
 	check(!grown.map.includes(`^${id}`), "у двери в прежней карте id нет — он уехал с веткой");
 	await tapButton(page, "Отменить");
 	await page.waitForTimeout(900);
@@ -2529,12 +2500,11 @@ for (const [device, theme] of [
 	const before = await bgProbe(page);
 	eq([before.n, before.unset, before.distinct, before.paths, before.stale], [6, 0, 6, 5, false], "карта открыта: 6 карточек на своих местах, 5 линий");
 
-	// вкладка ушла на задний план; пока её не видно, указатель сообщил, что двери и задачи поменялись
+	// вкладка ушла на задний план; пока её не видно, указатель сообщил, что двери поменялись
 	await bgHide(page);
 	await page.evaluate(() => {
 		const ed = window.app.workspace.activeLeaf.view.mappa.session.editor;
 		ed.refreshDoors();
-		ed.refreshTasks();
 	});
 	let mid = await bgProbe(page);
 	eq(mid.spots, before.spots, "пока вкладка скрыта, карточки стоят где стояли (не сбились в кучу)");
@@ -3067,7 +3037,7 @@ const mergeFiles = (page) => page.evaluate(([a, b, c]) => ({ path: window.fileTe
 const realCards = (page) =>
 	page.evaluate(() => [...window.app.workspace.activeLeaf.containerEl.querySelectorAll(".mappa-viewport > .mappa-stage > .mappa-node:not(.is-peek) .mappa-text")].map((n) => n.textContent));
 const openDoorSheet = async (page) => {
-	await tapButton(page, "Задачи");
+	await tapButton(page, "Узел");
 	await page.waitForSelector(".mappa-sheet");
 };
 const sheetInfo = (page) =>
@@ -3301,7 +3271,7 @@ const waitNestedGone = (page, file = MERGE_NESTED) => page.waitForFunction((p) =
 	await page.evaluate(() => [...window.plugin.sessions][0]?.editor?.fit(false));
 	await tapNode(page, DOOR_NAME);
 	await page.waitForTimeout(500);
-	await tapButton(page, "Задачи");
+	await tapButton(page, "Узел");
 	await page.waitForSelector(".mappa-sheet");
 	eq((await sheetInfo(page)).merge?.disabled, false, "у двери в карте внутри заметки «Влить древо сюда» доступна");
 	await tapSel(page, ".mappa-sheet-merge");
@@ -3346,7 +3316,7 @@ const waitNestedGone = (page, file = MERGE_NESTED) => page.waitForFunction((p) =
 	const { page, ctx, errors } = await mergeOpen("iphone", "dark", MERGE_VAULT, MERGE_FILE);
 	await tapTab(page, DOOR_NAME);
 	await page.waitForTimeout(500);
-	await tapSel(page, ".mappa-map-view .mappa-tasks-btn");
+	await tapSel(page, ".mappa-map-view .mappa-node-btn");
 	await page.waitForSelector(".mappa-sheet");
 	const fit = () =>
 		page.evaluate(() => {
@@ -3627,7 +3597,7 @@ for (const [device, theme] of [
 	console.log("25. 0.6.3: «Прикрепить» из листа узла — заметку, новую заметку, картинку (iPad, светлая)");
 	const { page, ctx, errors } = await appOpen("ipad", "light", { ...WORK_VAULT, "Идеи по мерчу.md": "# Идеи по мерчу\n\n- нашивки\n" }, WORK_FILE);
 	await tapTab(page, "Идеи");
-	await tapButton(page, "Задачи");
+	await tapButton(page, "Узел");
 	await page.waitForSelector(".mappa-sheet");
 	const sheet = await page.evaluate(() => ({
 		label: document.querySelector(".mappa-sheet-label")?.textContent,
@@ -3650,7 +3620,7 @@ for (const [device, theme] of [
 	eq(await page.evaluate(() => window.notices.slice(-1)[0] ?? document.querySelector(".mappa-hint")?.textContent), await page.evaluate(() => window.notices.slice(-1)[0] ?? "Прикреплено: «Идеи по мерчу»"), "сообщение о прикреплённом");
 	// новую заметку
 	await tapTab(page, "Идеи");
-	await tapButton(page, "Задачи");
+	await tapButton(page, "Узел");
 	await page.waitForSelector(".mappa-sheet");
 	await tapText(page, ".mappa-sheet-attach .mappa-btn", "Новую заметку…");
 	await page.waitForSelector(".mappa-sheet .mappa-sheet-input");
@@ -3665,7 +3635,7 @@ for (const [device, theme] of [
 	eq(blank && (await page.evaluate(() => [...document.querySelectorAll(".mappa-win-empty")].map((x) => x.textContent))), ["Пусто — открой и пиши"], "пустая заметка — подсказка в окне");
 	// картинку из «Файлов»
 	await tapTab(page, "Заказы");
-	await tapButton(page, "Задачи");
+	await tapButton(page, "Узел");
 	await page.waitForSelector(".mappa-sheet");
 	const b64 = await makePng(page, 2400, 1200, "#2f5fb5");
 	const chooser = page.waitForEvent("filechooser");
@@ -3875,6 +3845,87 @@ for (const [device, theme] of [
 	st = await boardState(page);
 	eq([st.nav, st.folders, st.tiles.length], [null, ["Магия·1 карта", "＋"], 4], "коллекция удалена, все четыре карты на месте");
 	check(!/коллекции|закреплено/.test(await fm(page, "Путь воина")) && (await fm(page, "Путь воина")).endsWith("%% карта %%\n- Путь воина\n\t- Тело\n\t- Дух\n"), "у заметки не осталось свойств коллекции и закрепления, карта цела");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 27. 0.6.4: «Карты» (⌂) вверху, «3/5» в шапке окна заметки ──
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`27. 0.6.4: «Карты» вверху, чек-лист в шапке окна (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const { page, ctx, errors } = await appOpen(device, theme, WORK_VAULT, WORK_FILE);
+	const top = await page.evaluate(() => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		const bar = c.querySelector(".mappa-top").getBoundingClientRect();
+		const bs = [...c.querySelectorAll(".mappa-top-btn")];
+		const title = c.querySelector(".mappa-title");
+		return {
+			first: bs[0]?.getAttribute("aria-label") ?? null,
+			fit: bs.every((b) => {
+				const r = b.getBoundingClientRect();
+				return r.left >= bar.left && r.right <= bar.right && r.width >= 34 && r.height >= 38;
+			}),
+			title: title.getBoundingClientRect().width >= 60,
+		};
+	});
+	eq(top, { first: "Все карты", fit: true, title: true }, "вверху первой — «Карты», все значки помещаются, название видно");
+	const head = await page.evaluate(() => {
+		const w = [...document.querySelectorAll(".mappa-map-view .mappa-node.is-window")].find((n) => n.querySelector(".mappa-win-title")?.textContent === "Текущие заказы");
+		const c = w?.querySelector(".mappa-win-count");
+		return c ? { text: c.textContent, label: c.getAttribute("aria-label"), inHead: c.parentElement.classList.contains("mappa-win-head") } : null;
+	});
+	eq(head, { text: "1/2", label: "Отмечено 1 из 2", inHead: true }, "в шапке окна — сколько пунктов чек-листа отмечено");
+	await page.screenshot({ path: path.join(out, `27-top-${device}-${theme}.png`) });
+	// отметили пункт в заметке — окно на карте обновилось
+	await page.evaluate(async (p) => {
+		const f = window.app.vault.getAbstractFileByPath(p);
+		await window.app.vault.modify(f, window.fileText(p).replace("- [ ] Puffco", "- [x] Puffco"));
+	}, ORDERS_FILE);
+	await page.waitForTimeout(900);
+	eq(
+		await page.evaluate(() => [...document.querySelectorAll(".mappa-map-view .mappa-win-count")].map((c) => [c.textContent, c.classList.contains("is-done")])),
+		[["2/2", true]],
+		"отметили пункт в заметке — в окне «2/2», всё сделано — тише",
+	);
+	// «Карты» — дашборд в этой же вкладке, правка сохранена
+	await tapButton(page, "Все карты");
+	await page.waitForFunction(() => window.app.workspace.activeLeaf.view.getViewType() === "mappa-maps", null, { timeout: 4000 }).catch(() => {});
+	await page.waitForSelector(".mappa-board .mappa-tile", { timeout: 5000 }).catch(() => {});
+	await page.waitForTimeout(300);
+	const home = await page.evaluate(() => ({
+		type: window.app.workspace.activeLeaf.view.getViewType(),
+		tiles: [...document.querySelectorAll(".mappa-board .mappa-tile-title, .mappa-board .mappa-tile .mappa-tile-name")].map((t) => t.textContent).filter(Boolean).length > 0 || document.querySelectorAll(".mappa-board .mappa-tile").length > 0,
+		mapViews: document.querySelectorAll(".mappa-map-view .mappa-editor").length,
+	}));
+	eq(home, { type: "mappa-maps", tiles: true, mapViews: 0 }, "«Карты» открывает дашборд со всеми картами в этой же вкладке");
+	await page.screenshot({ path: path.join(out, `27-home-${device}-${theme}.png`) });
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// окно правки поверх заметки: «Карты» закрывает его и открывает дашборд
+{
+	console.log("27. 0.6.4: «Карты» из окна правки (iPad, светлая)");
+	const { page, ctx, errors } = await appOpen("ipad", "light", { ...WORK_VAULT, "Мысли.md": "# Мысли\n\n%% карта %%\n- Мысли\n\t- Одна\n" }, null);
+	await page.evaluate(async () => {
+		const leaf = window.app.workspace.getLeaf(false);
+		await leaf.openFile(window.app.vault.getAbstractFileByPath("Мысли.md"));
+	});
+	await page.waitForTimeout(300);
+	await page.evaluate(() => window.plugin.openEditorForFile(window.app.vault.getAbstractFileByPath("Мысли.md"), 0, window.fileText("Мысли.md")));
+	await page.waitForSelector(".mappa-modal .mappa-editor .mappa-node", { timeout: 3000 }).catch(() => {});
+	const has = await page.evaluate(() => !!document.querySelector(".mappa-modal .mappa-editor"));
+	if (has) {
+		await tapButton(page, "Все карты");
+		await page.waitForTimeout(800);
+		eq(
+			await page.evaluate(() => ({ modal: !!document.querySelector(".mappa-modal .mappa-editor"), type: window.app.workspace.activeLeaf.view.getViewType() })),
+			{ modal: false, type: "mappa-maps" },
+			"окно правки закрылось, открылся дашборд",
+		);
+	} else check(false, "окно правки открылось");
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }

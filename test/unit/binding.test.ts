@@ -2,20 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
 	appendBlockId,
 	blockLinksOf,
-	boundTasks,
-	branchCounts,
 	carryIds,
 	chainOf,
-	insertTask,
-	isOpenStatus,
 	linkLabel,
 	newBlockId,
 	nodeLink,
 	pathLabel,
 	rewriteBlockLinks,
 	rewriteBlockRefs,
-	setTaskStatus,
-	taskLine,
 } from "../../src/core/binding";
 import { indexText } from "../../src/core/catalog";
 import { importMap } from "../../src/core/importer";
@@ -113,12 +107,10 @@ describe("новый id", () => {
 	});
 });
 
-describe("ссылки и задачи", () => {
-	it("ссылка на узел и строка задачи", () => {
+describe("ссылки на узлы", () => {
+	it("ссылка на узел", () => {
 		expect(nodeLink("Путь воина", "box001", "**Бокс** | [x]")).toBe("[[Путь воина#^box001|Бокс x]]");
 		expect(linkLabel("")).toBe("узел");
-		expect(taskLine("", "[[К#^a|Б]]")).toBe("- [ ] [[К#^a|Б]]");
-		expect(taskLine("  купить  перчатки ", "[[К#^a|Б]]")).toBe("- [ ] купить перчатки [[К#^a|Б]]");
 	});
 
 	it("находит блок-ссылки — вики и Markdown", () => {
@@ -127,35 +119,6 @@ describe("ссылки и задачи", () => {
 			["Путь воина", "box001", "Бокс"],
 			["03 Resources/Карты/Путь.md", "fen002", "тут"],
 		]);
-	});
-
-	it("задачи заметки со ссылками на узлы: текст без ссылки, статус", () => {
-		const note = [
-			"# 03 декабря 2026",
-			"- [ ] купить перчатки [[Путь воина#^box001|Бокс]]",
-			"- [x] сделано [[Путь воина#^box001|Бокс]]",
-			"- [ ] без узла",
-			"```",
-			"- [ ] в коде [[Путь воина#^box001]]",
-			"```",
-			"\t- [/] начал [[Путь#^fen002]] ^own1",
-		].join("\n");
-		const t = boundTasks(note);
-		expect(t.map((x) => [x.line, x.status, x.text, x.links.map((k) => k.id)])).toEqual([
-			[1, " ", "купить перчатки", ["box001"]],
-			[2, "x", "сделано", ["box001"]],
-			[7, "/", "начал", ["fen002"]],
-		]);
-		expect(t.filter((x) => isOpenStatus(x.status)).length).toBe(2);
-		expect(setTaskStatus(note, 1, true)!.split("\n")[1]).toBe("- [x] купить перчатки [[Путь воина#^box001|Бокс]]");
-		expect(setTaskStatus(note, 0, true)).toBe(null);
-	});
-
-	it("задача ложится в раздел «Задачи», а без него — в конец заметки", () => {
-		const withSection = ["# День", "## Задачи", "- [ ] старая", "", "## Заметки", "текст"].join("\n");
-		expect(insertTask(withSection, "- [ ] новая").split("\n")).toEqual(["# День", "## Задачи", "- [ ] старая", "- [ ] новая", "", "## Заметки", "текст"]);
-		expect(insertTask("# День\nтекст\n\n", "- [ ] новая")).toBe("# День\nтекст\n- [ ] новая\n");
-		expect(insertTask("", "- [ ] новая")).toBe("- [ ] новая\n");
 	});
 
 	it("переписывает ссылки на переехавшие узлы и не трогает остальные", () => {
@@ -175,7 +138,7 @@ describe("ссылки и задачи", () => {
 	});
 });
 
-describe("путь и счётчики", () => {
+describe("путь", () => {
 	it("плашка — два последних звена", () => {
 		const doc = parseList(MAP);
 		expect(chainOf(doc, doc.byPath([0, 0, 0])!)).toEqual(["Путь воина", "Тело", "Противостояние", "Бокс"]);
@@ -183,18 +146,6 @@ describe("путь и счётчики", () => {
 		expect(pathLabel(chainOf(doc, doc.root))).toBe("Путь воина");
 		const virt = parseList(["- А", "- Б"], { title: "Заголовок" });
 		expect(chainOf(virt, virt.root.children[1])).toEqual(["Заголовок", "Б"]);
-	});
-
-	it("счётчик по ветке, задача с двумя узлами одной ветки — один раз", () => {
-		const doc = parseList(MAP);
-		const tasks: Record<string, string[]> = { box001: ["d:1", "d:2"], fen002: ["d:2", "d:3"] };
-		const counts = branchCounts(doc, (n) => (n.bid ? (tasks[n.bid] ?? []) : []));
-		const id = (p: number[]) => doc.byPath(p)!.id;
-		expect(counts.get(id([0, 0, 0]))).toBe(2);
-		expect(counts.get(id([0, 0, 1]))).toBe(2);
-		expect(counts.get(id([0, 0]))).toBe(3);
-		expect(counts.get(doc.root.id)).toBe(3);
-		expect(counts.has(id([1]))).toBe(false);
 	});
 
 	it("указатель знает узлы, их строки, id и путь", () => {

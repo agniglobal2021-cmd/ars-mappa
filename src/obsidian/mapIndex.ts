@@ -4,7 +4,6 @@
 // потом следит за правками. Сами заметки не трогает.
 
 import { Events, TFile, getLinkpath } from "obsidian";
-import { TaskLine, boundTasks, isOpenStatus } from "../core/binding";
 import { IndexedMap, IndexedNode, indexText } from "../core/catalog";
 import type MappaPlugin from "../main";
 
@@ -14,20 +13,12 @@ interface FileEntry {
 	mtime: number;
 	size: number;
 	maps: IndexedMap[];
-	/** задачи со ссылками на узлы карт */
-	tasks: TaskLine[];
 }
 
 /** где узел с этим id */
 export interface NodeHit {
 	map: IndexedMap;
 	node: IndexedNode;
-}
-
-/** открытая задача, привязанная к узлу */
-export interface TaskHit {
-	path: string;
-	task: TaskLine;
 }
 
 export class MapIndex extends Events {
@@ -39,8 +30,6 @@ export class MapIndex extends Events {
 	private entranceCache: Map<string, { map: IndexedMap; at: number[] }[]> | null = null;
 	/** id узла → где он (обычно одно место; два — id скопировали вместе со строкой) */
 	private idCache: Map<string, NodeHit[]> | null = null;
-	/** id узла → открытые задачи со ссылкой на него */
-	private taskCache: Map<string, TaskHit[]> | null = null;
 	private resolveReady!: () => void;
 	readonly ready: Promise<void>;
 	/** указатель уже прочитал всё хранилище */
@@ -102,10 +91,9 @@ export class MapIndex extends Events {
 		if (old && old.mtime === file.stat.mtime && old.size === file.stat.size) return false;
 		const text = await this.plugin.app.vault.cachedRead(file);
 		const maps = indexText(file.path, file.basename, text, this.plugin.useTabs());
-		const tasks = boundTasks(text);
-		const before = old ? JSON.stringify([old.maps, old.tasks]) : "[[],[]]";
-		this.files.set(file.path, { mtime: file.stat.mtime, size: file.stat.size, maps, tasks });
-		return before !== JSON.stringify([maps, tasks]);
+		const before = old ? JSON.stringify(old.maps) : "[]";
+		this.files.set(file.path, { mtime: file.stat.mtime, size: file.stat.size, maps });
+		return before !== JSON.stringify(maps);
 	}
 
 	/** перечитать заметку сейчас (например, только что созданную) */
@@ -129,7 +117,6 @@ export class MapIndex extends Events {
 	private changed() {
 		this.entranceCache = null;
 		this.idCache = null;
-		this.taskCache = null;
 		if (this.changeTimer !== null) window.clearTimeout(this.changeTimer);
 		this.changeTimer = window.setTimeout(() => {
 			this.changeTimer = null;
@@ -230,37 +217,6 @@ export class MapIndex extends Events {
 		const out = new Set<string>();
 		for (const m of this.mapsOf(path)) for (const n of m.nodes) if (n.bid) out.add(n.bid);
 		return out;
-	}
-
-	private openTasks(): Map<string, TaskHit[]> {
-		if (!this.taskCache) {
-			const cache = new Map<string, TaskHit[]>();
-			for (const [path, e] of this.files) {
-				for (const t of e.tasks) {
-					if (!isOpenStatus(t.status)) continue;
-					// одна задача — один раз на узел, даже если ссылок на него две
-					for (const id of new Set(t.links.map((l) => l.id))) {
-						const list = cache.get(id) ?? [];
-						list.push({ path, task: t });
-						cache.set(id, list);
-					}
-				}
-			}
-			this.taskCache = cache;
-		}
-		return this.taskCache;
-	}
-
-	/** открытые задачи, привязанные к узлу с этим id */
-	tasksOf(bid: string): TaskHit[] {
-		return this.openTasks().get(bid) ?? [];
-	}
-
-	/** отпечаток открытых задач — перерисовать счётчики, только когда он сменился */
-	taskSignature(): string {
-		const parts: string[] = [];
-		for (const [id, list] of this.openTasks()) parts.push(`${id}:${list.length}:${list.map((h) => h.task.text).join("¦")}`);
-		return parts.sort().join("|");
 	}
 
 	/** отпечаток узлов с id: где они и как называются — перерисовать плашки, только когда он сменился */

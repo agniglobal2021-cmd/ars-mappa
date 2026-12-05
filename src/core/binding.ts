@@ -1,6 +1,6 @@
 // Привязка (0.6.0): строка, абзац или заметка ссылается на узел карты обычной блок-ссылкой Obsidian —
-// `[[Карта#^id|Бокс]]`. Id узла хранится в конце его строки в карте (parse.ts), задачи — обычные
-// строки `- [ ] …` в любых заметках. Здесь — всё, что про текст: id, ссылки, задачи, счётчики, путь.
+// `[[Карта#^id|Бокс]]`. Id узла хранится в конце его строки в карте (parse.ts). Здесь — всё, что про текст:
+// id, ссылки, путь. Задач в карте с 0.6.4 нет: чек-листы живут в прикреплённых заметках.
 // Модуль не знает про Obsidian.
 
 import { plainText } from "./inline";
@@ -32,12 +32,6 @@ export function linkLabel(text: string): string {
 /** ссылка на узел: `[[Карта#^id|Бокс]]` */
 export function nodeLink(linktext: string, id: string, label: string): string {
 	return `[[${linktext}#^${id}|${linkLabel(label)}]]`;
-}
-
-/** строка задачи для ежедневной заметки; текст можно не писать — тогда только ссылка */
-export function taskLine(text: string, link: string): string {
-	const t = text.replace(/\s+/g, " ").trim();
-	return t ? `- [ ] ${t} ${link}` : `- [ ] ${link}`;
 }
 
 // ── ссылки на узлы в тексте ──
@@ -122,104 +116,7 @@ export function rewriteBlockLinks(text: string, fix: (target: string, id: string
 	});
 }
 
-// ── задачи ──
-
-export interface TaskLine {
-	/** строка в заметке, с нуля */
-	line: number;
-	/** символ в [ ] */
-	status: string;
-	/** текст задачи без ссылок на узлы — для списка */
-	text: string;
-	/** на какие узлы ссылается */
-	links: { target: string; id: string; alias: string | null }[];
-}
-
-const TASK_LINE_RE = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\[(.)\](?:[ \t]+(.*))?$/;
-
-/** открыта ли задача: сделанные (x) и отменённые (-) не считаются */
-export function isOpenStatus(status: string): boolean {
-	return status !== "x" && status !== "X" && status !== "-";
-}
-
-/** задачи заметки, которые ссылаются на узлы карт */
-export function boundTasks(text: string): TaskLine[] {
-	if (!text.includes("#^")) return [];
-	const out: TaskLine[] = [];
-	const lines = text.split(/\r?\n/);
-	let fence: string | null = null;
-	for (let i = 0; i < lines.length; i++) {
-		const l = lines[i];
-		const f = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(l);
-		if (fence) {
-			if (f && f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
-			continue;
-		}
-		if (f) {
-			fence = f[1];
-			continue;
-		}
-		if (!l.includes("#^")) continue;
-		const m = TASK_LINE_RE.exec(l);
-		if (!m) continue;
-		const body = m[2] ?? "";
-		const links = blockLinksOf(body);
-		if (!links.length) continue;
-		let shown = body;
-		for (const k of [...links].reverse()) shown = shown.slice(0, k.from) + shown.slice(k.to);
-		shown = plainText(shown.replace(/[ \t]+\^[A-Za-z0-9-]+[ \t]*$/, "")).replace(/\s+/g, " ").trim();
-		out.push({ line: i, status: m[1], text: shown, links: links.map((k) => ({ target: k.target, id: k.id, alias: k.alias })) });
-	}
-	return out;
-}
-
-/** отметить задачу сделанной (или снова открыть) — заменить символ в [ ] на строке line */
-export function setTaskStatus(text: string, line: number, done: boolean): string | null {
-	const eol = text.includes("\r\n") ? "\r\n" : "\n";
-	const lines = text.split(/\r?\n/);
-	const l = lines[line];
-	if (l === undefined) return null;
-	const m = /^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\[)(.)(\].*)$/.exec(l);
-	if (!m) return null;
-	lines[line] = `${m[1]}${done ? "x" : " "}${m[3]}`;
-	return lines.join(eol);
-}
-
-/** вставить строку задачи в заметку: в конец раздела «Задачи», если он есть, иначе в конец заметки */
-export function insertTask(note: string, line: string): string {
-	const eol = note.includes("\r\n") ? "\r\n" : "\n";
-	const lines = note.split(/\r?\n/);
-	let section = -1;
-	let level = 0;
-	for (let i = 0; i < lines.length; i++) {
-		const h = /^(#{1,6})[ \t]+(.*?)[ \t#]*$/.exec(lines[i]);
-		if (h && /задач/i.test(h[2])) {
-			section = i;
-			level = h[1].length;
-			break;
-		}
-	}
-	if (section >= 0) {
-		let end = lines.length;
-		for (let i = section + 1; i < lines.length; i++) {
-			const h = /^(#{1,6})[ \t]/.exec(lines[i]);
-			if (h && h[1].length <= level) {
-				end = i;
-				break;
-			}
-		}
-		// последняя непустая строка раздела
-		let at = end;
-		while (at > section + 1 && /^[ \t]*$/.test(lines[at - 1])) at--;
-		lines.splice(at, 0, line);
-		return lines.join(eol);
-	}
-	while (lines.length && /^[ \t]*$/.test(lines[lines.length - 1])) lines.pop();
-	lines.push(line);
-	return lines.join(eol) + eol;
-}
-
-// ── путь узла и счётчики ──
+// ── путь узла ──
 
 /** звенья пути узла от центра: «Путь воина», «Противостояние», «Бокс» */
 export function chainOf(doc: MapDoc, node: MapNode): string[] {
@@ -237,32 +134,6 @@ export function pathLabel(chain: string[]): string {
 	return chain.slice(-2).join(" › ");
 }
 
-/** ids узлов ветки (с самим узлом) */
-export function branchIds(node: MapNode): string[] {
-	const out: string[] = [];
-	const walk = (n: MapNode) => {
-		if (n.bid) out.push(n.bid);
-		for (const c of n.children) walk(c);
-	};
-	walk(node);
-	return out;
-}
-
-/** счётчик открытых задач у каждой карточки — по всей ветке с вложенными.
- *  direct(node) — ключи задач самого узла (по его id и, у двери, задачи древа за ней);
- *  задача со ссылками на два узла одной ветки считается в ветке один раз */
-export function branchCounts(doc: MapDoc, direct: (node: MapNode) => string[]): Map<number, number> {
-	const out = new Map<number, number>();
-	const walk = (n: MapNode): Set<string> => {
-		const keys = new Set(direct(n));
-		for (const ch of n.children) for (const k of walk(ch)) keys.add(k);
-		if (keys.size) out.set(n.id, keys.size);
-		return keys;
-	};
-	walk(doc.root);
-	return out;
-}
-
 /** перенести id узлов из прежней карты в восстановленную (отмена): id, раз поставленный, не теряется.
  *  skip — id, которые не переносить (после «Влить» они возвращаются во вложенное древо) */
 export function carryIds(from: MapDoc, to: MapDoc, skip?: Set<string>) {
@@ -276,18 +147,4 @@ export function carryIds(from: MapDoc, to: MapDoc, skip?: Set<string>) {
 			used.add(was.bid);
 		}
 	}
-}
-
-/** задача ветки — для списка в правке карты */
-export interface BranchTask {
-	/** заметка, где задача */
-	file: string;
-	/** строка в заметке */
-	line: number;
-	/** текст задачи (без ссылки) */
-	text: string;
-	/** имя заметки — подпись под текстом */
-	where: string;
-	/** к какому узлу привязана — «Противостояние › Бокс» */
-	node: string;
 }

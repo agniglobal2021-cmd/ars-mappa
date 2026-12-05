@@ -1,37 +1,21 @@
 // Привязка (0.6.0): строки, абзацы и заметки ссылаются на узлы карт блок-ссылкой `[[Карта#^id|Бокс]]`.
-// Здесь всё, что про хранилище: id узлов, «Задача отсюда» в ежедневную заметку, счётчики и задачи веток,
-// окно «Привязать к…», плашки пути и переписывание ссылок, когда узел уехал в другую карту.
+// Здесь всё, что про хранилище: id узлов, окно «Привязать к…», плашки пути и переписывание ссылок,
+// когда узел уехал в другую карту. Задач в карте с 0.6.4 нет: чек-листы — в прикреплённых заметках.
 //
 // Узел находится по id, а не по имени файла: id уникален во всём хранилище, указатель знает, где он.
-// Поэтому плашки и счётчики не ломаются, даже если ссылка в тексте устарела. А чтобы ссылка оставалась
+// Поэтому плашки не ломаются, даже если ссылка в тексте устарела. А чтобы ссылка оставалась
 // верной и без плагина, «В древо» сразу переписывает ссылки на переехавшие узлы (и обратно при отмене);
 // для остального — команда «Починить ссылки на узлы».
 
-import { App, Editor, MarkdownView, Notice, SuggestModal, TFile, getLinkpath, moment, normalizePath } from "obsidian";
-import {
-	BranchTask,
-	appendBlockId,
-	branchCounts,
-	insertTask,
-	linkLabel,
-	newBlockId,
-	nodeLink,
-	pathLabel,
-	rewriteBlockLinks,
-	setTaskStatus,
-	taskLine,
-	boundTasks,
-} from "../core/binding";
-import { IndexedMap, IndexedNode } from "../core/catalog";
+import { App, Editor, Notice, SuggestModal, TFile, getLinkpath } from "obsidian";
+import { appendBlockId, linkLabel, newBlockId, nodeLink, pathLabel, rewriteBlockLinks } from "../core/binding";
+import { IndexedNode } from "../core/catalog";
 import { plainText } from "../core/inline";
 import { MapDoc, MapNode } from "../core/model";
 import { findMapBlocks, parseList, splitLines, headingAbove } from "../core/parse";
 import type MappaPlugin from "../main";
 import { NodeHit } from "./mapIndex";
 import { MapTarget } from "./target";
-
-/** ежедневные заметки — как в ТЗ, если в настройках Obsidian ничего не сказано */
-const DAILY_DEFAULT = { folder: "04 Personal/Daily Notes", format: "DD MMMM YYYY", template: "06 Other/Templates/Шаблон ежедневной заметки" };
 
 const RECENT_LIMIT = 15;
 
@@ -161,145 +145,6 @@ export class Binder {
 			});
 		}
 		return total;
-	}
-
-	// ── задачи ──
-
-	/** ключи открытых задач узла: по его id; у двери — и задачи древа за ней */
-	private directKeys(node: MapNode, sourcePath: string): string[] {
-		const keys: string[] = [];
-		const add = (id: string) => {
-			for (const h of this.plugin.index.tasksOf(id)) keys.push(`${h.path}:${h.task.line}`);
-		};
-		if (node.bid) add(node.bid);
-		const door = !node.isRoot ? this.doorMap(node, sourcePath) : null;
-		if (door) for (const n of door.nodes) if (n.bid) add(n.bid);
-		return keys;
-	}
-
-	/** древо за дверью (первая карта заметки по ссылке в тексте мысли) */
-	private doorMap(node: MapNode, sourcePath: string): IndexedMap | null {
-		const m = /\[\[([^\]|#]+)(#)?/.exec(node.text);
-		if (!m || m[2]) return null;
-		const file = this.plugin.index.resolveMapFile(m[1], sourcePath);
-		return file ? (this.plugin.index.mapsOf(file.path)[0] ?? null) : null;
-	}
-
-	/** счётчики открытых задач по веткам */
-	taskCounts(doc: MapDoc, sourcePath: string): Map<number, number> {
-		return branchCounts(doc, (n) => this.directKeys(n, sourcePath));
-	}
-
-	/** открытые задачи ветки, по заметкам */
-	branchTasks(doc: MapDoc, node: MapNode, sourcePath: string): BranchTask[] {
-		const out = new Map<string, BranchTask>();
-		const visit = (n: MapNode) => {
-			const ids: string[] = [];
-			if (n.bid) ids.push(n.bid);
-			const door = !n.isRoot ? this.doorMap(n, sourcePath) : null;
-			if (door) for (const x of door.nodes) if (x.bid) ids.push(x.bid);
-			for (const id of ids) {
-				for (const h of this.plugin.index.tasksOf(id)) {
-					const key = `${h.path}:${h.task.line}`;
-					if (out.has(key)) continue;
-					const hit = this.plugin.index.findNode(id);
-					const f = this.app.vault.getAbstractFileByPath(h.path);
-					out.set(key, {
-						file: h.path,
-						line: h.task.line,
-						text: h.task.text,
-						where: f instanceof TFile ? f.basename : h.path,
-						node: hit ? pathLabel(hit.node.chain) : plainText(n.text),
-					});
-				}
-			}
-			for (const c of n.children) visit(c);
-		};
-		visit(node);
-		// свежие ежедневные заметки — сверху
-		return [...out.values()].sort((a, b) => this.mtime(b.file) - this.mtime(a.file) || a.line - b.line);
-	}
-
-	private mtime(path: string): number {
-		const f = this.app.vault.getAbstractFileByPath(path);
-		return f instanceof TFile ? f.stat.mtime : 0;
-	}
-
-	/** отметить задачу сделанной — та же строка, если она на месте; иначе — по тексту */
-	async doneTask(t: BranchTask) {
-		const f = this.app.vault.getAbstractFileByPath(t.file);
-		if (!(f instanceof TFile)) return;
-		let ok = false;
-		await this.app.vault.process(f, (data) => {
-			const tasks = boundTasks(data);
-			const same = tasks.find((x) => x.line === t.line && x.text === t.text) ?? tasks.find((x) => x.text === t.text);
-			const next = same ? setTaskStatus(data, same.line, true) : null;
-			ok = next !== null;
-			return next ?? data;
-		});
-		if (!ok) new Notice("Mappa: задача в заметке не нашлась — её уже поменяли");
-		await this.plugin.index.update(f);
-	}
-
-	/** открыть заметку с задачей на её строке */
-	async openTask(t: BranchTask) {
-		const f = this.app.vault.getAbstractFileByPath(t.file);
-		if (!(f instanceof TFile)) return;
-		const leaf = this.app.workspace.getLeaf("tab");
-		await leaf.openFile(f, { active: true, eState: { line: t.line } });
-		const view = leaf.view;
-		if (view instanceof MarkdownView && view.getMode() === "source") view.editor.setCursor({ line: t.line, ch: view.editor.getLine(t.line)?.length ?? 0 });
-	}
-
-	/** ежедневная заметка на сегодня: путь, имя и шаблон — из настроек Obsidian «Ежедневные заметки» */
-	private daily(): { path: string; name: string; folder: string; template: string } {
-		const internal = (this.app as unknown as { internalPlugins?: { getPluginById?: (id: string) => { instance?: { options?: Record<string, string> } } | null } }).internalPlugins;
-		const opts = internal?.getPluginById?.("daily-notes")?.instance?.options ?? {};
-		const folder = (opts.folder || DAILY_DEFAULT.folder).trim().replace(/^\/+|\/+$/g, "");
-		const format = (opts.format || DAILY_DEFAULT.format).trim();
-		const template = (opts.template || DAILY_DEFAULT.template).trim();
-		const name = moment().format(format);
-		return { path: normalizePath(folder ? `${folder}/${name}.md` : `${name}.md`), name, folder, template };
-	}
-
-	/** «Задача отсюда»: строка `- [ ] текст [[Карта#^id|Бокс]]` в сегодняшнюю ежедневную заметку */
-	async taskFrom(mapFile: TFile | null, doc: MapDoc, node: MapNode, text: string): Promise<string | null> {
-		if (!mapFile || !node.bid) return null;
-		const d = this.daily();
-		const link = this.linkFromDoc(mapFile, doc, node, d.path);
-		if (!link) return null;
-		const line = taskLine(text, link);
-		try {
-			const existing = this.app.vault.getAbstractFileByPath(d.path);
-			let file: TFile;
-			if (existing instanceof TFile) {
-				await this.app.vault.process(existing, (data) => insertTask(data, line));
-				file = existing;
-			} else {
-				await this.plugin.ensureFolder(d.folder);
-				// новая ежедневная заметка — по шаблону, сразу с задачей: Templater обработает её целиком
-				file = await this.app.vault.create(d.path, insertTask(await this.templateText(d.template, d.name), line));
-			}
-			this.remember(node.bid);
-			await this.plugin.index.update(file);
-			return d.name;
-		} catch (err) {
-			console.error("Mappa: задача отсюда", err);
-			return null;
-		}
-	}
-
-	private async templateText(template: string, title: string): Promise<string> {
-		if (!template) return "";
-		const path = normalizePath(template.endsWith(".md") ? template : `${template}.md`);
-		const f = this.app.vault.getAbstractFileByPath(path);
-		if (!(f instanceof TFile)) return "";
-		const raw = await this.app.vault.read(f);
-		// подстановки, как у ежедневных заметок Obsidian
-		return raw
-			.replace(/{{\s*title\s*}}/gi, title)
-			.replace(/{{\s*date\s*(?::\s*([^}]+?))?\s*}}/gi, (_a, fmt?: string) => moment().format(fmt?.trim() || "YYYY-MM-DD"))
-			.replace(/{{\s*time\s*(?::\s*([^}]+?))?\s*}}/gi, (_a, fmt?: string) => moment().format(fmt?.trim() || "HH:mm"));
 	}
 
 	/** «Скопировать ссылку» на узел */

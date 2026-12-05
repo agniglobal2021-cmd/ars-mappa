@@ -4,7 +4,7 @@
 
 import { Platform, SuggestModal, TFile, WorkspaceLeaf, getLinkpath, normalizePath } from "obsidian";
 import { sanitizeFileName } from "../core/inline";
-import { renderPreview } from "../core/preview";
+import { renderPreview, setChecklist } from "../core/preview";
 import type { EmbedInfo } from "../core/render";
 import type MappaPlugin from "../main";
 
@@ -52,11 +52,17 @@ export class Attacher {
 			return;
 		}
 		const hit = this.cache.get(f.path);
-		if (hit) renderPreview(body, hit.text, ctx, 14, f.basename);
+		if (hit) {
+			renderPreview(body, hit.text, ctx, 14, f.basename);
+			setChecklist(body, hit.text);
+		}
 		if (hit && hit.mtime === f.stat.mtime) return;
 		void this.app.vault.cachedRead(f).then((text) => {
 			this.cache.set(f.path, { mtime: f.stat.mtime, text });
-			if (body.isConnected || !hit) renderPreview(body, text, ctx, 14, f.basename);
+			if (body.isConnected || !hit) {
+				renderPreview(body, text, ctx, 14, f.basename);
+				setChecklist(body, text);
+			}
 		});
 	}
 

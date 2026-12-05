@@ -4,7 +4,6 @@
 import { Modal, Notice, TFile } from "obsidian";
 import { EditorOptions } from "../core/editor";
 import { sanitizeFileName } from "../core/inline";
-import { BranchTask } from "../core/binding";
 import { MapDoc, MapNode } from "../core/model";
 import { GraftResult } from "../core/graft";
 import { serializeDoc } from "../core/parse";
@@ -78,27 +77,6 @@ export class VaultStore implements SessionStore<MapTarget> {
 
 	newBlockId(): string {
 		return this.plugin.binder.newId();
-	}
-
-	taskCounts(doc: MapDoc, from: MapTarget): Map<number, number> {
-		return this.plugin.binder.taskCounts(doc, from.file?.path ?? "");
-	}
-
-	async taskFrom(from: MapTarget, node: MapNode, doc: MapDoc, text: string): Promise<string | null> {
-		if (!from.file) await this.fileReady;
-		// id узла должен лечь в карту раньше, чем ссылка на него — в заметку: записать сразу
-		await this.save(from, doc);
-		// и сразу в указатель: окно «Привязать к…» и плашки должны знать новый id
-		if (from.file) await this.plugin.index.update(from.file);
-		return this.plugin.binder.taskFrom(from.file, doc, node, text);
-	}
-
-	branchTasks(from: MapTarget, node: MapNode, doc: MapDoc): BranchTask[] {
-		return this.plugin.binder.branchTasks(doc, node, from.file?.path ?? "");
-	}
-
-	doneTask(task: BranchTask): Promise<void> {
-		return this.plugin.binder.doneTask(task);
 	}
 
 	doorDoc(target: string, from: MapTarget): MapDoc | null {
@@ -237,12 +215,12 @@ export class MapModal extends Modal {
 				this.close();
 				void saved.then(() => m.plugin.attacher.open(target, ref.file?.path ?? ""));
 			},
-			// задача из списка ветки: окно закрывается, заметка открывается на строке задачи
-			onOpenTask: (task) => {
+			// «Карты»: правка закрывается, открывается дашборд
+			onHome: () => {
 				m.closedBy = { kind: "link" };
 				const saved = m.session?.close() ?? Promise.resolve();
 				this.close();
-				void saved.then(() => m.plugin.binder.openTask(task));
+				void saved.then(() => m.plugin.openDashboard());
 			},
 		});
 		m.session = session;

@@ -743,6 +743,8 @@ body {
 .mappa-pix-focus { -webkit-mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M2 1h1v1h-1zM3 1h1v1h-1zM4 1h1v1h-1zM5 1h1v1h-1zM6 1h1v1h-1zM1 2h1v1h-1zM7 2h1v1h-1zM0 3h1v1h-1zM3 3h1v1h-1zM4 3h1v1h-1zM5 3h1v1h-1zM8 3h1v1h-1zM0 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM8 4h1v1h-1zM1 5h1v1h-1zM7 5h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M2 1h1v1h-1zM3 1h1v1h-1zM4 1h1v1h-1zM5 1h1v1h-1zM6 1h1v1h-1zM1 2h1v1h-1zM7 2h1v1h-1zM0 3h1v1h-1zM3 3h1v1h-1zM4 3h1v1h-1zM5 3h1v1h-1zM8 3h1v1h-1zM0 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM8 4h1v1h-1zM1 5h1v1h-1zM7 5h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1z'/%3E%3C/svg%3E"); }
 .mappa-pix-image { -webkit-mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h-1zM1 0h1v1h-1zM2 0h1v1h-1zM3 0h1v1h-1zM4 0h1v1h-1zM5 0h1v1h-1zM6 0h1v1h-1zM7 0h1v1h-1zM8 0h1v1h-1zM0 1h1v1h-1zM8 1h1v1h-1zM0 2h1v1h-1zM5 2h1v1h-1zM6 2h1v1h-1zM8 2h1v1h-1zM0 3h1v1h-1zM5 3h1v1h-1zM6 3h1v1h-1zM8 3h1v1h-1zM0 4h1v1h-1zM8 4h1v1h-1zM0 5h1v1h-1zM3 5h1v1h-1zM8 5h1v1h-1zM0 6h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM6 6h1v1h-1zM8 6h1v1h-1zM0 7h1v1h-1zM1 7h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM6 7h1v1h-1zM7 7h1v1h-1zM8 7h1v1h-1z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h-1zM1 0h1v1h-1zM2 0h1v1h-1zM3 0h1v1h-1zM4 0h1v1h-1zM5 0h1v1h-1zM6 0h1v1h-1zM7 0h1v1h-1zM8 0h1v1h-1zM0 1h1v1h-1zM8 1h1v1h-1zM0 2h1v1h-1zM5 2h1v1h-1zM6 2h1v1h-1zM8 2h1v1h-1zM0 3h1v1h-1zM5 3h1v1h-1zM6 3h1v1h-1zM8 3h1v1h-1zM0 4h1v1h-1zM8 4h1v1h-1zM0 5h1v1h-1zM3 5h1v1h-1zM8 5h1v1h-1zM0 6h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM6 6h1v1h-1zM8 6h1v1h-1zM0 7h1v1h-1zM1 7h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM5 7h1v1h-1zM6 7h1v1h-1zM7 7h1v1h-1zM8 7h1v1h-1z'/%3E%3C/svg%3E"); }
 
+.mappa-pix-home { -webkit-mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M4 0h1v1h-1zM3 1h1v1h-1zM4 1h1v1h-1zM5 1h1v1h-1zM2 2h1v1h-1zM3 2h1v1h-1zM5 2h1v1h-1zM6 2h1v1h-1zM1 3h1v1h-1zM2 3h1v1h-1zM6 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM1 4h1v1h-1zM7 4h1v1h-1zM8 4h1v1h-1zM1 5h1v1h-1zM7 5h1v1h-1zM1 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM7 6h1v1h-1zM1 7h1v1h-1zM3 7h1v1h-1zM5 7h1v1h-1zM7 7h1v1h-1zM1 8h1v1h-1zM2 8h1v1h-1zM3 8h1v1h-1zM5 8h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' shape-rendering='crispEdges'%3E%3Cpath d='M4 0h1v1h-1zM3 1h1v1h-1zM4 1h1v1h-1zM5 1h1v1h-1zM2 2h1v1h-1zM3 2h1v1h-1zM5 2h1v1h-1zM6 2h1v1h-1zM1 3h1v1h-1zM2 3h1v1h-1zM6 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM1 4h1v1h-1zM7 4h1v1h-1zM8 4h1v1h-1zM1 5h1v1h-1zM7 5h1v1h-1zM1 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM7 6h1v1h-1zM1 7h1v1h-1zM3 7h1v1h-1zM5 7h1v1h-1zM7 7h1v1h-1zM1 8h1v1h-1zM2 8h1v1h-1zM3 8h1v1h-1zM5 8h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1z'/%3E%3C/svg%3E"); }
+
 /* на iPhone и в узком окне — только значки */
 .is-phone .mappa-top-btn,
 .mappa-editor.is-narrow .mappa-top-btn { width: 44px; padding: 0; }
@@ -751,8 +753,8 @@ body {
 .is-phone .mappa-top-btn { width: 40px; min-width: 40px; }
 .is-phone .mappa-top-label,
 .mappa-editor.is-narrow .mappa-top-label { display: none; }
-/* пять значков на iPhone: кнопки уже — название карты помещается */
-.is-phone .mappa-editor .mappa-top-btn { width: 38px; min-width: 38px; }
+/* шесть значков на iPhone: кнопки уже — название карты помещается */
+.is-phone .mappa-editor .mappa-top-btn { width: 35px; min-width: 35px; }
 .is-phone .mappa-editor .mappa-top { gap: 3px; }
 /* пока рисуется картинка */
 .mappa-top-btn[aria-busy="true"] .mappa-pix { animation: mappa-busy .8s steps(2, end) infinite; }
@@ -1554,33 +1556,11 @@ body.ars-no-grain .mappa-grain { display: none; }
 	.mappa-area { transition: none; }
 }
 
-/* ───────────── привязка (0.6.0): счётчик задач, лист узла, плашка пути, окно «Привязать к…» ───────────── */
+/* ───────────── привязка (0.6.0): лист узла, плашка пути, окно «Привязать к…» ───────────── */
 
-/* открытые задачи ветки — квадратик с числом в верхнем углу карточки, со стороны от родителя */
-.mappa-tasks {
-	position: absolute;
-	top: -9px;
-	right: -9px;
-	min-width: 19px;
-	height: 19px;
-	padding: 0 4px;
-	box-sizing: border-box;
-	font: 700 11px/15px var(--font-interface);
-	text-align: center;
-	color: var(--mappa-ink);
-	background-color: var(--mappa-page);
-	border: 2px solid var(--mappa-branch, var(--mappa-ink));
-	cursor: pointer;
-	z-index: 1;
-	font-variant-numeric: tabular-nums;
-}
-.mappa-node[data-side="left"] > .mappa-tasks { right: auto; left: -9px; }
-.mappa-tasks::before { content: ""; position: absolute; inset: -10px; }
-.mappa-static .mappa-tasks::before { display: none; }
-
-/* кнопка «Задачи» внизу. На iPhone в ряду кнопок ей нет места: она стоит над рядом, в правом углу карты,
-   квадратиком с галочкой, и видна, только когда выбрана карточка, к которой можно привязать */
-.mappa-tasks-btn::before {
+/* кнопка «Узел» внизу. На iPhone в ряду кнопок ей нет места: она стоит над рядом, в правом углу карты,
+   квадратиком с тремя точками, и видна, только когда выбрана карточка */
+.mappa-node-btn::before {
 	content: "";
 	display: none;
 	width: 16px;
@@ -1588,14 +1568,13 @@ body.ars-no-grain .mappa-grain { display: none; }
 	box-sizing: border-box;
 	border: 2px solid currentColor;
 	background:
-		linear-gradient(currentColor, currentColor) 2px 6px / 2px 2px no-repeat,
-		linear-gradient(currentColor, currentColor) 4px 8px / 2px 2px no-repeat,
-		linear-gradient(currentColor, currentColor) 6px 6px / 2px 2px no-repeat,
-		linear-gradient(currentColor, currentColor) 8px 4px / 2px 2px no-repeat;
+		linear-gradient(currentColor, currentColor) 2px 5px / 2px 2px no-repeat,
+		linear-gradient(currentColor, currentColor) 5px 5px / 2px 2px no-repeat,
+		linear-gradient(currentColor, currentColor) 8px 5px / 2px 2px no-repeat;
 	background-origin: border-box;
 }
 .is-phone .mappa-bottom { position: relative; }
-.is-phone .mappa-bottom .mappa-btn.mappa-tasks-btn {
+.is-phone .mappa-bottom .mappa-btn.mappa-node-btn {
 	position: absolute;
 	right: 8px;
 	bottom: calc(100% + 8px);
@@ -1611,9 +1590,9 @@ body.ars-no-grain .mappa-grain { display: none; }
 	justify-content: center;
 	z-index: 3;
 }
-.is-phone .mappa-bottom .mappa-btn.mappa-tasks-btn:disabled { display: none; }
-.is-phone .mappa-tasks-btn::before { display: block; }
-.is-phone .mappa-editor.has-sheet .mappa-bottom .mappa-btn.mappa-tasks-btn { display: none; }
+.is-phone .mappa-bottom .mappa-btn.mappa-node-btn:disabled { display: none; }
+.is-phone .mappa-node-btn::before { display: block; }
+.is-phone .mappa-editor.has-sheet .mappa-bottom .mappa-btn.mappa-node-btn { display: none; }
 
 /* лист узла — над кнопками внизу, крупные кнопки */
 .mappa-sheet {
@@ -1927,6 +1906,18 @@ body.ars-no-grain .mappa-grain { display: none; }
 }
 .mappa-win-title { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mappa-win-icon { flex: none; }
+/* чек-лист заметки «3/5» — справа в шапке окна */
+.mappa-win-count {
+	flex: none;
+	margin-left: auto;
+	padding: 0 .35em;
+	font-size: .85em;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	border: 1px solid currentColor;
+	opacity: .75;
+}
+.mappa-win-count.is-done { opacity: .45; }
 .mappa-win-icon path { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: square; }
 .mappa-win-body {
 	display: block;

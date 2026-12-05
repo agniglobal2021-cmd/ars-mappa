@@ -5,7 +5,7 @@
 // Один палец по пустому месту двигает карту, два — масштаб. Двойное касание пустого места — новая карточка там.
 // Этот модуль не знает про Obsidian: всё внешнее приходит через EditorHost.
 
-import { BranchTask, carryIds } from "./binding";
+import { carryIds } from "./binding";
 import { plural } from "./board";
 import { CardInput } from "./cardInput";
 import { BOX_H, BOX_W, Dir, clampBox, effectiveStyles } from "./deco";
@@ -43,8 +43,6 @@ export interface EditorHost {
 	// ── привязка (0.6.0) ──
 	/** новый id узла — свободный во всём хранилище */
 	newBlockId?(): string;
-	/** открытые задачи по веткам: id карточки → число */
-	taskCounts?(doc: MapDoc): Map<number, number>;
 	/** вставка ![[…]] на карте: заметка (окно) или картинка; null — такой нет */
 	embedOf?(target: string): EmbedInfo | null;
 	/** начало заметки в окне на карте */
@@ -58,14 +56,6 @@ export interface EditorHost {
 	/** «Прикрепить → Картинку…»: из «Фото» или «Файлов» в папку вложений; текст ссылки или null.
 	 *  Выбор файла открывается только в том же касании — вызывать сразу */
 	pickImage?(): Promise<string | null>;
-	/** «Задача отсюда»: строка задачи в ежедневную заметку; вернуть, куда легла (null — не вышло) */
-	onTaskFrom?(node: MapNode, doc: MapDoc, text: string): Promise<string | null>;
-	/** открытые задачи ветки */
-	branchTasks?(node: MapNode, doc: MapDoc): BranchTask[];
-	/** отметить задачу сделанной */
-	onDoneTask?(task: BranchTask): Promise<void>;
-	/** открыть заметку с задачей на её строке */
-	onOpenTask?(task: BranchTask): void;
 	/** «Скопировать ссылку»: ссылка [[Карта#^id|…]] в буфер; вернуть её */
 	onCopyLink?(node: MapNode, doc: MapDoc): Promise<string | null>;
 	// ── один холст (0.6.1) ──
@@ -75,6 +65,8 @@ export interface EditorHost {
 	canUp?(): boolean;
 	/** «Выше»: на древо выше */
 	onUp?(): void;
+	/** «Карты» (⌂): на дашборд со всеми картами */
+	onHome?(): void;
 	/** «Частью древа…»: всё древо — ветвью мысли другого древа; вернуть, к чему прикрепили */
 	onAttach?(): Promise<string | null>;
 	/** связь мысли с узлом другого древа (ссылка [[Карта#^id]] в её тексте): подпись и переход */
@@ -155,7 +147,7 @@ function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls?: 
 }
 
 /** кнопка, которая не забирает фокус у поля правки: клавиатура на iPhone и iPad остаётся открытой */
-type SheetMode = "menu" | "tasks" | "merge" | "note";
+type SheetMode = "menu" | "merge" | "note";
 
 function bindTap(b: HTMLElement, action: () => void) {
 	let pressed: number | null = null;
@@ -267,6 +259,7 @@ export class MapEditor {
 		heading.append(this.trailEl, this.titleEl);
 		top.appendChild(heading);
 		// вверху — значок и название: на iPad видно и то и другое, на iPhone — только пиксельный значок
+		if (host.onHome) this.buttons.home = this.topButton(top, "Карты", "home", () => this.host.onHome?.(), "Все карты");
 		this.buttons.align = this.topButton(top, "Выровнять", "align", () => this.alignAndFit(), "Выровнять и показать всю карту");
 		if (host.onUp) this.buttons.up = this.topButton(top, "Выше", "up", () => this.goUp(), "На древо выше");
 		this.buttons.undo = this.topButton(top, "Отменить", "undo", () => this.undo(), "Отменить");
@@ -285,7 +278,6 @@ export class MapEditor {
 			interactive: true,
 			linkExists: host.linkExists,
 			doorOf: host.doorOf ? (t) => host.doorOf!(t) : undefined,
-			taskCounts: host.taskCounts ? (d) => host.taskCounts!(d) : undefined,
 			onShown: () => this.catchUp(),
 			onResized: () => {
 				this.spots.clear();
@@ -351,7 +343,9 @@ export class MapEditor {
 		if (host.onGrow || host.onOpenDoor) this.buttons.tree = this.button(bottom, "В древо", "mappa-btn mappa-tree-btn", () => this.treeAction(), "Вырастить в отдельное древо");
 		this.buttons.remove = this.button(bottom, "Удалить", "mappa-btn mod-warning", () => this.removeSelected());
 		this.buttons.format = this.button(bottom, "Оформить", "mappa-btn mappa-format-btn", () => this.toggleFormat(), "Оформить выбранную карточку");
-		if (host.onTaskFrom) this.buttons.tasks = this.button(bottom, "Задачи", "mappa-btn mappa-tasks-btn", () => this.openSheet("menu"), "Задача отсюда и задачи ветки");
+		// лист узла: прикрепить, скопировать ссылку (задач в карте с 0.6.4 нет — чек-листы в прикреплённых заметках)
+		if (host.onCopyLink || host.pickNote || host.createNote || host.pickImage)
+			this.buttons.node = this.button(bottom, "Узел", "mappa-btn mappa-node-btn", () => this.openSheet("menu"), "Прикрепить, связать, скопировать ссылку");
 		this.el.appendChild(bottom);
 		this.format = new FormatPanel(this.el, bottom, {
 			selected: () => this.selected,
@@ -475,16 +469,15 @@ export class MapEditor {
 		if (w) this.el.classList.toggle("is-narrow", w < 640);
 	}
 
-	// ── привязка: «Задача отсюда», задачи ветки, ссылка на узел (0.6.0) ──
+	// ── лист узла: прикрепить, ссылка на узел (0.6.0, задачи убраны в 0.6.4) ──
 
 	private sheetEl: HTMLElement | null = null;
 	private sheetFor: { node: MapNode; mode: SheetMode } | null = null;
-	/** что напечатано в поле «Что сделать» — не теряется, пока лист открыт */
-	private taskDraft = "";
 
 	/** к узлу можно привязывать: центр в файле или мысль, но не придуманный центр и не пояснение */
 	private canBind(node: MapNode | null): boolean {
-		if (!node || !this.host.onTaskFrom) return false;
+		const h = this.host;
+		if (!node || !(h.onCopyLink || h.pickNote || h.createNote || h.pickImage)) return false;
 		if (node.isRoot && this.doc.virtual) return false;
 		return !node.isNote && !!plainText(node.text);
 	}
@@ -609,12 +602,11 @@ export class MapEditor {
 		this.flash(`Прикреплено: «${name}»`);
 	}
 
-	/** лист узла: «Задача отсюда», «Задачи ветки», «Скопировать ссылку» */
+	/** лист узла: «Прикрепить», «Связать…», «Скопировать ссылку» */
 	openSheet(mode: SheetMode, node: MapNode | null = this.selected) {
 		if (!node || !this.canBind(node)) return;
 		if (this.editing) this.commitEdit();
 		if (this.format?.visible) this.toggleFormat();
-		if (this.sheetFor?.node !== node) this.taskDraft = "";
 		this.sheetFor = { node, mode };
 		this.renderSheet();
 	}
@@ -650,7 +642,7 @@ export class MapEditor {
 			bindTap(back, () => this.openSheet("menu", node));
 			head.appendChild(back);
 		}
-		const titles: Record<SheetMode, string> = { menu: label, tasks: `Задачи · ${label}`, merge: `Влить древо · ${label}`, note: `Новая заметка · ${label}` };
+		const titles: Record<SheetMode, string> = { menu: label, merge: `Влить древо · ${label}`, note: `Новая заметка · ${label}` };
 		head.appendChild(el(d, "div", "mappa-sheet-title", titles[st.mode]));
 		const close = el(d, "button", "mappa-btn mappa-sheet-close", "✕");
 		close.type = "button";
@@ -659,39 +651,13 @@ export class MapEditor {
 		bindTap(close, () => this.closeSheet());
 		head.appendChild(close);
 		box.appendChild(head);
-		const count = this.canvas.taskCountOf(node.id);
 		if (st.mode === "menu") {
-			const row = el(d, "div", "mappa-sheet-row");
-			const input = el(d, "input", "mappa-sheet-input");
-			input.type = "text";
-			input.placeholder = "Что сделать — можно пусто";
-			input.value = this.taskDraft;
-			input.setAttribute("aria-label", "Текст задачи");
-			input.addEventListener("input", () => (this.taskDraft = input.value));
-			input.addEventListener("keydown", (e) => {
-				e.stopPropagation();
-				if (e.key === "Enter" && !e.isComposing) {
-					e.preventDefault();
-					void this.taskFrom(node, input.value);
-				}
-				if (e.key === "Escape") this.closeSheet();
-			});
-			const add = el(d, "button", "mappa-btn mod-cta mappa-sheet-add", "Задача отсюда");
-			add.type = "button";
-			add.title = "Строка задачи со ссылкой на этот узел — в сегодняшнюю ежедневную заметку";
-			bindTap(add, () => void this.taskFrom(node, input.value));
-			row.append(input, add);
-			box.appendChild(row);
-			const list = el(d, "button", "mappa-btn mappa-sheet-item", count ? `Задачи ветки · ${count}` : "Задачи ветки");
-			list.type = "button";
-			bindTap(list, () => this.openSheet("tasks", node));
 			const copy = el(d, "button", "mappa-btn mappa-sheet-item", "Скопировать ссылку");
 			copy.type = "button";
 			copy.title = "Ссылка [[Карта#^id|…]] на этот узел — вставь её в любую заметку";
 			bindTap(copy, () => void this.copyLink(node));
-			if (this.host.branchTasks) box.appendChild(list);
-			if (this.host.onCopyLink) box.appendChild(copy);
 			this.renderAttachRow(box, node);
+			if (this.host.onCopyLink) box.appendChild(copy);
 			if (this.canMerge(node)) {
 				const why = this.mergeWhy(node);
 				const merge = el(d, "button", "mappa-btn mappa-sheet-item mappa-sheet-merge", "Влить древо сюда");
@@ -702,51 +668,11 @@ export class MapEditor {
 				box.appendChild(merge);
 				if (why) box.appendChild(el(d, "div", "mappa-sheet-note is-warn", why));
 			}
-			box.appendChild(el(d, "div", "mappa-sheet-note", "Задача ляжет в сегодняшнюю ежедневную заметку со ссылкой на этот узел. Карта не меняется: задачи — строки в заметках."));
+			box.appendChild(el(d, "div", "mappa-sheet-note", "Прикреплённое встаёт веткой под узлом — окном или картинкой прямо на карте. Чек-листы — в прикреплённых заметках."));
 			return;
 		}
 		if (st.mode === "merge") return this.renderMergePane(box, node);
 		if (st.mode === "note") return this.renderNotePane(box, node);
-		const tasks = this.host.branchTasks?.(node, this.doc) ?? [];
-		if (!tasks.length) {
-			box.appendChild(el(d, "div", "mappa-sheet-note", "В этой ветке открытых задач нет. «← Узел» → «Задача отсюда» — новая."));
-			return;
-		}
-		const ul = el(d, "div", "mappa-sheet-tasks");
-		for (const t of tasks) {
-			const row = el(d, "div", "mappa-sheet-task");
-			const check = el(d, "button", "mappa-sheet-check");
-			check.type = "button";
-			check.setAttribute("aria-label", "Сделано");
-			check.title = "Сделано";
-			bindTap(check, () => {
-				row.classList.add("is-done");
-				void this.host.onDoneTask?.(t);
-			});
-			const body = el(d, "button", "mappa-sheet-task-body");
-			body.type = "button";
-			body.appendChild(el(d, "span", "mappa-sheet-task-text", t.text || "(без текста)"));
-			body.appendChild(el(d, "span", "mappa-sheet-task-where", `${t.where} · ${t.node}`));
-			body.title = `Открыть «${t.where}»`;
-			bindTap(body, () => {
-				this.flush();
-				this.host.onOpenTask?.(t);
-			});
-			row.append(check, body);
-			ul.appendChild(row);
-		}
-		box.appendChild(ul);
-	}
-
-	private async taskFrom(node: MapNode, text: string) {
-		if (!this.host.onTaskFrom || !this.ensureBid(node)) return;
-		const where = await this.host.onTaskFrom(node, this.doc, text);
-		if (this.destroyed) return;
-		if (where) {
-			this.taskDraft = "";
-			this.closeSheet();
-			this.flash(`Задача в «${where}»`, 4000);
-		} else this.flash("Задачу записать не вышло", 4000);
 	}
 
 	private async copyLink(node: MapNode) {
@@ -861,14 +787,6 @@ export class MapEditor {
 			this.merging = false;
 			if (!this.destroyed) this.updateChrome();
 		}
-	}
-
-	/** задачи в заметках поменялись — счётчики и открытый список */
-	refreshTasks() {
-		if (this.destroyed || this.editing || this.gesture.kind !== "none") return;
-		this.rebuildKeeping(this.selected ?? this.doc.root);
-		this.updateChrome();
-		if (this.sheetFor?.mode === "tasks") this.renderSheet();
 	}
 
 	// ── один холст: влёт и вылет, «Выше» (0.6.1), приоткрытая дверь (0.6.2) ──
@@ -1092,7 +1010,7 @@ export class MapEditor {
 		this.el.classList.toggle("is-typing", !!this.editing);
 		this.buttons.format.setAttribute("aria-pressed", this.format?.visible ? "true" : "false");
 		this.buttons.remove.disabled = !sel || sel.isRoot;
-		if (this.buttons.tasks) this.buttons.tasks.disabled = !this.canBind(sel);
+		if (this.buttons.node) this.buttons.node.disabled = !this.canBind(sel);
 		const door = sel ? this.doorTarget(sel) : null;
 		const tree = this.buttons.tree;
 		if (tree) {
@@ -2378,7 +2296,7 @@ export class MapEditor {
 		const hitId = hitEl?.dataset.id ? Number(hitEl.dataset.id) : NaN;
 		const node = (isFinite(hitId) ? this.doc.find(hitId) : null) ?? this.canvas.nodeAt(p.x, p.y, e.pointerType === "mouse" ? 2 : 8);
 		this.gesture = { kind: "pending", id: e.pointerId, x0: e.clientX, y0: e.clientY, tx0: this.tx, ty0: this.ty, node, target: e.target as Element };
-		// долгое касание карточки — лист узла: «Задача отсюда», задачи ветки
+		// долгое касание карточки — лист узла: прикрепить, связать, ссылка
 		window.clearTimeout(this.pressTimer);
 		this.pressFired = false;
 		if (node && !this.editing && this.canBind(node)) {
@@ -2508,14 +2426,6 @@ export class MapEditor {
 		if (node?.isNote && target?.closest?.(".mappa-note-fold")) {
 			this.lastTap = { t: 0, x: 0, y: 0 };
 			return this.setNotesFolded([node], true);
-		}
-		// счётчик задач — список задач ветки
-		if (node && target?.closest?.(".mappa-tasks") && this.canBind(node)) {
-			this.lastTap = { t: 0, x: 0, y: 0 };
-			if (this.editing) this.stopEditing();
-			this.select(node);
-			this.openSheet("tasks", node);
-			return;
 		}
 		const fold = target?.closest?.(".mappa-fold");
 		if (fold && node) {

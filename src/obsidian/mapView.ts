@@ -133,9 +133,10 @@ export class MapView extends TextFileView {
 				onEditor: () => this.mappa.updateKeyboard?.(),
 				onSaveImage: (png, title, ref) => this.mappa.plugin.saveMapImage(png, title, ref.file?.path ?? file.path),
 				onError: (m) => new Notice(`Mappa: ${m}`),
-				onOpenTask: (task) => void this.mappa.plugin.binder.openTask(task),
 				// окно заметки: на iPad — справа рядом с картой
 				onOpenEmbed: (target, ref) => void this.mappa.plugin.attacher.open(target, ref.file?.path ?? file.path),
+				// «Карты»: дашборд встаёт в эту же вкладку
+				onHome: () => void this.mappa.plugin.openDashboard(),
 			});
 			this.mappa.session = session;
 			this.mappa.plugin.sessions.add(session);

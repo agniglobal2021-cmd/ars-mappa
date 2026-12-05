@@ -102,7 +102,6 @@ export default class MappaPlugin extends Plugin {
 	/** вкладки, где заметку-дашборд попросили открыть заметкой */
 	private readonly noteMode = new WeakMap<WorkspaceLeaf, string>();
 	private doorSig = "";
-	private taskSig = "";
 	private idSig = "";
 	private readonly styles = new StyleGuard(STYLES);
 	private unloading = false;
@@ -690,11 +689,8 @@ export default class MappaPlugin extends Plugin {
 		const sig = this.index.doorSignature();
 		const doors = sig !== this.doorSig;
 		this.doorSig = sig;
-		const tsig = this.index.taskSignature();
-		const tasks = tsig !== this.taskSig;
-		this.taskSig = tsig;
-		for (const s of this.sessions) s.refresh(doors, tasks && !doors);
-		if (doors || tasks) for (const f of this.figures) if (doors ? f.hasLinks || (tasks && f.hasIds) : f.hasIds) f.refresh();
+		for (const s of this.sessions) s.refresh(doors);
+		if (doors) for (const f of this.figures) if (f.hasLinks) f.refresh();
 		// плашки пути у привязанных строк: узлы появились, переехали или переименовались
 		const isig = this.index.isReady ? this.index.idSignature() : "";
 		if (isig !== this.idSig) {
