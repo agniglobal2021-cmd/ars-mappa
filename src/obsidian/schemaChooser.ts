@@ -1,10 +1,10 @@
-// «Новая схема» (0.7.0): какую заготовку взять — «Древо сефирот» или пустую, и как назвать.
+// «Новая схема» (0.7.0): какую заготовку взять — «Древо сефирот», «Родословная» или пустую, и как назвать.
 // Заготовка — просто готовый текст заметки: её можно править как угодно.
 
 import { App, Modal } from "obsidian";
 
 export interface SchemaChoice {
-	template: "sefirot" | "blank";
+	template: "sefirot" | "family" | "blank";
 	name: string;
 	/** Даат на среднем столпе */
 	daat: boolean;
@@ -12,7 +12,7 @@ export interface SchemaChoice {
 	areas: boolean;
 }
 
-const NAMES: Record<SchemaChoice["template"], string> = { sefirot: "Древо жизни", blank: "Новая схема" };
+const NAMES: Record<SchemaChoice["template"], string> = { sefirot: "Древо жизни", family: "Родословная", blank: "Новая схема" };
 
 export class SchemaChooser extends Modal {
 	/** всё своё — в одном поле: имена не должны совпасть со служебными у окна Obsidian */
@@ -57,6 +57,7 @@ export class SchemaChooser extends Modal {
 			if (m.choice.template === id) b.classList.add("is-on");
 		};
 		card("sefirot", "Древо сефирот", "10 сефир на трёх столпах, 22 пути с буквами и арканами, поля и маршрут «Молния»");
+		card("family", "Родословная", "Я, родители и четыре бабушки-дедушки: годы жизни, место, занятие; линии отца и матери — областями");
 		card("blank", "Пустая", "Один узел, а дальше — свои узлы, связи и области");
 		const btns = box.createDiv({ cls: "mappa-collect-buttons" });
 		btns.createEl("button", { text: "Отмена" }).addEventListener("click", () => this.close());

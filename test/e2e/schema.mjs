@@ -227,7 +227,8 @@ async function createSchema(page, o = {}) {
 	await page.evaluate(() => window.ribbon("Новая схема"));
 	await page.waitForSelector(".mappa-schema-chooser .mappa-schema-card");
 	await page.evaluate((o) => {
-		if (o.blank) [...document.querySelectorAll(".mappa-schema-card")].find((c) => c.textContent.startsWith("Пустая")).click();
+		const card = o.card ?? (o.blank ? "Пустая" : null);
+		if (card) [...document.querySelectorAll(".mappa-schema-card")].find((c) => c.textContent.startsWith(card)).click();
 		const boxes = [...document.querySelectorAll(".mappa-schema-opts input")];
 		if (o.daat) boxes[0].click();
 		if (o.noAreas) boxes[1].click();
@@ -267,7 +268,7 @@ for (const [device, theme] of run("S1") ? COMBOS.filter(([d, t]) => !combo || co
 		on: document.querySelector(".mappa-schema-card.is-on .mappa-schema-card-title")?.textContent ?? null,
 		checks: [...document.querySelectorAll(".mappa-schema-opts label")].map((l) => [l.textContent, l.querySelector("input").checked]),
 	}));
-	eq(chooser, { title: "Новая схема", cards: ["Древо сефирот", "Пустая"], on: "Древо сефирот", checks: [["Даат — на среднем столпе", false], ["Лики, части души и столпы — областями (линзы вверху)", true]] }, "окно «Новая схема»: заготовки «Древо сефирот» и «Пустая», Даат — галочкой");
+	eq(chooser, { title: "Новая схема", cards: ["Древо сефирот", "Родословная", "Пустая"], on: "Древо сефирот", checks: [["Даат — на среднем столпе", false], ["Лики, части души и столпы — областями (линзы вверху)", true]] }, "окно «Новая схема»: заготовки «Древо сефирот», «Родословная» и «Пустая», Даат — галочкой");
 	await page.screenshot({ path: path.join(out, `s1-chooser-${tag}.png`) });
 	await tap(page, await page.evaluate(() => {
 		const r = [...document.querySelectorAll(".modal button")].find((b) => b.textContent === "Создать")?.getBoundingClientRect();
@@ -429,7 +430,7 @@ for (const [device, theme] of run("S1") ? COMBOS.filter(([d, t]) => !combo || co
 	if (!(await page.evaluate(() => document.querySelector(".mappa-map-view .mappa-sch-legend")?.classList.contains("is-open")))) await tap(page, await page.evaluate(() => {
 		const r = document.querySelector(".mappa-map-view .mappa-sch-legend-head").getBoundingClientRect();
 		return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-	}), "Легенда");
+	}), "Слои");
 	const legend = () => page.evaluate(() => [...document.querySelectorAll(".mappa-map-view .mappa-sch-legend-row")].map((r) => `${r.querySelector(".mappa-sch-legend-name").textContent}${r.querySelector(".mappa-sch-legend-count") ? " " + r.querySelector(".mappa-sch-legend-count").textContent : ""}${r.classList.contains("is-off") ? " (спрятан)" : ""}`));
 	eq(await legend(), ["путь 23", "уравновешивает 1"], "легенда: «путь 23», «уравновешивает 1»");
 	const note0 = await text(page);
@@ -743,7 +744,7 @@ if (run("S3")) {
 	await createSchema(page, { blank: true, name: "Микрокосм" });
 	eq(await text(page, "03 Resources/Карты/Микрокосм.md"), "%% схема %%\n- Узел %%@0,0%%\n", "«Пустая» — один узел, заметка «Микрокосм»");
 	const v = await view(page);
-	eq([v.nodes, v.lenses, v.mode], [["Узел"], [], "look"], "один узел, без линз, режим «Смотреть»");
+	eq([v.nodes, v.lenses, v.mode], [["Узел"], [], "select"], "один узел, без линз, пустая схема сразу в «Выборе»");
 	const motion = await page.evaluate(() => {
 		const l = document.querySelector(".mappa-map-view .mappa-sch-editor");
 		return { arriving: l.classList.contains("is-arriving") };
@@ -751,6 +752,7 @@ if (run("S3")) {
 	eq(motion, { arriving: false }, "без влёта при «Уменьшении движения»");
 	// «＋ Тип…» в сводке: новый тип узла с полями
 	await tapNode(page, "Узел");
+	await tapButton(page, "Всё об узле: поля, области, связи, прикреплённое");
 	await tapButton(page, "Новый тип узла с полями");
 	await page.waitForTimeout(120);
 	await page.evaluate(() => {
@@ -774,6 +776,75 @@ if (run("S3")) {
 	eq((await view(page)).nodes.length, 11, "11 узлов с Даат");
 	const tr = await page.evaluate(() => getComputedStyle(document.querySelector(".mappa-map-view .mappa-sch-svg path.mappa-sch-link")).transitionDuration);
 	eq(tr, "0s", "линии связей не плавают при «Уменьшении движения»");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── S4. 0.7.1: «Родословная», понятные подписи, «Издали на узле», пустая схема в «Выборе» ──
+for (const [device, theme] of run("S4") ? COMBOS.filter(([d, t]) => !combo || combo === `${d}-${t}`) : []) {
+	console.log(`S4. 0.7.1: «Родословная», подписи, «Издали на узле» (${device}, ${themeName(theme)})`);
+	let { page, ctx, errors } = await open(device, theme);
+	const tag = `${device}-${theme}`;
+	const FAM = "03 Resources/Карты/Родословная.md";
+	await createSchema(page, { card: "Родословная" });
+	const fam = (await text(page, FAM)) ?? "";
+	check(fam.startsWith("%% схема %%\n%%связи\nродитель: линия:тонкая\nбрак: линия:пунктир цвет:киноварь\n%%\n%%типы\nЧеловек: Годы жизни, Место, Занятие\n%%\n%%маршруты\nК предкам: "), `«Родословная» — заметка со связями «родитель» и «брак», типом «Человек» и маршрутом (${JSON.stringify(fam.slice(0, 160))})`);
+	let v = await view(page);
+	eq([v.mode, v.nodes, v.links, v.lenses, v.lensOn], ["look", ["Дед по отцу", "Бабка по отцу", "Дед по матери", "Бабка по матери", "Отец", "Мать", "Я"], 9, ["Все", "Линии", "Поколения"], "Линии"], "родословная: семь человек, девять связей, линзы «Линии» и «Поколения»");
+	eq(await page.evaluate(() => [...document.querySelectorAll(".mappa-map-view .mappa-sch-lenses-cap")].map((c) => c.textContent)), ["Области"], "перед линзами — слово «Области»");
+	eq(await page.evaluate(() => [...document.querySelectorAll(".mappa-map-view .mappa-sch-node .mappa-sch-abbr")].map((a) => a.textContent)), ["Д", "Б", "Д", "Б", "О", "М", "Я"], "издали — первые буквы: поля «Номер» тут нет");
+	await page.screenshot({ path: path.join(out, `s4-family-${tag}.png`) });
+	// подписи кнопок в «Выборе»
+	await tapMode(page, "select");
+	await tapNode(page, "Отец");
+	eq(await page.evaluate(() => [...document.querySelectorAll(".mappa-map-view .mappa-sch-act")].filter((b) => b.offsetParent).map((b) => b.textContent.trim())), ["+ Узел", "Подпись", "Стиль", "Свойства", "Удалить"], "кнопки в «Выборе»: «+ Узел», «Подпись», «Стиль», «Свойства», «Удалить»");
+	// «Слои»: заголовок, подсказки
+	await tapMode(page, "look");
+	if (!(await page.evaluate(() => document.querySelector(".mappa-map-view .mappa-sch-legend")?.classList.contains("is-open")))) await tap(page, await page.evaluate(() => {
+		const r = document.querySelector(".mappa-map-view .mappa-sch-legend-head").getBoundingClientRect();
+		return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+	}), "Слои");
+	eq(await page.evaluate(() => [document.querySelector(".mappa-map-view .mappa-sch-legend-head").textContent, [...document.querySelectorAll(".mappa-map-view .mappa-sch-legend-cap")].map((c) => c.textContent)]), ["Слои ▾", ["Коснись — спрятать или показать", "Маршруты — коснись, пойдём по шагам"]], "«Слои ▾» с подсказками: что касаться и где маршруты");
+	await page.screenshot({ path: path.join(out, `s4-layers-${tag}.png`) });
+
+	eq(errors, [], "родословная: без ошибок в консоли");
+	await ctx.close();
+	// «Издали на узле» у Древа сефирот: номер по умолчанию, своё поле, первая буква; в заметку не пишется
+	({ page, ctx, errors } = await open(device, theme));
+	await createSchema(page, {});
+	await fitAll(page);
+	await tapMode(page, "select");
+	await tapNode(page, "Тиферет");
+	await tapButton(page, "Цвет узла, вид связи, что подписано на узле");
+	await page.waitForTimeout(150);
+	const sh = await sheet(page);
+	check(sh && sh.labels.includes("Издали на узле") && sh.labels.includes("Вплотную под узлом"), `в «Стиль» — «Издали на узле» и «Вплотную под узлом» (${JSON.stringify(sh?.labels)})`);
+	eq(await chipsAfter(page, "Издали на узле"), ["первая буква", "Номер", "Имя Бога", "Архангел", "Планета", "Цвет", "Часть тела", "Буква", "Аркан", "Соответствие"], "«Издали на узле»: первая буква и поля");
+	const onChip = (label) => page.evaluate((l) => {
+		const lab = [...document.querySelectorAll(".mappa-map-view .mappa-sch-sheet .mappa-sheet-label")].find((x) => x.textContent === l);
+		return [...(lab?.nextElementSibling?.querySelectorAll("button.is-on") ?? [])].map((b) => b.textContent.trim());
+	}, label);
+	const abbrOf = (label) => page.evaluate((t) => [...document.querySelectorAll(".mappa-map-view .mappa-sch-node")].find((x) => x.querySelector(".mappa-text")?.textContent === t)?.querySelector(".mappa-sch-abbr")?.textContent ?? null, label);
+	eq([await onChip("Издали на узле"), await abbrOf("Тиферет")], [["Номер"], "6"], "по умолчанию издали — «Номер»: у Тиферет «6»");
+	const before = await text(page);
+	await tapButton(page, "Архангел", ".mappa-sch-sheet");
+	await settle(page, 300);
+	eq([await onChip("Издали на узле"), await abbrOf("Тиферет")], [["Архангел"], "Раф"], "выбрал «Архангел» — у Тиферет «Раф» (до трёх знаков)");
+	await tapButton(page, "первая буква", ".mappa-sch-sheet");
+	await settle(page, 300);
+	eq([await onChip("Издали на узле"), await abbrOf("Тиферет")], [["первая буква"], "Т"], "«первая буква» — у Тиферет «Т»");
+	eq(await text(page), before, "выбор подписи издали в заметку не пишется");
+	eq(await page.evaluate((f) => { const p = window.plugin.settings.schemaViews?.[`${f}#0`]; return p ? p.far : "нет записи"; }, F), null, "запомнилось у схемы в настройках: издали — первая буква");
+	await tapButton(page, "Закрыть");
+
+	eq(errors, [], "«Издали на узле»: без ошибок в консоли");
+	await ctx.close();
+	// пустая — сразу в «Выборе»
+	({ page, ctx, errors } = await open(device, theme));
+	await createSchema(page, { blank: true, name: "Чистая" });
+	v = await view(page);
+	eq([v.mode, v.modeOn], ["select", "select"], "пустая схема открылась в «Выборе»");
+	check((v.hint ?? "").includes("Двойное касание — новый узел"), `в «Выборе» подсказка про двойное касание (${v.hint})`);
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }

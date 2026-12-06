@@ -261,9 +261,9 @@ export function fieldValue(it: { fields: SField[] }, name: string): string {
 	return it.fields.find((f) => sameName(f.name, name))?.value ?? "";
 }
 
-/** первая буква подписи или номер (поле «Номер») — для схемы издали */
-export function abbrOf(n: SNode): string {
-	const num = fieldValue(n, "Номер");
+/** подпись узла издали: значение выбранного поля (номер, буква — до трёх знаков), а без него — первая буква */
+export function abbrOf(n: SNode, far: string | null = null): string {
+	const num = far ? fieldValue(n, far) : "";
 	if (num) return num.slice(0, 3);
 	const t = n.label.replace(/^[^\p{L}\p{N}]+/u, "");
 	return t ? [...t][0].toUpperCase() : "·";

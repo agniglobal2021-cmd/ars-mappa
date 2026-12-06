@@ -58,7 +58,7 @@ export interface BoardHost {
 	doorOf?(item: BoardItem, target: string): DoorInfo | null;
 	linkExists?(item: BoardItem, target: string): boolean;
 	/** схема (0.7.0): что видно на миниатюре — как запомнила правка (линзы, спрятанные типы) */
-	schemaView?(item: BoardItem): { lens: string | null; lens2: string | null; hidden: string[]; field: string | null; attachments: boolean } | null;
+	schemaView?(item: BoardItem): { lens: string | null; lens2: string | null; hidden: string[]; field: string | null; far?: string | null; attachments: boolean } | null;
 	useTab?: boolean;
 }
 

@@ -131,6 +131,54 @@ export function sefirotTemplate(o: TemplateOptions = {}): string {
 	return out.join("\n") + "\n";
 }
 
+/** «Родословная»: я, родители, четыре бабушки-дедушки; линии отца и матери и поколения — областями.
+ *  Не про каббалу: так видно, что схема подходит для любых деревьев и связей */
+export function familyTemplate(o: TemplateOptions = {}): string {
+	const id = idMaker(o.taken ?? (() => false));
+	const W = 200;
+	const people: [string, string, number, number][] = [
+		["dp", "Дед по отцу", -1.5 * W, 0],
+		["bp", "Бабка по отцу", -0.5 * W, 0],
+		["dm", "Дед по матери", 0.5 * W, 0],
+		["bm", "Бабка по матери", 1.5 * W, 0],
+		["otec", "Отец", -W, 2 * Y],
+		["mat", "Мать", W, 2 * Y],
+		["ja", "Я", 0, 4 * Y],
+	];
+	// связь: от кого, к кому, тип
+	const links: [string, string, string][] = [
+		["bp", "dp", "брак"],
+		["bm", "dm", "брак"],
+		["mat", "otec", "брак"],
+		["otec", "dp", "родитель"],
+		["otec", "bp", "родитель"],
+		["mat", "dm", "родитель"],
+		["mat", "bm", "родитель"],
+		["ja", "otec", "родитель"],
+		["ja", "mat", "родитель"],
+	];
+	const out: string[] = [SCHEMA_MARKER_TEXT, "%%связи", "родитель: линия:тонкая", "брак: линия:пунктир цвет:киноварь", "%%", "%%типы", "Человек: Годы жизни, Место, Занятие", "%%"];
+	out.push("%%маршруты", `К предкам: ${["ja", "otec", "dp", "bp", "mat", "dm", "bm"].map((k) => `^${id(k)}`).join(" ")}`, "%%");
+	for (const [key, label, x, y] of people) {
+		out.push(`- ${label} %%@${x},${y} тип:Человек%% ^${id(key)}`);
+		for (const [from, to, type] of links) {
+			if (from !== key) continue;
+			out.push(`\t- [[#^${id(to)}|✦]] %%@связь:${type}%% ^${id(`${from}-${to}`)}`);
+		}
+	}
+	const areas: [string, string, string, string, string[]][] = [
+		["line-f", "Линия отца", "лазурь", "Линии", ["otec", "dp", "bp"]],
+		["line-m", "Линия матери", "киноварь", "Линии", ["mat", "dm", "bm"]],
+		["gen-gp", "Бабушки и дедушки", "охра", "Поколения", ["dp", "bp", "dm", "bm"]],
+		["gen-p", "Родители", "ярь", "Поколения", ["otec", "mat"]],
+		["gen-me", "Я", "пурпур", "Поколения", ["ja"]],
+	];
+	for (const [key, label, tone, lens, members] of areas) {
+		out.push(`- ${label} %%@область:${tone} узлы:${members.map((m) => `^${id(m)}`).join(",")} линза:${lens}%% ^${id(key)}`);
+	}
+	return out.join("\n") + "\n";
+}
+
 /** пустая схема: один узел посередине */
 export function blankTemplate(first = "Узел"): string {
 	return `${SCHEMA_MARKER_TEXT}\n- ${first} %%@0,0%%\n`;

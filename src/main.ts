@@ -24,7 +24,7 @@ import {
 } from "obsidian";
 import { BoardItem } from "./core/board";
 import { SchemaViewPrefs } from "./core/editor";
-import { blankTemplate, sefirotTemplate } from "./core/schemaTemplate";
+import { blankTemplate, familyTemplate, sefirotTemplate } from "./core/schemaTemplate";
 import { SchemaChooser } from "./obsidian/schemaChooser";
 import { MapFigure } from "./core/figure";
 import { ImportError, importMap } from "./core/importer";
@@ -419,16 +419,19 @@ export default class MappaPlugin extends Plugin {
 		void this.saveSettings();
 	}
 
-	/** «Новая схема»: заготовка (Древо сефирот или пустая) — новой заметкой в папке карт, сразу во вкладке */
+	/** «Новая схема»: заготовка (Древо сефирот, Родословная или пустая) — новой заметкой в папке карт, сразу во вкладке */
 	newSchema() {
 		new SchemaChooser(this.app, async (choice) => {
 			const folder = this.folderPath();
 			try {
 				await this.ensureFolder(folder);
+				const taken = (id: string) => this.index.hasId(id);
 				const text =
 					choice.template === "sefirot"
-						? sefirotTemplate({ daat: choice.daat, areas: choice.areas, taken: (id) => this.index.hasId(id) })
-						: blankTemplate();
+						? sefirotTemplate({ daat: choice.daat, areas: choice.areas, taken })
+						: choice.template === "family"
+							? familyTemplate({ taken })
+							: blankTemplate();
 				const file = await this.app.vault.create(freePath(this, folder, choice.name), text);
 				await this.index.update(file);
 				await this.openMapTab(file);

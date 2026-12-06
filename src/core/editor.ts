@@ -104,6 +104,8 @@ export interface SchemaViewPrefs {
 	lens2: string | null;
 	hidden: string[];
 	field: string | null;
+	/** поле для подписи издали; нет записи — как у схемы по умолчанию, null — первая буква */
+	far?: string | null;
 	attachments: boolean;
 }
 

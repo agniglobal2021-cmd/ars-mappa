@@ -240,9 +240,9 @@ export class SchemaEditor implements MapEditorLike {
 			this.buttons[key] = this.button(this.actions, label, `mappa-btn mappa-sch-act ${cls}`.trim(), fn, title);
 		};
 		add("add", "+ Узел", "Новый узел посередине экрана", () => this.addNodeHere());
-		add("edit", "Изменить", "Править подпись", () => this.editPrimary());
-		add("look", "Оформить", "Цвет узла, вид связи, поле вблизи", () => this.openPane("look"));
-		add("info", "Сводка", "Всё об узле: поля, области, связи, прикреплённое", () => this.openPane("item"));
+		add("edit", "Подпись", "Править подпись", () => this.editPrimary());
+		add("look", "Стиль", "Цвет узла, вид связи, что подписано на узле", () => this.openPane("look"));
+		add("info", "Свойства", "Всё об узле: поля, области, связи, прикреплённое", () => this.openPane("item"));
 		add("remove", "Удалить", "Удалить выбранное", () => this.removeSelected(), "mod-warning");
 		bottom.append(this.actions, modes);
 		this.el.appendChild(bottom);
@@ -281,6 +281,8 @@ export class SchemaEditor implements MapEditorLike {
 		this.restoreView();
 		this.markNarrow();
 		this.fit(true);
+		// пустая схема (один узел) открывается в «Выборе»: сразу видно «+ Узел» и сетку
+		if (this.model.nodes.length <= 1 && !this.model.links.length) this.setMode("select");
 		const want = this.opts.selectPath ? this.doc.byPath(this.opts.selectPath) : null;
 		if (want && !want.isRoot) {
 			const it = this.ownerItemOf(want);
@@ -541,7 +543,7 @@ export class SchemaEditor implements MapEditorLike {
 		switch (this.mode) {
 			case "look":
 				if (att) return "Прикреплённое: ещё касание — открыть";
-				if (it) return "Ещё касание — открыть (дверь, окно, подлинник). «Сводка» — всё о нём";
+				if (it) return "Ещё касание — открыть (дверь, окно, подлинник). «Свойства» — всё о нём";
 				return "Смотреть: узлы не сдвинутся. Коснись узла — сводка. Тяни пальцем — двигать схему, двумя — крупнее";
 			case "select":
 				if (this.multi.size > 1) return `Выбрано узлов: ${this.multi.size}. Тяни любой — поедут все`;
@@ -1683,9 +1685,11 @@ export class SchemaEditor implements MapEditorLike {
 		this.ty += (oy - this.canvas.originY) * this.scale;
 		this.applyTransform();
 		if (save) {
-			const p: SchemaViewPrefs = { lens: this.view.lens, lens2: this.view.lens2, hidden: this.view.hidden, field: this.view.field, attachments: this.view.attachments };
+			const p: SchemaViewPrefs = { lens: this.view.lens, lens2: this.view.lens2, hidden: this.view.hidden, field: this.view.field, far: this.view.far, attachments: this.view.attachments };
 			this.host.saveSchemaView?.(p);
 		}
+		// лист «Стиль» открыт — выбранная кнопка в нём должна сразу переключиться
+		if (this.sheet?.pane === "look") this.renderSheet();
 		this.updateChrome();
 	}
 
@@ -1748,6 +1752,7 @@ export class SchemaEditor implements MapEditorLike {
 			b.addEventListener("click", (e) => e.stopPropagation());
 			row.appendChild(b);
 		};
+		row.appendChild(el(d, "span", "mappa-sch-lenses-cap", "Области"));
 		chip("Все", null);
 		for (const l of lenses) chip(l, l);
 	}
@@ -1766,8 +1771,10 @@ export class SchemaEditor implements MapEditorLike {
 		box.style.display = has ? "" : "none";
 		this.el.classList.toggle("has-legend", !!has);
 		if (!has) return;
-		const head = el(d, "button", "mappa-sch-legend-head", this.legendOpen ? "Легенда ▾" : "Легенда ▸");
+		const head = el(d, "button", "mappa-sch-legend-head", this.legendOpen ? "Слои ▾" : "Слои ▸");
 		head.type = "button";
+		head.title = "Слои: какие связи и прикреплённое видно, маршруты";
+		head.setAttribute("aria-label", head.title);
 		head.setAttribute("aria-expanded", this.legendOpen ? "true" : "false");
 		bindTap(head, () => {
 			this.legendOpen = !this.legendOpen;
@@ -1776,6 +1783,7 @@ export class SchemaEditor implements MapEditorLike {
 		box.appendChild(head);
 		box.classList.toggle("is-open", this.legendOpen);
 		if (!this.legendOpen) return;
+		box.appendChild(el(d, "div", "mappa-sch-legend-cap", "Коснись — спрятать или показать"));
 		const row = (label: string, count: number, off: boolean, sample: (svg: SVGSVGElement) => void, fn: () => void, title: string) => {
 			const b = el(d, "button", "mappa-sch-legend-row");
 			b.type = "button";
@@ -1832,6 +1840,7 @@ export class SchemaEditor implements MapEditorLike {
 				svg.appendChild(r);
 			}, () => this.setView({ attachments: !this.view.attachments }), this.view.attachments ? "Спрятать прикреплённое на полях" : "Показать прикреплённое на полях");
 		}
+		if (this.doc.routes.length) box.appendChild(el(d, "div", "mappa-sch-legend-cap", "Маршруты — коснись, пойдём по шагам"));
 		this.doc.routes.forEach((r, i) => {
 			const b = el(d, "button", "mappa-sch-route-btn", `▶ ${r.name}`);
 			b.type = "button";
@@ -1952,7 +1961,7 @@ export class SchemaEditor implements MapEditorLike {
 		const it = this.itemOf(st.id);
 		const head = el(d, "div", "mappa-sheet-head");
 		if (st.pane !== "item") {
-			const back = el(d, "button", "mappa-btn mappa-sheet-back", "← Сводка");
+			const back = el(d, "button", "mappa-btn mappa-sheet-back", "← Свойства");
 			back.type = "button";
 			bindTap(back, () => this.openPane("item"));
 			head.appendChild(back);
@@ -2460,7 +2469,7 @@ export class SchemaEditor implements MapEditorLike {
 		this.note(box, "Линза — ряд вверху: в ней видны только её области, и узлы окрашены их цветом.");
 	}
 
-	/** «Оформить»: у узла — цвет и поле вблизи, у связи — вид её типа */
+	/** «Стиль»: у узла — цвет и подписи на нём, у связи — вид её типа */
 	private renderLookPane(box: HTMLElement, it: SItem | SLink) {
 		if ("owner" in it) return this.renderRelLook(box, it);
 		if (it.kind === "area") {
@@ -2475,14 +2484,18 @@ export class SchemaEditor implements MapEditorLike {
 			b.classList.add("mappa-sch-swatch");
 			b.style.setProperty("--mappa-tone", toneVar(t.id));
 		}
-		this.label(box, "Поле у узлов вблизи");
 		const names: string[] = [];
 		for (const t of this.doc.nodeTypes) for (const f of t.fields) if (!names.some((x) => sameName(x, f))) names.push(f);
 		for (const n of this.model.nodes) for (const f of n.fields) if (!names.some((x) => sameName(x, f.name))) names.push(f.name);
+		this.label(box, "Издали на узле");
+		const far = this.chips(box);
+		this.chip(far, "первая буква", !this.view.far, () => this.setView({ far: null }));
+		for (const f of names) this.chip(far, f, !!this.view.far && sameName(this.view.far, f), () => this.setView({ far: f }));
+		this.label(box, "Вплотную под узлом");
 		const fr = this.chips(box);
 		this.chip(fr, "нет", !this.view.field, () => this.setView({ field: null }));
 		for (const f of names) this.chip(fr, f, !!this.view.field && sameName(this.view.field, f), () => this.setView({ field: f }));
-		this.note(box, "Вблизи под каждым узлом видно значение этого поля. Издали — буква или номер, ближе — имена.");
+		this.note(box, "Издали на узле — первая буква или значение поля (до трёх знаков: номер, буква). Ближе — имена, вплотную — значение поля под узлом.");
 	}
 
 	private renderRelLook(box: HTMLElement, l: SLink) {

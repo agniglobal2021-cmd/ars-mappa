@@ -20,7 +20,8 @@ import {
 	setLinkLabel,
 } from "../../src/core/schema";
 import { parseRelLines, parseRouteLines, parseTypeLines, relLines, routeLines, typeLines } from "../../src/core/schemaFormat";
-import { blankTemplate, sefirotTemplate } from "../../src/core/schemaTemplate";
+import { viewFor } from "../../src/core/schemaCanvas";
+import { blankTemplate, familyTemplate, sefirotTemplate } from "../../src/core/schemaTemplate";
 
 const parseText = (text: string) => parseMapAt(text, 0, { fallbackTitle: "Микрокосм" })!;
 
@@ -135,7 +136,8 @@ describe("схема: заготовка «Древо сефирот»", () => {
 		expect(linksAt(m, tif).length).toBe(8);
 		const ruach = m.areas.find((a) => a.label === "Руах")!;
 		expect(membersOf(m, ruach).map((n) => n.label)).toEqual(["Хесед", "Гвура", "Тиферет", "Нецах", "Ход", "Йесод"]);
-		expect(abbrOf(tif)).toBe("6");
+		expect(abbrOf(tif, "Номер")).toBe("6");
+		expect(abbrOf(tif)).toBe("Т");
 		expect(abbrOf(m.nodes.find((n) => n.label === "Даат")!)).toBe("Д");
 		const cho = m.nodes.find((n) => n.label === "Хокма")!;
 		expect([cho.x, cho.y, cho.pair, cho.type]).toEqual([200, 110, "bin", "Сефира"]);
@@ -160,6 +162,66 @@ describe("схема: заготовка «Древо сефирот»", () => {
 	it("пустая схема — один узел", () => {
 		const m = readSchema(parseText(blankTemplate()).doc);
 		expect(m.nodes.map((n) => [n.label, n.x, n.y])).toEqual([["Узел", 0, 0]]);
+	});
+});
+
+describe("схема: заготовка «Родословная» и подпись издали", () => {
+	const text = familyTemplate();
+
+	it("семь человек, девять связей двух типов, линии и поколения — областями", () => {
+		const { doc } = parseText(text);
+		const m = readSchema(doc);
+		expect(m.nodes.map((n) => n.label)).toEqual(["Дед по отцу", "Бабка по отцу", "Дед по матери", "Бабка по матери", "Отец", "Мать", "Я"]);
+		expect(m.nodes.every((n) => n.type === "Человек")).toBe(true);
+		expect(m.links.length).toBe(9);
+		expect(m.links.every((l) => l.to)).toBe(true);
+		expect(m.links.filter((l) => l.type === "родитель").length).toBe(6);
+		expect(m.links.filter((l) => l.type === "брак").length).toBe(3);
+		expect(doc.relTypes.map((t) => t.name)).toEqual(["родитель", "брак"]);
+		expect(doc.nodeTypes.map((t) => [t.name, t.fields.join(",")])).toEqual([["Человек", "Годы жизни,Место,Занятие"]]);
+		expect(lensesOf(m)).toEqual(["Линии", "Поколения"]);
+		const me = m.nodes.find((n) => n.label === "Я")!;
+		expect(areasOf(m, me).map((a) => a.label)).toEqual(["Я"]);
+		const father = m.nodes.find((n) => n.label === "Отец")!;
+		expect(areasOf(m, father).map((a) => a.label)).toEqual(["Линия отца", "Родители"]);
+		expect(routeNodes(m, doc.routes[0]).map((n) => n.label)).toEqual(["Я", "Отец", "Дед по отцу", "Бабка по отцу", "Мать", "Дед по матери", "Бабка по матери"]);
+	});
+
+	it("записывается слово в слово; занятые id получают «-2»", () => {
+		const { doc } = parseText(text);
+		expect(["%% схема %%", ...serializeDoc(doc), ""].join("\n")).toBe(text);
+		const t = familyTemplate({ taken: (id) => id === "ja" });
+		expect(readSchema(parseText(t).doc).nodes.find((n) => n.label === "Я")!.bid).toBe("ja-2");
+	});
+
+	it("издали — первая буква; поле «Номер» ничем не особое", () => {
+		const m = readSchema(parseText(text).doc);
+		expect(m.nodes.map((n) => abbrOf(n))).toEqual(["Д", "Б", "Д", "Б", "О", "М", "Я"]);
+		const doc = parseText(text).doc;
+		const v = viewFor(readSchema(doc), doc, null);
+		expect([v.far, v.field, v.lens]).toEqual([null, "Годы жизни", "Линии"]);
+	});
+
+	it("у сефирот издали номер — первое короткое поле типа, вблизи — следующее; своё поле можно выбрать", () => {
+		const doc = parseText(sefirotTemplate({ areas: true })).doc;
+		const m = readSchema(doc);
+		const v = viewFor(m, doc, null);
+		expect([v.far, v.field]).toEqual(["Номер", "Имя Бога"]);
+		const tif = m.nodes.find((n) => n.label === "Тиферет")!;
+		expect(abbrOf(tif, v.far)).toBe("6");
+		expect(abbrOf(tif, "Планета")).toBe("Сол");
+		expect(abbrOf(tif, null)).toBe("Т");
+		// запомненное, без «издали» (из 0.7.0), — по умолчанию; с «издали» — как запомнено
+		const old = { lens: null, lens2: null, hidden: [], field: "Архангел", attachments: true };
+		expect(viewFor(m, doc, old).far).toBe("Номер");
+		expect(viewFor(m, doc, { ...old, far: null }).far).toBe(null);
+		expect(viewFor(m, doc, { ...old, far: "Планета" }).far).toBe("Планета");
+	});
+
+	it("своё поле с длинными значениями издали не берётся", () => {
+		const doc = parseText(["%% схема %%", "%%типы", "Книга: Автор, Год", "%%", "- Идиот %%@0,0 тип:Книга%%", "\t- Автор:: Достоевский", "- Бесы %%@100,0 тип:Книга%%", "\t- Автор:: Достоевский"].join("\n")).doc;
+		const v = viewFor(readSchema(doc), doc, null);
+		expect([v.far, v.field]).toEqual([null, "Автор"]);
 	});
 });
 

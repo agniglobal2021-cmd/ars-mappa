@@ -2593,6 +2593,17 @@ body {
 	color: var(--mappa-accent);
 }
 .mappa-sch-lens.is-second { outline: 2px dashed var(--mappa-accent); outline-offset: -6px; }
+/* слово перед линзами: что это за ряд */
+.mappa-sch-lenses-cap {
+	flex: none;
+	align-self: center;
+	padding: 5px 7px;
+	font: 12px/1 var(--font-interface);
+	color: var(--mappa-muted);
+	background-color: color-mix(in srgb, var(--mappa-face) 88%, transparent);
+	-webkit-user-select: none;
+	user-select: none;
+}
 
 /* легенда связей и маршруты — внизу слева */
 .mappa-sch-legend {
@@ -2634,6 +2645,7 @@ body {
 	touch-action: manipulation;
 }
 .mappa-sch-legend-head { font-weight: 700; min-height: 36px; color: var(--mappa-muted); }
+.mappa-sch-legend-cap { padding: 2px 8px 4px; font: 11.5px/1.25 var(--font-interface); color: var(--mappa-muted); }
 .mappa-sch-legend-row.is-off { opacity: .45; }
 .mappa-sch-legend-row.is-off .mappa-sch-legend-name { text-decoration: line-through; }
 .mappa-sch-legend-line { flex: none; overflow: visible; }

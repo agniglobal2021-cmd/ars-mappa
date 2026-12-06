@@ -38,26 +38,33 @@ export interface SchemaView {
 	field: string | null;
 	/** прикреплённое на полях видно */
 	attachments: boolean;
+	/** поле, чьё значение стоит на узле издали (номер, буква); без него — первая буква подписи */
+	far: string | null;
 	/** маршрут: узлы по порядку (id карточек) и до какого шага дошли */
 	route: { ids: number[]; step: number } | null;
 }
 
-export const DEFAULT_VIEW: SchemaView = { lens: null, lens2: null, hidden: [], field: null, attachments: true, route: null };
+export const DEFAULT_VIEW: SchemaView = { lens: null, lens2: null, hidden: [], field: null, far: null, attachments: true, route: null };
 
 /** что видно на схеме: как запомнилось (линзы, спрятанные типы, поле), а впервые — первая линза и первое поле типа.
  *  Одно и то же у правки, вклейки в заметке и миниатюры на дашборде */
-export function viewFor(m: SchemaModel, doc: MapDoc, prefs: { lens: string | null; lens2: string | null; hidden: string[]; field: string | null; attachments: boolean } | null): SchemaView {
+export function viewFor(m: SchemaModel, doc: MapDoc, prefs: { lens: string | null; lens2: string | null; hidden: string[]; field: string | null; far?: string | null; attachments: boolean } | null): SchemaView {
 	const lenses = lensesOf(m);
 	const known = (l: string | null) => (l && lenses.some((x) => sameName(x, l)) ? l : null);
 	const type = commonType(m);
 	const t = type ? doc.nodeTypes.find((x) => sameName(x.name, type)) : undefined;
-	const defField = t?.fields.find((f) => !sameName(f, "Номер")) ?? null;
+	// издали — первое поле типа, если оно у всех узлов короткое (номер, буква), иначе первая буква подписи
+	const first = t?.fields[0];
+	const ofType = type ? m.nodes.filter((n) => n.type && sameName(n.type, type)) : [];
+	const defFar = first && ofType.some((n) => fieldValue(n, first)) && ofType.every((n) => fieldValue(n, first).length <= 3) ? first : null;
+	const defField = t?.fields.find((f) => !defFar || !sameName(f, defFar)) ?? null;
 	return {
 		...DEFAULT_VIEW,
 		lens: prefs ? known(prefs.lens) : (lenses[0] ?? null),
 		lens2: prefs ? known(prefs.lens2) : null,
 		hidden: prefs?.hidden ?? [],
 		field: prefs ? prefs.field : defField,
+		far: prefs && prefs.far !== undefined ? prefs.far : defFar,
 		attachments: prefs?.attachments ?? true,
 	};
 }
@@ -412,7 +419,7 @@ export class SchemaCanvas {
 			const ab = d.createElement("span");
 			ab.className = "mappa-sch-abbr";
 			ab.setAttribute("aria-hidden", "true");
-			ab.textContent = abbrOf(n);
+			ab.textContent = abbrOf(n, this.view.far);
 			el.appendChild(ab);
 		}
 		// нити в другие карты: и свои ✦ в тексте, и связи схемы туда
@@ -1058,6 +1065,8 @@ export class SchemaCanvas {
 				}
 				step.textContent = String(r + 1);
 			} else step?.remove();
+			const ab = el.querySelector<HTMLElement>(":scope > .mappa-sch-abbr");
+			if (ab) ab.textContent = abbrOf(e.it, this.view.far);
 			let fv = el.querySelector<HTMLElement>(":scope > .mappa-sch-field");
 			const value = field ? fieldValue(e.it, field) : "";
 			if (value) {
