@@ -1,0 +1,138 @@
+// «?» — жесты прямо поверх карты или схемы (0.8). Окно в духе листов Mappa: заголовок, ✕,
+// строки «жест — что делает», «Понятно». В первый раз после обновления показывается само —
+// с коротким «Новое»; потом только по «?» в углу.
+
+import { bindTap, el } from "./dom";
+
+/** какую подсказку пользователь уже видел: новая версия жестов — показать ещё раз, сама */
+export const HELP_VERSION = "0.8";
+
+export interface GestureRow {
+	/** жест или место: «Двойное касание», «Уголок» */
+	gesture: string;
+	does: string;
+}
+
+export const MAP_GESTURES: GestureRow[] = [
+	{ gesture: "Касание", does: "выбрать карточку. Ещё касание — писать в ней" },
+	{ gesture: "Двойное касание", does: "по пустому месту — новая карточка прямо там" },
+	{ gesture: "Долгое касание", does: "всё о карточке: изменить, прикрепить, связать, удалить — то же, что «⋯»" },
+	{ gesture: "Тянуть карточку", does: "переставить. На другую карточку — станет её веткой" },
+	{ gesture: "«+» по бокам", does: "новая ветка с этой стороны" },
+	{ gesture: "Уголок выбранной", does: "тянуть — размер. Двойное касание — размер сам" },
+	{ gesture: "Значок колоды", does: "войти в древо за дверью. «Выше» — вернуться" },
+	{ gesture: "Окно заметки", does: "ещё касание — писать прямо в окне" },
+	{ gesture: "Щипок", does: "крупнее и мельче. Палец по пустому месту — двигать карту" },
+];
+
+export const SCHEMA_GESTURES: GestureRow[] = [
+	{ gesture: "Касание", does: "выбрать узел (в «Смотреть» — сводка). Ещё касание — подпись или открыть" },
+	{ gesture: "Двойное касание", does: "в «Выборе» по пустому месту — новый узел" },
+	{ gesture: "Долгое касание", does: "«Свойства»: всё об узле, области или связи" },
+	{ gesture: "Тянуть узел", does: "в «Выборе» — переставить. От пустого места — рамка: выбрать несколько" },
+	{ gesture: "«Связь»", does: "тяни от узла к узлу. Касание линии — её тип и подпись" },
+	{ gesture: "«Область»", does: "обведи узлы пальцем" },
+	{ gesture: "Щипок", does: "крупнее и мельче. Двумя пальцами — двигать; в «Смотреть» — и одним" },
+];
+
+/** что поменялось в 0.8 — только в первый показ */
+export const NEWS_08: string[] = [
+	"Панель у выбранной карточки: «+ Ветка», «+ Рядом», «Стиль», «⋯». На iPhone — внизу экрана.",
+	"Клавиатура больше не закрывает карточку: карта сама поднимает её повыше.",
+	"Карта открывается там же, где её оставили.",
+];
+
+export class GestureHelp {
+	private veil: HTMLElement | null = null;
+	private offKey: (() => void) | null = null;
+
+	constructor(
+		private readonly parent: HTMLElement,
+		private readonly rows: GestureRow[],
+		private readonly onClose?: () => void,
+	) {}
+
+	get isOpen(): boolean {
+		return !!this.veil;
+	}
+
+	/** news — строки «Новое» сверху (первый показ после обновления) */
+	show(news: string[] = []) {
+		this.close(true);
+		const d = this.parent.ownerDocument;
+		const veil = el(d, "div", "mappa-help-veil");
+		const box = el(d, "div", "mappa-sheet mappa-help");
+		box.setAttribute("role", "dialog");
+		box.setAttribute("aria-label", "Жесты");
+		const head = el(d, "div", "mappa-sheet-head");
+		head.appendChild(el(d, "div", "mappa-sheet-title", "Жесты"));
+		const x = el(d, "button", "mappa-btn mappa-sheet-close", "✕");
+		x.type = "button";
+		x.setAttribute("aria-label", "Закрыть");
+		bindTap(x, () => this.close());
+		head.appendChild(x);
+		box.appendChild(head);
+		if (news.length) {
+			const n = el(d, "div", "mappa-help-news");
+			n.appendChild(el(d, "div", "mappa-help-news-title", "Новое"));
+			for (const line of news) n.appendChild(el(d, "div", "mappa-help-news-line", line));
+			box.appendChild(n);
+		}
+		const list = el(d, "div", "mappa-help-list");
+		for (const r of this.rows) {
+			const row = el(d, "div", "mappa-help-row");
+			row.append(el(d, "div", "mappa-help-what", r.gesture), el(d, "div", "mappa-help-does", r.does));
+			list.appendChild(row);
+		}
+		box.appendChild(list);
+		const ok = el(d, "button", "mappa-btn mod-cta mappa-help-ok", "Понятно");
+		ok.type = "button";
+		bindTap(ok, () => this.close());
+		box.appendChild(ok);
+		veil.appendChild(box);
+		// касание мимо окна — закрыть; карта под окном жестов не получает
+		veil.addEventListener("pointerdown", (e) => {
+			e.stopPropagation();
+			if (e.target === veil) e.preventDefault();
+		});
+		veil.addEventListener("pointerup", (e) => {
+			e.stopPropagation();
+			if (e.target === veil) this.close();
+		});
+		veil.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
+		veil.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
+		const key = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				e.stopPropagation();
+				this.close();
+			}
+		};
+		d.addEventListener("keydown", key, true);
+		this.offKey = () => d.removeEventListener("keydown", key, true);
+		this.parent.appendChild(veil);
+		this.veil = veil;
+		ok.focus({ preventScroll: true });
+	}
+
+	close(silent = false) {
+		if (!this.veil) return;
+		this.veil.remove();
+		this.veil = null;
+		this.offKey?.();
+		this.offKey = null;
+		if (!silent) this.onClose?.();
+	}
+}
+
+/** «?» в углу: открывает жесты. Виден, пока ничего не выбрано и не печатают */
+export function helpButton(parent: HTMLElement, action: () => void): HTMLButtonElement {
+	const d = parent.ownerDocument;
+	const b = el(d, "button", "mappa-btn mappa-help-btn", "?");
+	b.type = "button";
+	b.title = "Жесты";
+	b.setAttribute("aria-label", "Жесты");
+	bindTap(b, action);
+	parent.appendChild(b);
+	return b;
+}

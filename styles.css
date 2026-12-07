@@ -1100,8 +1100,9 @@ body.ars-no-grain .mappa-grain { display: none; }
 
 .mappa-hint {
 	position: absolute;
-	left: 16px;
-	right: 16px;
+	/* справа внизу — «?» (жесты): подсказка не заходит под него и стоит посередине */
+	left: 54px;
+	right: 54px;
 	bottom: 12px;
 	text-align: center;
 	font-size: 12px;
@@ -1585,47 +1586,11 @@ body.ars-no-grain .mappa-grain { display: none; }
 
 /* ───────────── привязка (0.6.0): лист узла, плашка пути, окно «Привязать к…» ───────────── */
 
-/* кнопка «Узел» внизу. На iPhone в ряду кнопок ей нет места: она стоит над рядом, в правом углу карты,
-   квадратиком с тремя точками, и видна, только когда выбрана карточка */
-.mappa-node-btn::before {
-	content: "";
-	display: none;
-	width: 16px;
-	height: 16px;
-	box-sizing: border-box;
-	border: 2px solid currentColor;
-	background:
-		linear-gradient(currentColor, currentColor) 2px 5px / 2px 2px no-repeat,
-		linear-gradient(currentColor, currentColor) 5px 5px / 2px 2px no-repeat,
-		linear-gradient(currentColor, currentColor) 8px 5px / 2px 2px no-repeat;
-	background-origin: border-box;
-}
-.is-phone .mappa-bottom { position: relative; }
-.is-phone .mappa-bottom .mappa-btn.mappa-node-btn {
-	position: absolute;
-	right: 8px;
-	bottom: calc(100% + 8px);
-	flex: none;
-	width: 44px;
-	min-width: 44px;
-	max-width: none;
-	height: 44px;
-	padding: 0;
-	font-size: 0;
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	z-index: 3;
-}
-.is-phone .mappa-bottom .mappa-btn.mappa-node-btn:disabled { display: none; }
-.is-phone .mappa-node-btn::before { display: block; }
-.is-phone .mappa-editor.has-sheet .mappa-bottom .mappa-btn.mappa-node-btn { display: none; }
-
 /* лист узла — над кнопками внизу, крупные кнопки */
 .mappa-sheet {
 	position: absolute;
 	left: 50%;
-	bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+	bottom: calc(12px + env(safe-area-inset-bottom, 0px));
 	transform: translateX(-50%);
 	width: min(440px, calc(100% - 16px));
 	max-height: min(70%, 520px);
@@ -1644,7 +1609,7 @@ body.ars-no-grain .mappa-grain { display: none; }
 	border-color: var(--mappa-face-hi) var(--mappa-face-sh) var(--mappa-face-sh) var(--mappa-face-hi);
 	box-shadow: 0 6px 18px var(--mappa-shadow);
 }
-.mappa-editor.is-keyboard .mappa-sheet { bottom: 60px; }
+.mappa-editor.is-keyboard .mappa-sheet { bottom: 12px; }
 .mappa-sheet-head { display: flex; align-items: center; gap: 8px; }
 .mappa-sheet-title {
 	flex: 1;
@@ -1851,8 +1816,6 @@ body.ars-no-grain .mappa-grain { display: none; }
 }
 .mappa-editor.has-sheet .mappa-why { display: none; }
 
-/* на iPhone справа внизу стоит квадратик «Узел» — подсказка его не заходит под него */
-.is-phone .mappa-hint { right: 60px; }
 
 /* ───────────── приоткрытая дверь (0.6.2): первые ветки вложенного древа рядом с дверью ───────────── */
 
@@ -2728,7 +2691,7 @@ body {
 .is-phone .mappa-sch-editor.has-entrances .mappa-sch-legend,
 .mappa-sch-editor.is-narrow.has-entrances .mappa-sch-legend { top: 106px; }
 .is-phone .mappa-sch-editor.has-legend .mappa-hint,
-.mappa-sch-editor.is-narrow.has-legend .mappa-hint { left: 16px; right: 16px; }
+.mappa-sch-editor.is-narrow.has-legend .mappa-hint { left: 54px; right: 54px; }
 
 /* маршрут по шагам — сверху посередине */
 .mappa-sch-player {
@@ -2826,3 +2789,191 @@ body {
 .mappa-schema-card-title { font-weight: 700; font-size: 1.05em; }
 .mappa-schema-card-text { font-size: .88em; color: var(--text-muted); line-height: 1.35; }
 .mappa-schema-opts.is-hidden { display: none; }
+
+/* ───────────── 0.8: панель у выбранного, низ правки ───────────── */
+
+/* панель у выбранного: маленькое окно Win95 с кнопками, рядом с карточкой */
+.mappa-selbar {
+	position: absolute;
+	left: 0;
+	top: 0;
+	z-index: 4;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px;
+	box-sizing: border-box;
+	white-space: nowrap;
+	background-color: var(--mappa-face);
+	border: 2px solid;
+	border-color: var(--mappa-face-hi) var(--mappa-face-sh) var(--mappa-face-sh) var(--mappa-face-hi);
+	box-shadow: 0 4px 12px var(--mappa-shadow);
+	pointer-events: auto;
+	touch-action: none;
+	will-change: transform;
+}
+.mappa-selbar .mappa-btn { height: 40px; min-width: 40px; padding: 0 12px; font-size: 14px; }
+.mappa-selbar .mappa-selbar-more { width: 40px; padding: 0; font-size: 18px; font-weight: 700; letter-spacing: -1px; }
+.mappa-selbar .mappa-btn.is-on {
+	border-color: var(--mappa-btn-sh) var(--mappa-btn-hi) var(--mappa-btn-hi) var(--mappa-btn-sh);
+	box-shadow: inset 1px 1px 0 var(--mappa-btn-mid);
+	background-color: var(--mappa-well, var(--mappa-btn));
+	font-weight: 700;
+}
+.is-phone .mappa-selbar { gap: 3px; padding: 3px; }
+.is-phone .mappa-selbar .mappa-btn { padding: 0 8px; font-size: 13px; }
+.is-phone .mappa-selbar .mappa-selbar-more { width: 40px; padding: 0; font-size: 18px; }
+/* лист «⋯» открыт — панель не нужна */
+.mappa-editor.has-sheet .mappa-selbar { display: none !important; }
+
+/* низ правки: ряд «Стиль», когда он открыт; без него — ничего, место карте */
+.mappa-dock { flex: none; height: env(safe-area-inset-bottom, 0px); }
+.mappa-editor.is-keyboard .mappa-dock,
+.mappa-editor.has-format .mappa-dock { height: 0; }
+.mappa-editor.has-format:not(.is-keyboard) .mappa-format { padding-bottom: calc(5px + env(safe-area-inset-bottom, 0px)); }
+.mappa-sheet .mappa-sheet-remove { margin-top: 4px; }
+
+/* ── 0.8: главный экран дашборда — «＋ Создать», «Продолжить», «Недавние» ── */
+.mappa-board-tools { position: relative; }
+.mappa-board-new { min-width: 132px; }
+.mappa-board-menu {
+	position: absolute;
+	right: 0;
+	top: calc(100% + 6px);
+	z-index: 20;
+	width: min(320px, 100%);
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px;
+	box-sizing: border-box;
+	background-color: var(--mappa-face);
+	border: 2px solid;
+	border-color: var(--mappa-face-hi) var(--mappa-face-sh) var(--mappa-face-sh) var(--mappa-face-hi);
+	box-shadow: 0 8px 22px var(--mappa-shadow);
+}
+.mappa-board-menu .mappa-board-menu-item {
+	width: 100%;
+	height: auto;
+	min-height: 52px;
+	padding: 8px 12px;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	justify-content: center;
+	gap: 3px;
+	text-align: left;
+}
+.mappa-board-menu-label { font-size: 15px; font-weight: 700; }
+.mappa-board-menu-note { font-size: 12px; color: var(--mappa-muted); line-height: 1.3; }
+
+.mappa-board-home { margin-bottom: 18px; display: flex; flex-direction: column; gap: 10px; }
+.mappa-board-home > .mappa-board-section { margin: 4px 0 0; }
+/* «Продолжить»: миниатюра крупно слева, название и кнопка справа */
+.mappa-tile.mappa-tile-hero { flex-direction: row; align-items: stretch; gap: 18px; }
+.mappa-tile-hero .mappa-tile-thumb { flex: 1 1 60%; height: 210px; }
+.mappa-tile-hero .mappa-tile-body {
+	flex: 1 1 40%;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: flex-start;
+	text-align: left;
+	padding: 4px 0;
+}
+.mappa-tile-hero .mappa-tile-title { font-size: 1.9em; -webkit-line-clamp: 3; }
+.mappa-tile-hero .mappa-tile-meta { margin-top: 8px; }
+.mappa-tile-go { margin-top: 14px; display: inline-flex; align-items: center; height: 44px; padding: 0 22px; pointer-events: none; }
+.mappa-tile-hero .mappa-tile-pin { display: none !important; }
+/* «Недавние»: ряд, листается пальцем вбок */
+.mappa-board-recent {
+	display: flex;
+	gap: 16px;
+	overflow-x: auto;
+	overflow-y: hidden;
+	-webkit-overflow-scrolling: touch;
+	padding: 2px 4px 10px 0;
+	scroll-snap-type: x proximity;
+}
+.mappa-tile.mappa-tile-recent { flex: none; width: 196px; scroll-snap-align: start; }
+.mappa-tile-recent .mappa-tile-thumb { height: 116px; }
+.mappa-tile-recent .mappa-tile-title { font-size: 1.12em; -webkit-line-clamp: 1; }
+.mappa-tile-recent .mappa-tile-from { display: none !important; }
+.is-phone .mappa-tile.mappa-tile-hero { flex-direction: column; gap: 6px; }
+.is-phone .mappa-tile-hero .mappa-tile-thumb { flex: none; height: 170px; }
+.is-phone .mappa-tile-hero .mappa-tile-body { align-items: center; text-align: center; }
+.is-phone .mappa-tile-hero .mappa-tile-title { font-size: 1.5em; }
+.is-phone .mappa-tile.mappa-tile-recent { width: 150px; }
+.is-phone .mappa-tile-recent .mappa-tile-thumb { height: 96px; }
+.is-phone .mappa-board-new { min-width: 0; }
+/* панель внизу (iPhone): во всю ширину ряда кнопок, подсказка — над ней */
+.mappa-selbar.is-docked { box-shadow: 0 4px 14px var(--mappa-shadow); }
+.mappa-editor.has-dockbar .mappa-hint { bottom: 70px; }
+
+/* ── «?» — жесты поверх карты и схемы (0.8) ── */
+.mappa-help-btn {
+	position: absolute;
+	right: 10px;
+	bottom: 8px;
+	z-index: 3;
+	width: 36px;
+	min-width: 36px;
+	height: 36px;
+	padding: 0;
+	font-size: 17px;
+	font-weight: 700;
+}
+/* печатают, открыт лист — «?» не мешает; панель внизу (iPhone) — «?» над ней, рядом с подсказкой */
+.mappa-editor.is-typing .mappa-help-btn,
+.mappa-editor.is-keyboard .mappa-help-btn,
+.mappa-editor.has-sheet .mappa-help-btn,
+.mappa-editor.is-flying .mappa-help-btn { display: none; }
+.mappa-editor.has-dockbar .mappa-help-btn { bottom: 70px; }
+.mappa-help-veil {
+	position: absolute;
+	inset: 0;
+	z-index: 20;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 12px;
+	box-sizing: border-box;
+	background-color: rgba(0, 0, 0, .28);
+	touch-action: none;
+}
+.mappa-help-veil .mappa-sheet.mappa-help {
+	position: relative;
+	left: auto;
+	bottom: auto;
+	transform: none;
+	width: min(460px, 100%);
+	max-height: 100%;
+	touch-action: pan-y;
+}
+.mappa-help-news {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 8px 10px;
+	font-size: 13px;
+	line-height: 1.4;
+	border-left: 3px solid var(--mappa-accent);
+	background-color: var(--mappa-field, transparent);
+}
+.mappa-help-news-title { font-weight: 700; }
+.mappa-help-news-line::before { content: "· "; }
+.mappa-help-list { display: flex; flex-direction: column; }
+.mappa-help-row {
+	display: grid;
+	grid-template-columns: minmax(96px, 34%) 1fr;
+	gap: 10px;
+	padding: 7px 2px;
+	font-size: 14px;
+	line-height: 1.35;
+	border-top: 1px solid var(--mappa-face-sh);
+}
+.mappa-help-row:first-child { border-top: 0; }
+.mappa-help-what { font-weight: 700; }
+.mappa-help-does { color: var(--mappa-ink); }
+.mappa-help-ok { align-self: flex-end; min-width: 120px; }
+.is-phone .mappa-help-row { grid-template-columns: 1fr; gap: 1px; font-size: 13px; }

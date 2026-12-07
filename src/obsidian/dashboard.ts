@@ -65,6 +65,7 @@ export class MapsView extends TextFileView {
 				linkExists: (item, target) => this.mappa.plugin.linkExists(target, this.pathOf(item)),
 				schemaView: (item) => this.mappa.plugin.settings.schemaViews?.[item.key] ?? null,
 				useTab: this.mappa.plugin.useTabs(),
+				recent: () => this.mappa.plugin.openedMaps(),
 			});
 		} catch (err) {
 			this.fail(err);

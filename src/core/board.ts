@@ -60,7 +60,22 @@ export interface BoardHost {
 	/** схема (0.7.0): что видно на миниатюре — как запомнила правка (линзы, спрятанные типы) */
 	schemaView?(item: BoardItem): { lens: string | null; lens2: string | null; hidden: string[]; field: string | null; far?: string | null; attachments: boolean } | null;
 	useTab?: boolean;
+	/** какие карты открывали: ключи («путь#номер») и когда, свежие первыми — «Продолжить» и «Недавние» (0.8) */
+	recent?(): { key: string; at: number }[];
 }
+
+/** «открыта сегодня в 14:05», «открыта вчера», «открыта 3 дек.» */
+export function openedAt(t: number, now = Date.now()): string {
+	const day = shortDate(t, now);
+	if (day === "сегодня") {
+		const d = new Date(t);
+		return `открыта сегодня в ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+	}
+	return `открыта ${day}`;
+}
+
+/** сколько карт в ряду «Недавние» */
+const RECENT_MAX = 8;
 
 type Filter = "all" | "trees" | "branches" | "schemas" | "notes";
 
@@ -183,6 +198,10 @@ export class MapsBoard {
 	private observer: IntersectionObserver | null = null;
 	private resize: ResizeObserver | null = null;
 	private destroyed = false;
+	/** «Продолжить» и «Недавние» (0.8): свои плитки тех же карт, ключ — «hero|…» и «recent|…» */
+	private readonly home: HTMLElement;
+	private extra = new Map<string, Tile>();
+	private menuEl: HTMLElement | null = null;
 
 	constructor(
 		parent: HTMLElement,
@@ -220,27 +239,20 @@ export class MapsBoard {
 			this.render();
 		});
 		tools.appendChild(this.search);
-		const add = mk("button", "mappa-btn mod-cta mappa-board-new", "Новая карта");
+		// одна кнопка «＋ Создать»: карта, схема, импорт (0.8; дальше — доска и рукописный лист)
+		const add = mk("button", "mappa-btn mod-cta mappa-board-new", "＋ Создать");
 		add.type = "button";
-		add.addEventListener("click", () => this.host.onNew());
+		add.setAttribute("aria-haspopup", "menu");
+		add.title = "Новая карта, схема или импорт";
+		add.addEventListener("click", (e) => {
+			e.stopPropagation();
+			this.toggleMenu(add);
+		});
 		tools.appendChild(add);
-		if (this.host.onNewSchema) {
-			const sch = mk("button", "mappa-btn mappa-board-schema", "Новая схема");
-			sch.type = "button";
-			sch.title = "Узлы на своих местах, связи и области — например, Древо сефирот";
-			sch.addEventListener("click", () => this.host.onNewSchema?.());
-			tools.appendChild(sch);
-		}
-		if (this.host.onImport) {
-			const imp = mk("button", "mappa-btn mappa-board-import", "Импорт карты");
-			imp.type = "button";
-			imp.title = "Карта из XMind, OPML или FreeMind";
-			// выбор файла открывается только в том же касании — сразу, без задержек
-			imp.addEventListener("click", () => this.host.onImport?.());
-			tools.appendChild(imp);
-		}
 		inner.appendChild(tools);
 
+		this.home = mk("div", "mappa-board-home");
+		inner.appendChild(this.home);
 		this.chips = mk("div", "mappa-board-chips");
 		inner.appendChild(this.chips);
 		this.folders = mk("div", "mappa-folders");
@@ -258,7 +270,7 @@ export class MapsBoard {
 					for (const e of entries) {
 						if (!e.isIntersecting) continue;
 						const key = (e.target as HTMLElement).dataset.key;
-						const t = key ? this.tiles.get(key) : null;
+						const t = key ? (this.tiles.get(key) ?? this.extra.get(key)) : null;
 						if (t) this.draw(t);
 					}
 				},
@@ -299,7 +311,7 @@ export class MapsBoard {
 
 	/** двери могли смениться — перерисовать миниатюры */
 	refreshThumbs() {
-		for (const t of this.tiles.values()) {
+		for (const t of [...this.tiles.values(), ...this.extra.values()]) {
 			if (!t.canvas && !t.coverDrawn) continue;
 			t.drawn = null;
 			t.coverDrawn = null;
@@ -309,6 +321,7 @@ export class MapsBoard {
 
 	destroy() {
 		this.destroyed = true;
+		this.closeMenu();
 		this.observer?.disconnect();
 		this.resize?.disconnect();
 		this.el.remove();
@@ -347,6 +360,7 @@ export class MapsBoard {
 		const total = this.items.length;
 		this.countEl.textContent = this.ready || total ? `${total} ${plural(total, ["карта", "карты", "карт"])}` : "Ищу карты…";
 		this.renderNav(col);
+		this.renderHome(!q && !col && this.filter === "all");
 		this.renderChips(counts);
 		this.renderFolders(col ? [] : cols, q);
 		const test = FILTERS.find((f) => f.id === this.filter)!.test;
@@ -388,8 +402,132 @@ export class MapsBoard {
 			if (!this.ready && !total) this.empty.textContent = "Ищу карты в заметках…";
 			else if (q) this.empty.textContent = `Ничего не нашлось по «${this.query.trim()}»`;
 			else if (col) this.empty.textContent = "В коллекции пока нет карт. «Добавить карты» — выбрать галочками.";
-			else if (!total) this.empty.textContent = "Карт пока нет. «Новая карта» — отдельное древо, а карту внутри заметки вставляет команда «Новая карта в заметке», а готовую — «Вставить карту…».";
+			else if (!total) this.empty.textContent = "Карт пока нет. «＋ Создать» → «Новая карта» — отдельное древо, а карту внутри заметки вставляет команда «Новая карта в заметке», а готовую — «Вставить карту…».";
 			else this.empty.textContent = "Здесь пока пусто";
+		}
+	}
+
+	// ── главный экран (0.8): «＋ Создать», «Продолжить», «Недавние» ──
+
+	private toggleMenu(anchor: HTMLElement) {
+		if (this.menuEl) return this.closeMenu();
+		const d = this.el.ownerDocument;
+		const m = d.createElement("div");
+		m.className = "mappa-board-menu";
+		m.setAttribute("role", "menu");
+		const item = (label: string, note: string, cls: string, fn: () => void) => {
+			const b = d.createElement("button");
+			b.type = "button";
+			b.className = `mappa-btn mappa-board-menu-item ${cls}`;
+			b.setAttribute("role", "menuitem");
+			const t = d.createElement("span");
+			t.className = "mappa-board-menu-label";
+			t.textContent = label;
+			const n = d.createElement("span");
+			n.className = "mappa-board-menu-note";
+			n.textContent = note;
+			b.append(t, n);
+			b.setAttribute("aria-label", label);
+			// выбор файла (импорт) открывается только в том же касании — действие сразу
+			b.addEventListener("click", (e) => {
+				e.stopPropagation();
+				this.closeMenu();
+				fn();
+			});
+			m.appendChild(b);
+		};
+		item("Новая карта", "Древо мыслей из списка", "mappa-board-new-map", () => this.host.onNew());
+		if (this.host.onNewSchema) item("Новая схема", "Узлы на своих местах, связи и области", "mappa-board-schema", () => this.host.onNewSchema?.());
+		if (this.host.onImport) item("Импорт карты", "Из XMind, OPML или FreeMind", "mappa-board-import", () => this.host.onImport?.());
+		const tools = anchor.parentElement!;
+		tools.appendChild(m);
+		anchor.setAttribute("aria-expanded", "true");
+		this.menuEl = m;
+		const away = (e: Event) => {
+			if (!m.contains(e.target as Node) && e.target !== anchor) this.closeMenu();
+		};
+		// Esc с клавиатуры iPad — закрыть
+		const esc = (e: KeyboardEvent) => {
+			if (e.key !== "Escape") return;
+			e.preventDefault();
+			e.stopPropagation();
+			this.closeMenu();
+		};
+		d.addEventListener("pointerdown", away, true);
+		d.addEventListener("keydown", esc, true);
+		this.menuOff = () => {
+			d.removeEventListener("pointerdown", away, true);
+			d.removeEventListener("keydown", esc, true);
+			anchor.setAttribute("aria-expanded", "false");
+		};
+	}
+
+	private menuOff: (() => void) | null = null;
+
+	private closeMenu() {
+		this.menuEl?.remove();
+		this.menuEl = null;
+		this.menuOff?.();
+		this.menuOff = null;
+	}
+
+	/** «Продолжить» — последняя открытая карта крупно; «Недавние» — ещё несколько рядом */
+	private renderHome(show: boolean) {
+		const d = this.el.ownerDocument;
+		const byKey = new Map(this.items.map((i) => [i.key, i]));
+		const recent = show ? (this.host.recent?.() ?? []).filter((r) => byKey.has(r.key)) : [];
+		if (!recent.length) {
+			this.home.replaceChildren();
+			this.home.style.display = "none";
+			return;
+		}
+		this.home.style.display = "";
+		const kids: HTMLElement[] = [];
+		const used = new Set<string>();
+		const tileFor = (kind: "hero" | "recent", item: BoardItem, at: number): Tile => {
+			const key = `${kind}|${item.key}`;
+			used.add(key);
+			let t = this.extra.get(key);
+			if (!t) {
+				t = this.makeTile(item);
+				t.el.dataset.key = key;
+				t.el.classList.add(kind === "hero" ? "mappa-tile-hero" : "mappa-tile-recent");
+				this.extra.set(key, t);
+			}
+			t.item = item;
+			t.hit = null;
+			this.fillTile(t, "");
+			t.meta.textContent = `${openedAt(at)} · ${t.meta.textContent}`;
+			return t;
+		};
+		const first = recent[0];
+		const hero = tileFor("hero", byKey.get(first.key)!, first.at);
+		if (!hero.el.querySelector(".mappa-tile-go")) {
+			const go = d.createElement("span");
+			go.className = "mappa-btn mod-cta mappa-tile-go";
+			go.textContent = "Продолжить";
+			go.setAttribute("aria-hidden", "true");
+			hero.el.querySelector(".mappa-tile-body")?.appendChild(go);
+		}
+		hero.el.setAttribute("aria-label", `Продолжить: «${hero.item.title}»`);
+		kids.push(this.sectionHead("Продолжить"), hero.el);
+		const rest = recent.slice(1, 1 + RECENT_MAX);
+		if (rest.length) {
+			const row = d.createElement("div");
+			row.className = "mappa-board-recent";
+			for (const r of rest) row.appendChild(tileFor("recent", byKey.get(r.key)!, r.at).el);
+			kids.push(this.sectionHead("Недавние"), row);
+		}
+		this.home.replaceChildren(...kids);
+		for (const [key, t] of this.extra) {
+			if (used.has(key)) {
+				if (this.observer) this.observer.observe(t.el);
+				else this.draw(t);
+				continue;
+			}
+			this.observer?.unobserve(t.el);
+			t.canvas?.destroy();
+			this.extra.delete(key);
 		}
 	}
 

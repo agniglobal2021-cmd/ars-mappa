@@ -2,6 +2,7 @@
 import { EditorState, Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import MappaPlugin from "../../../src/main";
+import { HELP_VERSION } from "../../../src/core/gestures";
 import { parseList } from "../../../src/core/parse";
 import { MapsView } from "../../../src/obsidian/dashboard";
 import { ImportReport } from "../../../src/obsidian/importReport";
@@ -15,7 +16,8 @@ declare global {
 	interface Window {
 		app: App;
 		plugin: MappaPlugin;
-		boot(files: Record<string, string>): Promise<void>;
+		/** data — настройки плагина, как в data.json; по умолчанию жесты уже видели (окно само не всплывает) */
+		boot(files: Record<string, string>, data?: Record<string, unknown>): Promise<void>;
 		ribbon(title: string): void;
 		command(id: string): void;
 		fileText(path: string): string | null;
@@ -113,7 +115,7 @@ window.ownFields = () => {
 	};
 };
 
-window.boot = async (files) => {
+window.boot = async (files, data) => {
 	const app = new App();
 	for (const [p, t] of Object.entries(files)) app.vault.seed(p, t);
 	const root = document.getElementById("app")!;
@@ -123,6 +125,7 @@ window.boot = async (files) => {
 	const plugin = new MappaPlugin(app as never, { id: "ars-mappa", name: "Mappa", version: "test" } as never);
 	window.plugin = plugin;
 	(plugin as unknown as { _loaded: boolean })._loaded = true;
+	await plugin.saveData(data ?? { helpSeen: HELP_VERSION });
 	await plugin.onload();
 	plugin.index.start();
 	await plugin.index.ready;

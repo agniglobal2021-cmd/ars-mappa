@@ -23,10 +23,11 @@ import {
 	normalizePath,
 } from "obsidian";
 import { BoardItem } from "./core/board";
-import { SchemaViewPrefs } from "./core/editor";
+import { Camera, SchemaViewPrefs } from "./core/editor";
 import { blankTemplate, familyTemplate, sefirotTemplate } from "./core/schemaTemplate";
 import { SchemaChooser } from "./obsidian/schemaChooser";
 import { MapFigure } from "./core/figure";
+import { HELP_VERSION } from "./core/gestures";
 import { ImportError, importMap } from "./core/importer";
 import { plainText, sanitizeFileName } from "./core/inline";
 import { MapDoc, MapNode } from "./core/model";
@@ -68,6 +69,12 @@ interface MappaSettings {
 	threadMode: ThreadMode;
 	/** что было видно на схемах: «путь#номер» → линза, спрятанные типы, поле вблизи (0.7.0) */
 	schemaViews: Record<string, SchemaViewPrefs>;
+	/** где стояла карта: «путь#номер» → масштаб, середина экрана, выбор (0.8) */
+	cameras: Record<string, Camera>;
+	/** какие карты открывали: «путь#номер», свежие первыми — «Продолжить» и «Недавние» (0.8) */
+	opened: { key: string; at: number }[];
+	/** подсказку жестов показали для этой версии (0.8) */
+	helpSeen: string;
 }
 
 const DEFAULT_SETTINGS: MappaSettings = {
@@ -77,7 +84,14 @@ const DEFAULT_SETTINGS: MappaSettings = {
 	parents: {},
 	threadMode: "quiet",
 	schemaViews: {},
+	cameras: {},
+	opened: [],
+	helpSeen: "",
 };
+
+/** сколько карт помнить: где стояли и что открывали */
+const CAMERAS_LIMIT = 200;
+const OPENED_LIMIT = 30;
 
 /** сколько схем помнить (вид) */
 const SCHEMA_VIEWS_LIMIT = 200;
@@ -344,7 +358,12 @@ export default class MappaPlugin extends Plugin {
 		this.registerEvent(this.app.vault.on("modify", (f) => f instanceof TFile && this.embedsChanged(f.path, false)));
 		this.registerEvent(this.app.vault.on("create", (f) => f instanceof TFile && this.embedsChanged(f.path, true)));
 		this.registerEvent(this.app.vault.on("delete", (f) => this.embedsChanged(f.path, true)));
-		this.registerEvent(this.app.vault.on("rename", (f, old) => this.embedsChanged(old, true)));
+		this.registerEvent(
+			this.app.vault.on("rename", (f, old) => {
+				this.embedsChanged(old, true);
+				this.memoryMoved(old, f.path);
+			}),
+		);
 		this.app.workspace.onLayoutReady(() => {
 			// Obsidian мог поставить styles.css уже после загрузки плагина — проверить ещё раз
 			this.styles.check();
@@ -410,6 +429,83 @@ export default class MappaPlugin extends Plugin {
 		this.settings = { ...DEFAULT_SETTINGS, ...((await this.loadData()) as Partial<MappaSettings> | null) };
 		this.settings.parents = { ...(this.settings.parents ?? {}) };
 		this.settings.schemaViews = { ...(this.settings.schemaViews ?? {}) };
+		this.settings.cameras = { ...(this.settings.cameras ?? {}) };
+		this.settings.opened = Array.isArray(this.settings.opened) ? this.settings.opened.filter((o) => o && typeof o.key === "string") : [];
+		if (typeof this.settings.helpSeen !== "string") this.settings.helpSeen = "";
+	}
+
+	// ── где стояла карта и что открывали (0.8) ──
+
+	camera(path: string, index: number): Camera | null {
+		return this.settings.cameras?.[`${path}#${index}`] ?? null;
+	}
+
+	saveCamera(path: string, index: number, c: Camera) {
+		const all = (this.settings.cameras ??= {});
+		const key = `${path}#${index}`;
+		delete all[key];
+		all[key] = { s: c.s, x: c.x, y: c.y, sel: c.sel ? [...c.sel] : null };
+		const keys = Object.keys(all);
+		for (const k of keys.slice(0, Math.max(0, keys.length - CAMERAS_LIMIT))) delete all[k];
+		this.saveSettingsSoon();
+	}
+
+	/** карту показали — сверху «Недавних»; дашборд узнаёт сразу */
+	noteOpened(path: string, index: number) {
+		const key = `${path}#${index}`;
+		const list = (this.settings.opened ?? []).filter((o) => o.key !== key);
+		list.unshift({ key, at: Date.now() });
+		this.settings.opened = list.slice(0, OPENED_LIMIT);
+		this.saveSettingsSoon();
+		for (const leaf of this.app.workspace.getLeavesOfType(MAPS_VIEW)) {
+			if (leaf.view instanceof MapsView) leaf.view.refresh();
+		}
+	}
+
+	/** что открывали: свежие первыми */
+	openedMaps(): { key: string; at: number }[] {
+		return this.settings.opened ?? [];
+	}
+
+	/** жесты поверх карты: показать самой один раз после обновления — и запомнить */
+	helpOnce(): boolean {
+		if (this.settings.helpSeen === HELP_VERSION) return false;
+		this.settings.helpSeen = HELP_VERSION;
+		this.saveSettingsSoon();
+		return true;
+	}
+
+	/** заметку переименовали или перенесли: её место, «Недавние» и вид схемы едут за ней */
+	private memoryMoved(oldPath: string, newPath: string) {
+		const move = <T>(all: Record<string, T> | undefined) => {
+			if (!all) return false;
+			let any = false;
+			for (const k of Object.keys(all)) {
+				const i = k.lastIndexOf("#");
+				if (i < 0 || k.slice(0, i) !== oldPath) continue;
+				all[newPath + k.slice(i)] = all[k];
+				delete all[k];
+				any = true;
+			}
+			return any;
+		};
+		let changed = move(this.settings.cameras);
+		changed = move(this.settings.schemaViews) || changed;
+		for (const o of this.settings.opened ?? []) {
+			const i = o.key.lastIndexOf("#");
+			if (i >= 0 && o.key.slice(0, i) === oldPath) {
+				o.key = newPath + o.key.slice(i);
+				changed = true;
+			}
+		}
+		if (changed) this.saveSettingsSoon();
+	}
+
+	private settingsTimer = 0;
+	/** записать настройки чуть позже: карту двигают — не писать на каждый кадр */
+	saveSettingsSoon() {
+		window.clearTimeout(this.settingsTimer);
+		this.settingsTimer = window.setTimeout(() => void this.saveSettings(), 1500);
 	}
 
 	// ── схема (0.7.0) ──

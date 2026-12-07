@@ -3,7 +3,7 @@
 // Каждое изменение через ~⅓ секунды ложится в заметку своего древа.
 // Модуль не знает про Obsidian: заметки читает и пишет SessionStore, R — его ссылка на карту.
 
-import { EditorHost, EditorOptions, LiveWindow, MapEditor, MapEditorLike, SchemaViewPrefs, TrailItem } from "./editor";
+import { Camera, EditorHost, EditorOptions, LiveWindow, MapEditor, MapEditorLike, SchemaViewPrefs, TrailItem } from "./editor";
 import { GraftResult } from "./graft";
 import { plainText } from "./inline";
 import { MapDoc, MapNode } from "./model";
@@ -91,6 +91,13 @@ export interface SessionStore<R> {
 	/** что было видно на схеме в прошлый раз (линза, спрятанные типы…) */
 	schemaView?(ref: R): SchemaViewPrefs | null;
 	saveSchemaView?(ref: R, v: SchemaViewPrefs): void;
+	/** где стояла карта (0.8) */
+	camera?(ref: R): Camera | null;
+	saveCamera?(ref: R, c: Camera): void;
+	/** древо показали на экране — для «Продолжить» и «Недавних» на дашборде (0.8) */
+	opened?(ref: R): void;
+	/** жесты (0.8): показать самой один раз после обновления */
+	helpOnce?(): boolean;
 }
 
 export interface SessionHost<R> {
@@ -343,7 +350,11 @@ export class MapSession<R> {
 				: undefined,
 			schemaView: store.schemaView ? () => store.schemaView!(ref) : undefined,
 			saveSchemaView: store.saveSchemaView ? (v) => store.saveSchemaView!(ref, v) : undefined,
+			camera: store.camera ? () => store.camera!(ref) : undefined,
+			saveCamera: store.saveCamera ? (c) => store.saveCamera!(ref, c) : undefined,
+			helpOnce: store.helpOnce ? () => store.helpOnce!() : undefined,
 		};
+		store.opened?.(ref);
 		// схема (0.7.0) — свой вид правки над тем же списком
 		ed = doc.kind === "schema" ? new SchemaEditor(this.parent, doc, host, opts) : new MapEditor(this.parent, doc, host, opts);
 		this.editor = ed;

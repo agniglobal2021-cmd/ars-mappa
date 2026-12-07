@@ -13,6 +13,7 @@ import { CardInput } from "./cardInput";
 import { LinePattern, LineWidth, PATTERNS, TONES, Tone, WIDTHS, sameName } from "./deco";
 import { EditorHost, EditorOptions, MapEditorLike, SchemaViewPrefs, TrailItem, bindTap, el } from "./editor";
 import { mapImage } from "./exportImage";
+import { GestureHelp, SCHEMA_GESTURES, helpButton } from "./gestures";
 import { plainText } from "./inline";
 import { MapDoc, MapNode } from "./model";
 import { Rect, doorIcon, soleEmbed, toneVar } from "./render";
@@ -91,6 +92,7 @@ export class SchemaEditor implements MapEditorLike {
 	private readonly modeBtns = new Map<SchemaMode, HTMLButtonElement>();
 	private readonly buttons: Record<string, HTMLButtonElement> = {};
 	private readonly input: CardInput;
+	private readonly help: GestureHelp;
 	private threads: ThreadLayer | null = null;
 	private threadsBtn: HTMLButtonElement | null = null;
 	private threadsDirty = true;
@@ -215,6 +217,9 @@ export class SchemaEditor implements MapEditorLike {
 		this.viewport.appendChild(this.pickEl);
 		this.hintEl = el(d, "div", "mappa-hint");
 		this.viewport.appendChild(this.hintEl);
+		// «?» в углу — жесты поверх схемы (0.8)
+		this.help = new GestureHelp(this.el, SCHEMA_GESTURES, () => !this.destroyed && this.viewport.focus({ preventScroll: true }));
+		helpButton(this.viewport, () => this.showHelp());
 		this.entrancesEl = el(d, "div", "mappa-entrances");
 		this.entrancesEl.style.display = "none";
 		this.viewport.appendChild(this.entrancesEl);
@@ -314,6 +319,7 @@ export class SchemaEditor implements MapEditorLike {
 
 	destroy() {
 		this.destroyed = true;
+		this.help.close(true);
 		window.clearTimeout(this.pressTimer);
 		window.clearTimeout(this.flashTimer);
 		if (this.threadsRaf !== null) cancelAnimationFrame(this.threadsRaf);
@@ -328,6 +334,14 @@ export class SchemaEditor implements MapEditorLike {
 		this.catchUp();
 		this.markNarrow();
 		this.applyTransform();
+		if (this.editing) this.ensureVisible(this.editing.id, true);
+	}
+
+	/** «?»: жесты поверх схемы */
+	showHelp() {
+		if (this.editing) this.stopEditing();
+		if (this.sheetEl) this.closeSheet();
+		this.help.show();
 	}
 
 	setTrail(items: TrailItem[]) {
@@ -674,34 +688,90 @@ export class SchemaEditor implements MapEditorLike {
 		this.applyTransform();
 	}
 
-	/** узел виден (с полями от краёв), и не под листом: на iPhone лист снизу, на iPad — справа */
-	private ensureVisible(id: number) {
+	/** видимая часть схемы в её координатах: без того, что закрыла клавиатура (0.8) */
+	private visibleBox(): { x: number; y: number; w: number; h: number } {
+		const vr = this.viewport.getBoundingClientRect();
+		const w = this.viewport.clientWidth || vr.width;
+		const h = this.viewport.clientHeight || vr.height;
+		const vv = this.viewport.ownerDocument.defaultView?.visualViewport;
+		let top = 0;
+		let bottom = h;
+		let left = 0;
+		let right = w;
+		if (vv && vr.height) {
+			top = Math.max(top, vv.offsetTop - vr.top);
+			bottom = Math.min(bottom, vv.offsetTop + vv.height - vr.top);
+			left = Math.max(left, vv.offsetLeft - vr.left);
+			right = Math.min(right, vv.offsetLeft + vv.width - vr.left);
+		}
+		if (bottom - top < 80) {
+			top = 0;
+			bottom = h;
+		}
+		return { x: left, y: top, w: Math.max(0, right - left), h: Math.max(0, bottom - top) };
+	}
+
+	/** узел виден (с полями от краёв), не под листом и не под клавиатурой: на iPhone лист снизу, на iPad — справа.
+	 *  comfy — выехала клавиатура: подпись в нижней части видимого встаёт повыше (к ~40 % высоты), плавно */
+	private ensureVisible(id: number, comfy = false) {
 		const it = this.itemOf(id);
 		const r0 = this.canvas.rectOf(id) ?? (it && "owner" in it ? this.canvas.rectOf(it.owner.id) : null);
 		if (!r0) return;
 		const r = this.toScreenRect(r0);
-		const vw = this.viewport.clientWidth;
-		const vh = this.viewport.clientHeight;
+		const vis = this.visibleBox();
 		const m = this.editing ? 28 : 16;
-		let right = vw - m;
-		let bottom = vh - m - 40;
+		const left = vis.x + m;
+		let right = vis.x + vis.w - m;
+		const top = vis.y + m + 40;
+		let bottom = vis.y + vis.h - m - 40;
 		const sh = this.sheetEl?.getBoundingClientRect();
 		if (sh && sh.width && sh.height) {
 			const vr = this.viewport.getBoundingClientRect();
-			if (sh.left - vr.left > vw * 0.3) right = Math.min(right, sh.left - vr.left - m);
+			if (sh.left - vr.left > vis.w * 0.3) right = Math.min(right, sh.left - vr.left - m);
 			else if (sh.top - vr.top > 60) bottom = Math.min(bottom, sh.top - vr.top - m);
 		}
 		let dx = 0;
 		let dy = 0;
 		if (r.x + r.w > right) dx = right - (r.x + r.w);
-		if (r.x + dx < m) dx = m - r.x;
+		if (r.x + dx < left) dx = left - r.x;
 		if (r.y + r.h > bottom) dy = bottom - (r.y + r.h);
-		if (r.y + dy < m + 40) dy = m + 40 - r.y;
-		if (dx || dy) {
+		if (r.y + dy < top) dy = top - r.y;
+		const keyboard = this.el.classList.contains("is-keyboard") || vis.h < this.viewport.clientHeight - 120;
+		if (comfy && this.editing && keyboard) {
+			const want = Math.max(top, vis.y + vis.h * 0.4 - r.h / 2);
+			if (r.y + dy > want && r.y + dy + r.h > vis.y + vis.h * 0.62) dy = want - r.y;
+		}
+		if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+		if (comfy) return this.glide(dx, dy);
+		this.glideId++;
+		this.tx += dx;
+		this.ty += dy;
+		this.applyTransform();
+	}
+
+	/** плавный сдвиг схемы (клавиатура выехала): ~0,2 с; палец тронул схему — сдвиг прерывается */
+	private glideId = 0;
+	private glide(dx: number, dy: number) {
+		const id = ++this.glideId;
+		if (this.reduceMotion()) {
 			this.tx += dx;
 			this.ty += dy;
 			this.applyTransform();
+			return;
 		}
+		const x0 = this.tx;
+		const y0 = this.ty;
+		const t0 = performance.now();
+		const step = (now: number) => {
+			if (this.destroyed || id !== this.glideId) return;
+			const t = Math.min(1, (now - t0) / 200);
+			const u = 1 - Math.pow(1 - t, 3);
+			this.tx = x0 + dx * u;
+			this.ty = y0 + dy * u;
+			this.applyTransform();
+			if (t < 1) requestAnimationFrame(step);
+		};
+		requestAnimationFrame(step);
 	}
 
 	private zoomAt(localX: number, localY: number, next: number) {
@@ -846,7 +916,7 @@ export class SchemaEditor implements MapEditorLike {
 		d.addEventListener("touchend", again, true);
 		window.setTimeout(() => d.removeEventListener("touchend", again, true), 800);
 		this.relayoutKeeping(true);
-		this.ensureVisible(node.id);
+		this.ensureVisible(node.id, true);
 		this.updateChrome();
 	}
 
@@ -986,6 +1056,26 @@ export class SchemaEditor implements MapEditorLike {
 		});
 		on(v, "keydown", (e) => this.onKey(e));
 		on(v, "contextmenu", (e) => e.preventDefault());
+		// клавиатура iPhone и iPad (0.8): правящаяся подпись встаёт над клавиатурой —
+		// и там, где вкладка сама не уменьшается (вклейка, окно поверх): видимую часть знает visualViewport
+		const vv = v.ownerDocument.defaultView?.visualViewport;
+		if (vv) {
+			let raf = 0;
+			const update = () => {
+				raf = 0;
+				if (!this.destroyed && this.editing) this.ensureVisible(this.editing.id, true);
+			};
+			const queue = () => {
+				if (!raf) raf = requestAnimationFrame(update);
+			};
+			vv.addEventListener("resize", queue);
+			vv.addEventListener("scroll", queue);
+			this.cleanups.push(() => {
+				vv.removeEventListener("resize", queue);
+				vv.removeEventListener("scroll", queue);
+				if (raf) cancelAnimationFrame(raf);
+			});
+		}
 	}
 
 	private onKey(e: KeyboardEvent) {
@@ -1037,6 +1127,8 @@ export class SchemaEditor implements MapEditorLike {
 	private onDown(e: PointerEvent) {
 		if (this.input.contains(e.target)) return;
 		if (e.pointerType === "mouse" && e.button !== 0) return;
+		// палец на схеме — плавный сдвиг (клавиатура) не спорит с рукой
+		this.glideId++;
 		const t = e.target as Element;
 		if (t.closest?.(".mappa-thread-plaque, .mappa-threads-btn, .mappa-entrances, .mappa-sch-pick")) return;
 		e.preventDefault();

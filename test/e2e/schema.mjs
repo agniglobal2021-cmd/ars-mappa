@@ -644,9 +644,11 @@ for (const [device, theme] of run("S2")
 		return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 	}), "Схемы");
 	await page.waitForTimeout(250);
-	const tiles = await page.evaluate(() => [...document.querySelectorAll(".mappa-board .mappa-tile")].filter((t) => t.offsetParent).map((t) => ({ title: t.querySelector(".mappa-tile-title")?.textContent, nodes: t.querySelectorAll(".mappa-sch-node").length })));
+	const tiles = await page.evaluate(() => [...document.querySelectorAll(".mappa-board-grid .mappa-tile")].filter((t) => t.offsetParent).map((t) => ({ title: t.querySelector(".mappa-tile-title")?.textContent, nodes: t.querySelectorAll(".mappa-sch-node").length })));
 	eq(tiles, [{ title: "Древо жизни", nodes: 10 }], "«Схемы» — одна схема, миниатюра схемой (10 сефир)");
 	await page.screenshot({ path: path.join(out, `s2-board-${tag}.png`) });
+	await tapButton(page, "＋ Создать");
+	await page.waitForTimeout(80);
 	await tapButton(page, "Новая схема");
 	await page.waitForSelector(".mappa-schema-chooser", { timeout: 2000 }).catch(() => {});
 	check(await page.evaluate(() => !!document.querySelector(".mappa-schema-chooser")), "«Новая схема» на дашборде открывает окно заготовок");

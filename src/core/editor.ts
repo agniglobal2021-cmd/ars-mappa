@@ -5,18 +5,21 @@
 // Один палец по пустому месту двигает карту, два — масштаб. Двойное касание пустого места — новая карточка там.
 // Этот модуль не знает про Obsidian: всё внешнее приходит через EditorHost.
 
+import { bindTap, el } from "./dom";
 import { carryIds, threadLink } from "./binding";
 import { plural } from "./board";
 import { CardInput } from "./cardInput";
 import { BOX_H, BOX_W, Dir, clampBox, effectiveStyles } from "./deco";
 import { mapImage } from "./exportImage";
 import { FormatPanel } from "./formatPanel";
+import { GestureHelp, MAP_GESTURES, NEWS_08, helpButton } from "./gestures";
 import { GraftResult, graftAt } from "./graft";
 import { plainText } from "./inline";
 import { BACK, colIndent, gapV, gapX } from "./layout";
 import { MapDoc, MapNode, editText, sameExtra, splitNote } from "./model";
 import { PeekView, Pt } from "./peek";
 import { DoorInfo, EmbedInfo, MapCanvas, Rect, doorIcon, soleEmbed } from "./render";
+import { BarItem, Box, SelBar } from "./selbar";
 import { THREAD_MODES, THREAD_MODE_LABEL, ThreadData, ThreadLayer, ThreadMode } from "./threads";
 
 export interface EditorHost {
@@ -102,9 +105,22 @@ export interface EditorHost {
 	/** что было видно в прошлый раз: линза, спрятанные типы, поле вблизи, прикреплённое */
 	schemaView?(): SchemaViewPrefs | null;
 	saveSchemaView?(v: SchemaViewPrefs): void;
+	/** где стояла карта в прошлый раз (0.8): открыть на том же месте */
+	camera?(): Camera | null;
+	saveCamera?(c: Camera): void;
+	/** жесты (0.8): true — показать самой, один раз после обновления (и запомнить, что показали) */
+	helpOnce?(): boolean;
 }
 
 /** что схема помнит о виде (в настройках плагина, не в заметке: правка заметки ради вида — лишний конфликт синхронизации) */
+/** где стояла карта: точка карты посередине экрана, масштаб и выбранная мысль (0.8) */
+export interface Camera {
+	s: number;
+	x: number;
+	y: number;
+	sel?: number[] | null;
+}
+
 export interface SchemaViewPrefs {
 	lens: string | null;
 	lens2: string | null;
@@ -199,50 +215,10 @@ const MIN_SCALE = 0.25;
 const MAX_SCALE = 2.5;
 const HISTORY_LIMIT = 100;
 
-export function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
-	const e = doc.createElement(tag);
-	if (cls) e.className = cls;
-	if (text !== undefined) e.textContent = text;
-	return e;
-}
+/** помощники кнопок — в dom.ts; отсюда их по-прежнему берут схема и другие */
+export { bindTap, el };
 
-/** кнопка, которая не забирает фокус у поля правки: клавиатура на iPhone и iPad остаётся открытой */
 type SheetMode = "menu" | "merge" | "note" | "link";
-
-export function bindTap(b: HTMLElement, action: () => void) {
-	let pressed: number | null = null;
-	let fired = 0;
-	const disabled = () => (b as HTMLButtonElement).disabled === true;
-	b.addEventListener("pointerdown", (e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		if (disabled()) return;
-		pressed = e.pointerId;
-		b.classList.add("is-pressed");
-	});
-	b.addEventListener("mousedown", (e) => e.preventDefault());
-	b.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
-	const release = () => {
-		pressed = null;
-		b.classList.remove("is-pressed");
-	};
-	b.addEventListener("pointerup", (e) => {
-		e.stopPropagation();
-		if (pressed !== e.pointerId) return release();
-		release();
-		const r = b.getBoundingClientRect();
-		if (e.clientX < r.left - 12 || e.clientX > r.right + 12 || e.clientY < r.top - 12 || e.clientY > r.bottom + 12) return;
-		if (disabled()) return;
-		fired = Date.now();
-		action();
-	});
-	b.addEventListener("pointercancel", release);
-	b.addEventListener("pointerleave", release);
-	b.addEventListener("click", (e) => {
-		e.stopPropagation();
-		if (Date.now() - fired > 700 && !disabled()) action();
-	});
-}
 
 export class MapEditor implements MapEditorLike {
 	readonly el: HTMLElement;
@@ -280,8 +256,14 @@ export class MapEditor implements MapEditorLike {
 	} | null = null;
 	private resizeTapAt = 0;
 	private readonly buttons: Record<string, HTMLButtonElement> = {};
-	/** панель «Оформить» */
+	/** ряд «Стиль» (оформление) — внизу, над ним ничего */
 	private readonly format: FormatPanel;
+	/** панель у выбранного (0.8): «+ Ветка», «+ Рядом», «Стиль», «⋯» — рядом с карточкой, а не внизу экрана */
+	private readonly selbar: SelBar;
+	private readonly help: GestureHelp;
+	private readonly helpBtn: HTMLButtonElement;
+	/** низ правки: там встаёт ряд «Стиль» */
+	private readonly dock: HTMLElement;
 	private doc: MapDoc;
 	private selected: MapNode | null = null;
 	private editing: MapNode | null = null;
@@ -433,18 +415,14 @@ export class MapEditor implements MapEditorLike {
 		this.entrancesEl.style.display = "none";
 		this.viewport.appendChild(this.entrancesEl);
 
-		const bottom = el(d, "div", "mappa-bar mappa-bottom");
-		this.buttons.child = this.button(bottom, "+ Ветка", "mappa-btn", () => this.addChild(), "Новая мысль от выбранной");
-		this.buttons.sibling = this.button(bottom, "+ Рядом", "mappa-btn", () => this.addSibling(), "Новая мысль рядом с выбранной");
-		this.buttons.edit = this.button(bottom, "Изменить", "mappa-btn", () => this.editSelected());
-		if (host.onGrow || host.onOpenDoor) this.buttons.tree = this.button(bottom, "В древо", "mappa-btn mappa-tree-btn", () => this.treeAction(), "Вырастить в отдельное древо");
-		this.buttons.remove = this.button(bottom, "Удалить", "mappa-btn mod-warning", () => this.removeSelected());
-		this.buttons.format = this.button(bottom, "Оформить", "mappa-btn mappa-format-btn", () => this.toggleFormat(), "Оформить выбранную карточку");
-		// лист узла: прикрепить, скопировать ссылку (задач в карте с 0.6.4 нет — чек-листы в прикреплённых заметках)
-		if (host.onCopyLink || host.pickNote || host.createNote || host.pickImage || host.pickNodeLink)
-			this.buttons.node = this.button(bottom, "Узел", "mappa-btn mappa-node-btn", () => this.openSheet("menu"), "Прикрепить, связать, скопировать ссылку");
-		this.el.appendChild(bottom);
-		this.format = new FormatPanel(this.el, bottom, {
+		// кнопки действий — на панели у выбранного (0.8); внизу — только ряд «Стиль», когда он открыт
+		this.selbar = new SelBar(this.viewport);
+		// «?» в углу — жесты поверх карты (0.8)
+		this.help = new GestureHelp(this.el, MAP_GESTURES, () => !this.destroyed && this.viewport.focus({ preventScroll: true }));
+		this.helpBtn = helpButton(this.viewport, () => this.showHelp());
+		this.dock = el(d, "div", "mappa-dock");
+		this.el.appendChild(this.dock);
+		this.format = new FormatPanel(this.el, this.dock, {
 			selected: () => this.selected,
 			doc: () => this.doc,
 			lookOf: (n) => this.canvas.lookOf(n),
@@ -467,19 +445,116 @@ export class MapEditor implements MapEditorLike {
 		this.canvas.setDoc(this.doc);
 		this.markNarrow();
 		this.fit(true);
-		const want = this.opts.selectPath ? this.doc.byPath(this.opts.selectPath) : null;
+		// открыли просто так (не на найденной мысли, не через дверь, не новую) — на том же месте, где ушли (0.8)
+		const cam = !this.opts.selectPath && !this.opts.arrive && !this.opts.editRoot ? (this.host.camera?.() ?? null) : null;
+		const want = this.opts.selectPath ? this.doc.byPath(this.opts.selectPath) : cam?.sel ? this.doc.byPath(cam.sel) : null;
 		this.select(want ?? this.doc.root);
-		if (want && !want.isRoot) this.centerOn(want);
+		if (cam) this.applyCamera(cam);
+		else if (want && !want.isRoot) this.centerOn(want);
+		// карточки ещё перемерят (вкладку показали, шрифты догрузились), вкладка ещё может поменять размер
+		// (появилась шапка вкладок) — место ставится заново, пока карту не тронули
+		this.cameraHold = cam;
+		this.cameraAt = performance.now();
+		const Observer = cam ? this.viewport.ownerDocument.defaultView?.ResizeObserver : undefined;
+		if (Observer) {
+			const ro = new Observer(() => this.holdCamera());
+			ro.observe(this.viewport);
+			const off = () => ro.disconnect();
+			this.cleanups.push(off);
+			window.setTimeout(off, 3000);
+		}
+		this.cameraReady = true;
 		this.updateChrome();
 		if (this.opts.editRoot && !this.doc.virtual) this.startEdit(this.doc.root, { selectAll: !!this.opts.selectRootText });
 		else this.viewport.focus({ preventScroll: true });
 		if (this.opts.arrive === "in" && !this.reduceMotion()) this.el.classList.add("is-arriving");
 		if (this.opts.arrive === "out") this.arriveOut();
-		this.canvas.afterFonts(() => !this.destroyed && this.relayoutKeeping(this.selected ?? this.doc.root));
+		this.canvas.afterFonts(() => {
+			if (this.destroyed) return;
+			this.relayoutKeeping(this.selected ?? this.doc.root);
+			this.holdCamera();
+		});
+		// в первый раз после обновления — жесты и что нового; новую карту не перебиваем: там сразу печатают
+		if (!this.opts.editRoot && this.host.helpOnce?.()) this.help.show(NEWS_08);
+	}
+
+	/** «?»: жесты поверх карты (печать и лист — закрыть, чтобы окно было одно) */
+	showHelp() {
+		if (this.editing) this.stopEditing();
+		if (this.sheetEl) this.closeSheet();
+		this.help.show();
 	}
 
 	get map(): MapDoc {
 		return this.doc;
+	}
+
+	// ── где стоит карта (0.8): открыть на том же месте ──
+
+	private cameraReady = false;
+	private cameraTimer = 0;
+	/** место, на котором открыли карту: держится, пока карточки перемеряют, — до первого касания */
+	private cameraHold: Camera | null = null;
+
+	private holdCamera() {
+		if (!this.cameraHold || this.destroyed) return;
+		// перемерили позже, чем через пару секунд, — человек уже смотрит на карту: не дёргать
+		if (performance.now() - this.cameraAt > 2500) {
+			this.cameraHold = null;
+			return;
+		}
+		this.applyCamera(this.cameraHold);
+	}
+	private cameraAt = 0;
+
+	/** поставить карту, как стояла; на экране ни одной карточки (карту с тех пор поменяли) — вся карта */
+	private applyCamera(cam: Camera) {
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		if (!vw || !vh || !isFinite(cam.s) || !isFinite(cam.x) || !isFinite(cam.y)) return;
+		const s = Math.max(MIN_SCALE, Math.min(MAX_SCALE, cam.s));
+		const was = { tx: this.tx, ty: this.ty, scale: this.scale };
+		this.scale = s;
+		this.tx = vw / 2 - cam.x * s;
+		this.ty = vh / 2 - cam.y * s;
+		const seen = this.canvas.visibleNodes().some((n) => {
+			const r = this.screenRect(n);
+			return !!r && r.x + r.w > 0 && r.x < vw && r.y + r.h > 0 && r.y < vh;
+		});
+		if (!seen) {
+			this.tx = was.tx;
+			this.ty = was.ty;
+			this.scale = was.scale;
+		}
+		this.applyTransform();
+	}
+
+	/** где карта сейчас */
+	private cameraNow(): Camera | null {
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		if (!vw || !vh || !this.scale) return null;
+		const r = (v: number) => Math.round(v * 10) / 10;
+		return { s: Math.round(this.scale * 1000) / 1000, x: r((vw / 2 - this.tx) / this.scale), y: r((vh / 2 - this.ty) / this.scale), sel: this.selectedPath() };
+	}
+
+	/** где карта была в последний раз, когда её было видно: вкладку закрывают — вид уже не на странице (размер 0) */
+	private cameraLast: Camera | null = null;
+
+	/** запомнить, где карта, — не чаще раза в ~0,7 с */
+	private queueCamera() {
+		if (!this.cameraReady || !this.host.saveCamera || this.destroyed) return;
+		this.cameraLast = this.cameraNow() ?? this.cameraLast;
+		window.clearTimeout(this.cameraTimer);
+		this.cameraTimer = window.setTimeout(() => this.saveCamera(), 700);
+	}
+
+	private saveCamera() {
+		window.clearTimeout(this.cameraTimer);
+		this.cameraTimer = 0;
+		if (!this.cameraReady || !this.host.saveCamera || this.flying) return;
+		const c = this.cameraNow() ?? this.cameraLast;
+		if (c) this.host.saveCamera(c);
 	}
 
 	/** путь выбранной мысли от центра; null — ничего не выбрано */
@@ -499,7 +574,10 @@ export class MapEditor implements MapEditorLike {
 
 	destroy() {
 		this.stopLive();
+		// уходим — запомнить, где стояла карта (если её уже двигали)
+		if (this.cameraTimer) this.saveCamera();
 		this.destroyed = true;
+		this.help.close(true);
 		window.clearTimeout(this.pressTimer);
 		if (this.threadsRaf !== null) cancelAnimationFrame(this.threadsRaf);
 		this.threads?.destroy();
@@ -522,6 +600,7 @@ export class MapEditor implements MapEditorLike {
 		this.catching = true;
 		try {
 			this.rebuildKeeping(this.selected ?? this.doc.root);
+			this.holdCamera();
 			this.updateChrome();
 		} finally {
 			this.catching = false;
@@ -538,7 +617,7 @@ export class MapEditor implements MapEditorLike {
 		this.catchUp();
 		this.markNarrow();
 		this.applyTransform();
-		if (this.editing) this.ensureVisible(this.editing);
+		if (this.editing) this.ensureVisible(this.editing, true);
 	}
 
 	// ── кнопки ──
@@ -900,7 +979,9 @@ export class MapEditor implements MapEditorLike {
 
 	/** лист узла: «Прикрепить», «Связать…», «Скопировать ссылку» */
 	openSheet(mode: SheetMode, node: MapNode | null = this.selected) {
-		if (!node || !this.canBind(node)) return;
+		if (!node || !this.doc.find(node.id)) return;
+		// прикрепить, связать, влить — только у узлов, к которым можно привязывать; «⋯» есть у всех
+		if (mode !== "menu" && !this.canBind(node)) return;
 		if (this.editing) this.commitEdit();
 		if (this.format?.visible) this.toggleFormat();
 		this.sheetFor = { node, mode };
@@ -908,10 +989,12 @@ export class MapEditor implements MapEditorLike {
 	}
 
 	closeSheet() {
+		const was = !!this.sheetFor;
 		this.sheetFor = null;
 		this.sheetEl?.remove();
 		this.sheetEl = null;
 		this.el.classList.remove("has-sheet");
+		if (was && !this.destroyed) this.placeSelbar();
 	}
 
 	private renderSheet() {
@@ -927,13 +1010,14 @@ export class MapEditor implements MapEditorLike {
 			this.el.appendChild(this.sheetEl);
 		}
 		this.el.classList.add("has-sheet");
+		this.selbar.hide();
 		const box = this.sheetEl;
 		while (box.firstChild) box.removeChild(box.firstChild);
 		const node = st.node;
 		const label = plainText(node.text) || "…";
 		const head = el(d, "div", "mappa-sheet-head");
 		if (st.mode !== "menu") {
-			const back = el(d, "button", "mappa-btn mappa-sheet-back", "← Узел");
+			const back = el(d, "button", "mappa-btn mappa-sheet-back", "← Назад");
 			back.type = "button";
 			bindTap(back, () => this.openSheet("menu", node));
 			head.appendChild(back);
@@ -947,36 +1031,59 @@ export class MapEditor implements MapEditorLike {
 		bindTap(close, () => this.closeSheet());
 		head.appendChild(close);
 		box.appendChild(head);
-		if (st.mode === "menu") {
-			const copy = el(d, "button", "mappa-btn mappa-sheet-item", "Скопировать ссылку");
-			copy.type = "button";
-			copy.title = "Ссылка [[Карта#^id|…]] на этот узел — вставь её в любую заметку";
-			bindTap(copy, () => void this.copyLink(node));
-			this.renderAttachRow(box, node);
-			if (this.host.pickNodeLink) {
-				const link = el(d, "button", "mappa-btn mappa-sheet-item mappa-sheet-link", "Связать…");
-				link.type = "button";
-				link.title = "С мыслью любой карты — двойником или нитью";
-				bindTap(link, () => void this.pickLink(node));
-				box.appendChild(link);
-			}
-			if (this.host.onCopyLink) box.appendChild(copy);
-			if (this.canMerge(node)) {
-				const why = this.mergeWhy(node);
-				const merge = el(d, "button", "mappa-btn mappa-sheet-item mappa-sheet-merge", "Влить древо сюда");
-				merge.type = "button";
-				merge.title = "Ветки древа за этой дверью станут обычными ветками этой карты";
-				merge.disabled = !!why;
-				bindTap(merge, () => this.openSheet("merge", node));
-				box.appendChild(merge);
-				if (why) box.appendChild(el(d, "div", "mappa-sheet-note is-warn", why));
-			}
-			box.appendChild(el(d, "div", "mappa-sheet-note", "Прикреплённое встаёт веткой под узлом — окном или картинкой прямо на карте. Чек-листы — в прикреплённых заметках."));
-			return;
-		}
+		if (st.mode === "menu") return this.renderMenuPane(box, node);
 		if (st.mode === "merge") return this.renderMergePane(box, node);
 		if (st.mode === "note") return this.renderNotePane(box, node);
 		if (st.mode === "link") return this.renderLinkPane(box, node);
+	}
+
+	/** «⋯» (и долгое касание): всё, что можно сделать с узлом, — крупными кнопками; «Удалить» — последней */
+	private renderMenuPane(box: HTMLElement, node: MapNode) {
+		const d = box.ownerDocument;
+		const item = (label: string, title: string, fn: () => void, cls = "") => {
+			const b = el(d, "button", `mappa-btn mappa-sheet-item ${cls}`.trim(), label);
+			b.type = "button";
+			b.title = title;
+			b.setAttribute("aria-label", title);
+			bindTap(b, fn);
+			box.appendChild(b);
+			return b;
+		};
+		const editable = !(node.isRoot && this.doc.virtual);
+		if (editable)
+			item(this.canvas.kindOf(node.id) ? "Изменить строку" : "Изменить текст", "Править текст карточки", () => {
+				this.closeSheet();
+				this.select(node);
+				this.editSelected();
+			}, "mappa-sheet-edit");
+		const tree = this.treeInfo(node);
+		if (tree) {
+			const b = item(tree.label, tree.title, () => {
+				this.closeSheet();
+				this.select(node);
+				this.treeAction();
+			}, "mappa-sheet-tree");
+			b.disabled = tree.disabled;
+		}
+		const bindable = this.canBind(node);
+		if (bindable && this.canMerge(node)) {
+			const why = this.mergeWhy(node);
+			const merge = item("Влить древо сюда", "Ветки древа за этой дверью станут обычными ветками этой карты", () => this.openSheet("merge", node), "mappa-sheet-merge");
+			merge.disabled = !!why;
+			if (why) box.appendChild(el(d, "div", "mappa-sheet-note is-warn", why));
+		}
+		if (bindable) {
+			this.renderAttachRow(box, node);
+			if (this.host.pickNodeLink) item("Связать…", "С мыслью любой карты — двойником или нитью", () => void this.pickLink(node), "mappa-sheet-link");
+			if (this.host.onCopyLink) item("Скопировать ссылку", "Ссылка [[Карта#^id|…]] на этот узел — вставь её в любую заметку", () => void this.copyLink(node));
+		}
+		if (!node.isRoot)
+			item("Удалить", "Удалить карточку со всем, что на ней", () => {
+				this.closeSheet();
+				this.select(node);
+				this.removeSelected();
+			}, "mod-warning mappa-sheet-remove");
+		if (bindable) box.appendChild(el(d, "div", "mappa-sheet-note", "Прикреплённое встаёт веткой под узлом — окном или картинкой прямо на карте. Чек-листы — в прикреплённых заметках."));
 	}
 
 	// ── «Связать…»: двойник или нить (0.6.4) ──
@@ -1374,30 +1481,10 @@ export class MapEditor implements MapEditorLike {
 		this.titleEl.textContent = plainText(this.doc.rootLabel()) || "Карта";
 		this.buttons.undo.disabled = this.history.length === 0 || this.merging;
 		if (this.buttons.up) this.buttons.up.disabled = !this.host.canUp?.() || this.flying;
-		this.buttons.edit.disabled = !sel || (sel.isRoot && this.doc.virtual);
-		// у пояснения своих веток не бывает
-		this.buttons.child.disabled = !!sel?.isNote;
-		this.buttons.format.classList.toggle("is-on", this.format?.visible ?? false);
-		// пока печатаю в карточке, панель «Оформить» не занимает место
+		// пока печатаю в карточке, ряд «Стиль» не занимает место
 		this.el.classList.toggle("is-typing", !!this.editing);
-		this.buttons.format.setAttribute("aria-pressed", this.format?.visible ? "true" : "false");
-		this.buttons.remove.disabled = !sel || sel.isRoot;
-		if (this.buttons.node) this.buttons.node.disabled = !this.canBind(sel);
+		this.el.classList.toggle("has-format", !!this.format?.visible);
 		const door = sel ? this.doorTarget(sel) : null;
-		const tree = this.buttons.tree;
-		if (tree) {
-			// у центра — «Частью древа…»: всё древо становится ветвью мысли в другом
-			const attach = !!sel?.isRoot && !!this.host.onAttach && !this.doc.virtual;
-			// на iPhone в ряду кнопок тесно — короче
-			const narrow = this.el.classList.contains("is-narrow") || this.el.ownerDocument.body.classList.contains("is-phone");
-			const label = attach ? (narrow ? "Ветвью…" : "Частью древа…") : door ? "Войти" : "В древо";
-			if (tree.textContent !== label) tree.textContent = label;
-			const title = attach ? "Сделать это древо ветвью мысли в другом древе" : door ? "Войти в древо за этой дверью" : "Вырастить в отдельное древо";
-			tree.setAttribute("aria-label", title);
-			tree.title = title;
-			// пояснение — наклейка, не ветка: в отдельное древо оно не растёт
-			tree.disabled = attach ? this.flying : !sel || sel.isRoot || sel.isNote || (door ? !this.host.onOpenDoor : !this.host.onGrow || !plainText(sel.text)) || this.growing || this.flying;
-		}
 		let hint = "";
 		if (this.armed === "in" && sel) hint = "Отпусти — войти в древо за этой дверью";
 		else if (this.armed === "out") hint = "Отпусти — выйти на древо выше";
@@ -1410,15 +1497,143 @@ export class MapEditor implements MapEditorLike {
 		else if (sel.isNote) hint = "Пояснение: ещё касание — правка, «i» сбоку — свернуть. Тяни на другую карточку — переедет";
 		else if (sel.free) hint = "Свободный блок: тяни куда угодно · на карточку — станет её веткой";
 		else if (door) hint = "За этой карточкой — своё древо: «Войти», значок колоды или разведи два пальца";
-		else if (this.canvas.kindOf(sel.id) === "window") hint = this.canLive(sel) ? "Заметка: ещё касание — править прямо здесь. ▾ — свернуть, ↗ — открыть отдельно" : "Заметка: ещё касание — открыть. Уголок — размер, «Изменить» — строка";
+		else if (this.canvas.kindOf(sel.id) === "window") hint = this.canLive(sel) ? "Заметка: ещё касание — править прямо здесь. ▾ — свернуть, ↗ — открыть отдельно" : "Заметка: ещё касание — открыть. Уголок — размер, «⋯» — изменить строку";
 		else if (this.canvas.kindOf(sel.id) === "picture") hint = "Картинка: ещё касание — открыть. Уголок — размер";
 		else hint = "«+» — новая мысль от этой. Тяни карточку — поедет с веткой";
 		this.hintEl.textContent = hint;
 		this.renderWhy(sel);
 		this.placeHandles();
+		this.placeSelbar();
 		this.peek.sync();
 		this.syncPeekClass();
 		this.format?.refresh();
+	}
+
+	// ── панель у выбранного (0.8) ──
+
+	/** что делает «дерево» у выбранного: войти в дверь, вырастить ветку в древо или сделать всё древо ветвью другого */
+	private treeInfo(sel: MapNode | null): { label: string; title: string; disabled: boolean } | null {
+		if (!sel || !(this.host.onGrow || this.host.onOpenDoor || this.host.onAttach)) return null;
+		const door = this.doorTarget(sel);
+		// у центра — «Частью древа…»: всё древо становится ветвью мысли в другом
+		const attach = sel.isRoot && !!this.host.onAttach && !this.doc.virtual;
+		if (sel.isRoot && !attach) return null;
+		const label = attach ? "Частью древа…" : door ? "Войти" : "В древо";
+		const title = attach ? "Сделать это древо ветвью мысли в другом древе" : door ? "Войти в древо за этой дверью" : "Вырастить в отдельное древо";
+		// пояснение — наклейка, не ветка: в отдельное древо оно не растёт
+		const disabled = attach ? this.flying : sel.isNote || (door ? !this.host.onOpenDoor : !this.host.onGrow || !plainText(sel.text)) || this.growing || this.flying;
+		return { label, title, disabled };
+	}
+
+	/** кнопки панели у выбранной карточки */
+	private barItems(sel: MapNode): BarItem[] {
+		const items: BarItem[] = [];
+		const child: BarItem = { key: "child", label: "+ Ветка", title: "Новая мысль от этой", action: () => this.addChild() };
+		const sibling: BarItem = { key: "sibling", label: "+ Рядом", title: "Новая мысль рядом с этой", action: () => this.addSibling() };
+		if (this.editing) {
+			// печатаю: новые мысли, не убирая клавиатуру, «⋯» и «Готово»
+			if (!sel.isNote) items.push(child);
+			if (!sel.isRoot && !sel.isNote) items.push(sibling);
+			items.push({ key: "more", label: "⋯", title: "Ещё: изменить, прикрепить, связать, удалить", action: () => this.openSheet("menu", sel) });
+			items.push({ key: "done", label: "Готово", title: "Закончить правку", cta: true, action: () => this.finishTyping() });
+			return items;
+		}
+		const tree = this.treeInfo(sel);
+		if (tree && this.doorTarget(sel)) items.push({ key: "enter", label: tree.label, title: tree.title, disabled: tree.disabled, action: () => this.treeAction() });
+		if (!sel.isNote) items.push(child);
+		if (!sel.isRoot && !sel.isNote) items.push(sibling);
+		items.push({ key: "style", label: "Стиль", title: "Стиль: цвет, форма, значок, линия, пояснение, ветвление", on: this.format?.visible, action: () => this.toggleFormat() });
+		items.push({ key: "more", label: "⋯", title: "Ещё: изменить, прикрепить, связать, удалить", action: () => this.openSheet("menu", sel) });
+		return items;
+	}
+
+	/** правку закончили кнопкой «Готово» на панели */
+	private finishTyping() {
+		const node = this.editing;
+		this.commitEdit();
+		this.input.blur();
+		if (node && this.doc.find(node.id) === node) this.select(node);
+	}
+
+	/** видимая часть карты в её координатах: без того, что закрыла клавиатура (visualViewport) */
+	private visibleBox(): Box {
+		const vr = this.viewport.getBoundingClientRect();
+		const w = this.viewport.clientWidth || vr.width;
+		const h = this.viewport.clientHeight || vr.height;
+		const vv = this.viewport.ownerDocument.defaultView?.visualViewport;
+		let top = 0;
+		let bottom = h;
+		let left = 0;
+		let right = w;
+		if (vv && vr.height) {
+			top = Math.max(top, vv.offsetTop - vr.top);
+			bottom = Math.min(bottom, vv.offsetTop + vv.height - vr.top);
+			left = Math.max(left, vv.offsetLeft - vr.left);
+			right = Math.min(right, vv.offsetLeft + vv.width - vr.left);
+		}
+		if (bottom - top < 80) {
+			top = 0;
+			bottom = h;
+		}
+		return { x: left, y: top, w: Math.max(0, right - left), h: Math.max(0, bottom - top) };
+	}
+
+	/** поставить панель у выбранной карточки — или спрятать, пока карту двигают, тянут, листают */
+	private placeSelbar() {
+		const bar = this.selbar;
+		if (!bar) return;
+		const sel = this.selected;
+		const g = this.gesture.kind;
+		const busy = g === "pan" || g === "pinch" || g === "drag" || !!this.resizing || this.flying || !!this.armed;
+		const hide = () => {
+			bar.hide();
+			this.el.classList.remove("has-dockbar");
+		};
+		if (!sel || busy || this.sheetFor || this.live || this.destroyed || !this.doc.find(sel.id)) return hide();
+		const block = this.screenBlock(sel);
+		if (!block) return hide();
+		bar.setItems(this.barItems(sel));
+		const vr = this.viewport.getBoundingClientRect();
+		const rectOf = (e: Element): Box | null => {
+			const r = e.getBoundingClientRect();
+			return r.width && r.height ? { x: r.left - vr.left, y: r.top - vr.top, w: r.width, h: r.height } : null;
+		};
+		const hard: Box[] = [];
+		for (const h of this.handleButtons) {
+			const r = rectOf(h.b);
+			if (r) hard.push(r);
+		}
+		this.canvas.elementOf(sel.id)?.querySelectorAll(".mappa-fold, .mappa-note-badge, .mappa-door").forEach((x) => {
+			const r = rectOf(x);
+			if (r) hard.push(r);
+		});
+		// «?» в углу — панель его не закрывает
+		const help = rectOf(this.helpBtn);
+		if (help) hard.push(help);
+		// приоткрытые карточки за выбранной дверью — касание по ним входит в древо: их не закрывать
+		this.canvas.stage.querySelectorAll(".mappa-node.is-peek").forEach((x) => {
+			const r = rectOf(x);
+			if (r) hard.push(r);
+		});
+		// соседи — только те, что рядом: панель встаёт вплотную к карточке
+		const soft: Box[] = [];
+		const near = 160;
+		for (const n of this.canvas.visibleNodes()) {
+			if (n === sel || (n.isNote && n.parent === sel)) continue;
+			const o = this.screenRect(n);
+			if (!o || o.x > block.x + block.w + near || o.x + o.w < block.x - near || o.y > block.y + block.h + near || o.y + o.h < block.y - near) continue;
+			soft.push(o);
+		}
+		// ветки растут вверх — «+» над карточкой: панель под ней
+		const dir = sel.isRoot ? null : this.canvas.dirOf(sel.id);
+		const prefer = !this.editing && dir === "up" ? "below" : "above";
+		const shown = bar.place(block, this.visibleBox(), { hard, soft }, prefer, this.barDocked());
+		this.el.classList.toggle("has-dockbar", shown && this.barDocked());
+	}
+
+	/** на узком экране (iPhone, iPad в Split View) панель — внизу, под пальцем, а не у мелкой карточки */
+	private barDocked(): boolean {
+		return this.el.classList.contains("is-narrow") || this.el.ownerDocument.body.classList.contains("is-phone");
 	}
 
 	// ── уголок: размер карточки ──
@@ -1715,6 +1930,7 @@ export class MapEditor implements MapEditorLike {
 		// лист узла — про выбранную карточку: выбрали другую — лист закрывается
 		if (this.sheetFor && this.sheetFor.node !== node) this.closeSheet();
 		this.selected = node;
+		this.queueCamera();
 		this.canvas.setSelected(node ? node.id : null);
 		// фокус — это выбор: ветка выбранной карточки и путь к центру яркие, остальное бледнее
 		this.canvas.setFocus(node && !node.isRoot ? node.id : null);
@@ -1745,7 +1961,7 @@ export class MapEditor implements MapEditorLike {
 		this.input.select(!!o.selectAll);
 		// в карточке теперь сырой текст вместо оформленного — она могла стать шире
 		this.syncEditText();
-		this.ensureVisible(node);
+		this.ensureVisible(node, true);
 		this.updateChrome();
 	}
 
@@ -2433,6 +2649,8 @@ export class MapEditor implements MapEditorLike {
 		this.syncPeekClass();
 		this.spots.clear();
 		this.placeHandles();
+		// приоткрытое встало — панель у выбранного не должна лечь на него
+		this.placeSelbar();
 	}
 
 	private syncPeekClass() {
@@ -2526,7 +2744,9 @@ export class MapEditor implements MapEditorLike {
 		if (this.canvas.needsCatchUp()) this.catchUp();
 		this.canvas.stage.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.scale})`;
 		this.placeHandles();
+		this.placeSelbar();
 		this.queueThreads();
+		this.queueCamera();
 	}
 
 	// ── нити (0.6.4) ──
@@ -2583,6 +2803,8 @@ export class MapEditor implements MapEditorLike {
 
 	/** вся карта на экране; first — при открытии: не мельче читаемого, центр карты посередине */
 	fit(first: boolean) {
+		// показать всё — уже не «как оставили»
+		if (!first) this.cameraHold = null;
 		const vw = this.viewport.clientWidth;
 		const vh = this.viewport.clientHeight;
 		const w = this.canvas.width;
@@ -2620,6 +2842,7 @@ export class MapEditor implements MapEditorLike {
 
 	/** карточка посередине экрана (открыли карту на этой мысли) */
 	private centerOn(node: MapNode) {
+		this.cameraHold = null;
 		const c = this.canvas.centerOf(node.id);
 		if (!c) return;
 		this.tx = this.viewport.clientWidth / 2 - c.x * this.scale;
@@ -2628,12 +2851,14 @@ export class MapEditor implements MapEditorLike {
 		this.ensureVisible(node);
 	}
 
-	/** сдвинуть карту, чтобы карточка была видна (с учётом клавиатуры);
-	 *  у выбранной, но не правящейся — вместе с её «+» */
-	private ensureVisible(node: MapNode) {
+	/** сдвинуть карту, чтобы карточка была видна — в видимой части, над клавиатурой (0.8);
+	 *  у выбранной, но не правящейся — вместе с её «+». comfy — начали печатать или выехала клавиатура:
+	 *  карточка в нижней части видимого поднимается повыше (к ~40 % высоты) плавно, как в заметках */
+	private ensureVisible(node: MapNode, comfy = false) {
 		const box = this.screenRect(node);
 		if (!box) return;
 		const r = { ...box };
+		const typing = this.editing === node;
 		if (!this.editing && this.selected === node) {
 			const { size, gap } = this.handleSize();
 			const out = size + gap;
@@ -2644,20 +2869,60 @@ export class MapEditor implements MapEditorLike {
 				r.w += out;
 			}
 		}
-		const vw = this.viewport.clientWidth;
-		const vh = this.viewport.clientHeight;
-		const m = this.editing ? 28 : 12;
+		const vis = this.visibleBox();
+		const m = typing ? 24 : 12;
+		// над правящейся карточкой стоит панель («+ Ветка», «Готово») — ей тоже нужно место
+		const above = typing ? 56 : 0;
+		const left = vis.x + m;
+		const right = vis.x + vis.w - m;
+		const top = vis.y + m + (this.barDocked() ? 0 : above);
+		// панель внизу (iPhone) занимает низ видимого
+		const bottom = vis.y + vis.h - m - (this.barDocked() && this.selected ? 60 : 0);
 		let dx = 0;
 		let dy = 0;
-		if (r.x + r.w > vw - m) dx = vw - m - (r.x + r.w);
-		if (r.x + dx < m) dx = m - r.x;
-		if (r.y + r.h > vh - m) dy = vh - m - (r.y + r.h);
-		if (r.y + dy < m) dy = m - r.y;
-		if (dx || dy) {
+		if (r.x + r.w > right) dx = right - (r.x + r.w);
+		if (r.x + dx < left) dx = left - r.x;
+		if (r.y + r.h > bottom) dy = bottom - (r.y + r.h);
+		if (r.y + dy < top) dy = top - r.y;
+		// клавиатура на экране (видимая часть ниже карты или вкладка сама уменьшилась): в нижней части
+		// видимого печатать неудобно — поднять к ~40 %. Без клавиатуры (iPad с внешней) карта не прыгает
+		const keyboard = this.el.classList.contains("is-keyboard") || vis.h < this.viewport.clientHeight - 120;
+		if (comfy && typing && keyboard) {
+			const want = Math.max(top, vis.y + vis.h * 0.4 - r.h / 2);
+			if (r.y + dy > want && r.y + dy + r.h > vis.y + vis.h * 0.62) dy = want - r.y;
+		}
+		if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+		if (comfy) return this.glide(dx, dy);
+		this.glideId++;
+		this.tx += dx;
+		this.ty += dy;
+		this.applyTransform();
+	}
+
+	/** плавный сдвиг карты (клавиатура выехала): ~0,2 с; палец тронул карту — сдвиг прерывается */
+	private glideId = 0;
+	private glide(dx: number, dy: number) {
+		const id = ++this.glideId;
+		if (this.reduceMotion()) {
 			this.tx += dx;
 			this.ty += dy;
 			this.applyTransform();
+			return;
 		}
+		const x0 = this.tx;
+		const y0 = this.ty;
+		const t0 = performance.now();
+		const ms = 200;
+		const step = (now: number) => {
+			if (this.destroyed || id !== this.glideId) return;
+			const t = Math.min(1, (now - t0) / ms);
+			const u = 1 - Math.pow(1 - t, 3);
+			this.tx = x0 + dx * u;
+			this.ty = y0 + dy * u;
+			this.applyTransform();
+			if (t < 1) requestAnimationFrame(step);
+		};
+		requestAnimationFrame(step);
 	}
 
 	private toStage(clientX: number, clientY: number): { x: number; y: number } {
@@ -2671,6 +2936,7 @@ export class MapEditor implements MapEditorLike {
 	}
 
 	private zoomAt(localX: number, localY: number, nextScale: number) {
+		this.cameraHold = null;
 		const s = Math.max(MIN_SCALE, Math.min(MAX_SCALE, nextScale));
 		const sx = (localX - this.tx) / this.scale;
 		const sy = (localY - this.ty) / this.scale;
@@ -2723,6 +2989,7 @@ export class MapEditor implements MapEditorLike {
 				// заметку в окне листает колесо, как обычно
 				if (!(e.ctrlKey || e.metaKey) && this.inLive(e.target)) return;
 				e.preventDefault();
+				this.cameraHold = null;
 				const p = this.local(e.clientX, e.clientY);
 				if (e.ctrlKey || e.metaKey) this.zoomAt(p.x, p.y, this.scale * Math.exp(-e.deltaY * 0.01));
 				else {
@@ -2740,10 +3007,35 @@ export class MapEditor implements MapEditorLike {
 		});
 		on(v, "keydown", (e) => this.onViewportKey(e));
 		on(v, "contextmenu", (e) => e.preventDefault());
+		// клавиатура iPhone и iPad (0.8): видимая часть меньше — правящаяся карточка и панель встают над клавиатурой.
+		// Работает и там, где вкладка сама не уменьшается (окно поверх, вклейка): видимую часть знает visualViewport
+		const vv = v.ownerDocument.defaultView?.visualViewport;
+		if (vv) {
+			let raf = 0;
+			const update = () => {
+				raf = 0;
+				if (this.destroyed) return;
+				this.placeSelbar();
+				if (this.editing) this.ensureVisible(this.editing, true);
+			};
+			const queue = () => {
+				if (!raf) raf = requestAnimationFrame(update);
+			};
+			vv.addEventListener("resize", queue);
+			vv.addEventListener("scroll", queue);
+			this.cleanups.push(() => {
+				vv.removeEventListener("resize", queue);
+				vv.removeEventListener("scroll", queue);
+				if (raf) cancelAnimationFrame(raf);
+			});
+		}
 	}
 
 	private onDown(e: PointerEvent) {
 		if (this.input.contains(e.target)) return;
+		// палец на карте — плавный сдвиг (клавиатура) не спорит с рукой; место «как оставили» больше не держим
+		this.glideId++;
+		this.cameraHold = null;
 		// в окне, где правят заметку, палец ставит курсор и листает (это забота редактора); второй палец — щипок карты
 		if (this.inLive(e.target)) {
 			this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
@@ -2788,7 +3080,7 @@ export class MapEditor implements MapEditorLike {
 		// долгое касание карточки — лист узла: прикрепить, связать, ссылка
 		window.clearTimeout(this.pressTimer);
 		this.pressFired = false;
-		if (node && !this.editing && this.canBind(node)) {
+		if (node && !this.editing) {
 			const id = e.pointerId;
 			this.pressTimer = window.setTimeout(() => {
 				const g = this.gesture;
@@ -2876,7 +3168,10 @@ export class MapEditor implements MapEditorLike {
 			if (this.pointers.size === 1) {
 				const [id, p] = [...this.pointers.entries()][0];
 				this.gesture = { kind: "pan", id, x0: p.x, y0: p.y, tx0: this.tx, ty0: this.ty };
-			} else if (this.pointers.size === 0) this.gesture = { kind: "none" };
+			} else if (this.pointers.size === 0) {
+				this.gesture = { kind: "none" };
+				this.placeSelbar();
+			}
 			return;
 		}
 		if (g.kind === "drag" && e.pointerId === g.id) {
@@ -2894,7 +3189,11 @@ export class MapEditor implements MapEditorLike {
 			this.tap(e, g.node, g.target);
 			return;
 		}
-		if (this.pointers.size === 0) this.gesture = { kind: "none" };
+		if (this.pointers.size === 0) {
+			this.gesture = { kind: "none" };
+			// сдвиг кончился — панель у выбранного снова на месте
+			this.placeSelbar();
+		}
 	}
 
 	private onCancel(e: PointerEvent) {
@@ -2902,7 +3201,10 @@ export class MapEditor implements MapEditorLike {
 		this.pointers.delete(e.pointerId);
 		if (this.resizing?.pid === e.pointerId) return this.resizeEnd(true);
 		if (this.gesture.kind === "drag") this.cancelDrag();
-		if (this.pointers.size === 0) this.gesture = { kind: "none" };
+		if (this.pointers.size === 0) {
+			this.gesture = { kind: "none" };
+			this.placeSelbar();
+		}
 	}
 
 	private tap(e: PointerEvent, node: MapNode | null, target: Element | null) {
