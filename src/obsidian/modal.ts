@@ -154,6 +154,18 @@ export class VaultStore implements SessionStore<MapTarget> {
 		this.plugin.attacher.fill(body, target, from.file?.path ?? "");
 	}
 
+	editWindow(body: HTMLElement, target: string, from: MapTarget) {
+		return this.plugin.attacher.edit(body, target, from.file?.path ?? "");
+	}
+
+	canEditWindow(body: HTMLElement) {
+		return this.plugin.attacher.canEdit(body);
+	}
+
+	toggleTask(target: string, line: number, from: MapTarget) {
+		void this.plugin.attacher.toggleTask(target, line, from.file?.path ?? "").catch((err) => this.plugin.reportError("пункт не отметился", err));
+	}
+
 	pickNote(from: MapTarget) {
 		return this.plugin.attacher.pickNote(from.file?.path ?? "");
 	}

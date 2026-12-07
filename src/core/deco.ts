@@ -17,6 +17,7 @@
 //   пояснение, пояснение:свёрнуто — мысль-наклейка без линии
 //   область:охра«Подпись»  — цветной фон под веткой с подписью
 //   ширина:360 высота:240  — размер, заданный уголком (в точках карты); без них размер сам
+//   окно:свёрнуто          — окно заметки свёрнуто до шапки (0.7.2)
 // Схема (0.7.0, см. schema.ts):
 //   тип:Сефира             — тип узла: с ним приходят поля (блок %%типы)
 //   связь:путь, связь      — пункт — связь (ссылка на узел) этого типа или без типа (блок %%связи)
@@ -142,6 +143,8 @@ export interface Deco extends Look {
 	area?: { color?: Tone; label?: string };
 	/** размер, заданный уголком: ширина и (у окон и картинок) высота, в точках карты */
 	box?: { w?: number; h?: number };
+	/** окно заметки свёрнуто до шапки: `окно:свёрнуто` (0.7.2) */
+	win?: "folded";
 	// ── схема (0.7.0) ──
 	/** тип узла схемы: `тип:Сефира` */
 	ntype?: string;
@@ -323,6 +326,10 @@ function readToken(tok: string, d: Deco): boolean {
 			d.box = { ...d.box, [key === "ширина" ? "w" : "h"]: clampBox(n, lim) };
 			return true;
 		}
+		case "окно":
+			if (v !== "свёрнуто" && v !== "свернуто") return false;
+			d.win = "folded";
+			return true;
 		case "пояснение":
 			d.note = v === "свёрнуто" || v === "свернуто" ? "folded" : "open";
 			return true;
@@ -457,6 +464,7 @@ export function decoTokens(d: Deco): string[] {
 	}
 	if (d.box?.w) out.push(`ширина:${Math.round(d.box.w)}`);
 	if (d.box?.h) out.push(`высота:${Math.round(d.box.h)}`);
+	if (d.win === "folded") out.push("окно:свёрнуто");
 	out.push(...schemaTokens(d));
 	if (d.unknown) out.push(...d.unknown);
 	return out;

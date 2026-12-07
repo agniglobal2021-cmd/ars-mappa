@@ -3486,7 +3486,7 @@ const resizeBox = (page) =>
 		// палец — чуть за углом карточки: зона уголка 38×38 точек за углом и 8 внутрь
 		return { x: r.left + 14, y: r.top + 14, hit: 46 };
 	});
-const appOpen = async (device, theme, vault, file) => {
+const appOpen = async (device, theme, vault, file, before) => {
 	const d = devices[device];
 	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true });
 	const page = await ctx.newPage();
@@ -3495,6 +3495,7 @@ const appOpen = async (device, theme, vault, file) => {
 	page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 	await page.goto(appUrl);
 	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
+	if (before) await page.evaluate(before);
 	await page.evaluate((v) => window.boot(v), vault);
 	await putPng(page, SKETCH_FILE, await makePng(page));
 	if (file) {
@@ -3526,7 +3527,8 @@ for (const [device, theme] of [
 	eq(e[1].img, { w: 300, h: 200 }, "картинка загрузилась");
 	const scale0 = await page.evaluate(() => window.app.workspace.activeLeaf.view.mappa.session.editor.scale);
 	check(Math.abs(e[1].h / e[1].w - 2 / 3) < 0.06, `картинка на карте в своих пропорциях (${e[1].w}×${e[1].h})`);
-	check(Math.abs(e[0].w / scale0 - 280) < 3 && Math.abs(e[0].h / scale0 - 180) < 3, `окно — 280×180 точек карты, пока размер не задан (${e[0].w}×${e[0].h} при ×${scale0.toFixed(2)})`);
+	// 0.7.2: высота окна — по тексту заметки (три строки — ниже прежних 180)
+	check(Math.abs(e[0].w / scale0 - 280) < 3 && e[0].h / scale0 > 70 && e[0].h / scale0 < 180, `окно — 280 точек карты шириной, высота по тексту, пока размер не задан (${e[0].w}×${e[0].h} при ×${scale0.toFixed(2)})`);
 	await page.screenshot({ path: path.join(out, `24-embeds-${device}-${theme}.png`) });
 
 	// уголок у выбранного окна
@@ -3544,7 +3546,7 @@ for (const [device, theme] of [
 	let text = await page.evaluate((f) => window.fileText(f), WORK_FILE);
 	const m = /- !\[\[Текущие заказы\]\] %%@ширина:(\d+) высота:(\d+)%%/.exec(text);
 	check(!!m, `размер лёг в заметку пометкой ширина/высота (${text.split("\n")[3]})`);
-	if (m) check(Math.abs(Number(m[1]) - (280 + 90 / scale0)) < 6 && Math.abs(Number(m[2]) - (180 + 60 / scale0)) < 6, `размер — в точках карты (${m[1]}×${m[2]})`);
+	if (m) check(Math.abs(Number(m[1]) - (280 + 90 / scale0)) < 6 && Math.abs(Number(m[2]) - (before.h + 60) / scale0) < 6, `размер — в точках карты (${m[1]}×${m[2]})`);
 	await page.screenshot({ path: path.join(out, `24-resized-${device}-${theme}.png`) });
 	// «Отменить» — размер снова сам
 	await tapButton(page, "Отменить");
@@ -3700,6 +3702,234 @@ for (const [device, theme] of [
 	await tapButton(page, "Отменить");
 	await page.waitForTimeout(500);
 	check(!(await page.evaluate((f) => window.fileText(f), WORK_FILE)).includes("IMG_2041"), "«Отменить» снимает прикреплённое с карты");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 24б. 0.7.2: окно — правка заметки прямо на карте, галочки касанием, свернуть, виды окон ──
+/** тело окна по строке вставки: где оно на экране и что в нём */
+const winOf = (page, src) =>
+	page.evaluate((s) => {
+		const c = window.app.workspace.activeLeaf.containerEl;
+		const n = [...c.querySelectorAll(".mappa-viewport > .mappa-stage > .mappa-node.is-window")].find((x) => x.querySelector(".mappa-text")?.textContent === s);
+		if (!n) return null;
+		const r = n.getBoundingClientRect();
+		const body = n.querySelector(".mappa-win-body");
+		const b = body.getBoundingClientRect();
+		return {
+			x: r.left + r.width / 2,
+			y: r.top + r.height / 2,
+			body: { x: b.left + b.width / 2, y: b.top + Math.min(b.height / 2, 30), w: b.width, h: b.height },
+			w: r.width,
+			h: r.height,
+			live: n.classList.contains("is-live") && body.classList.contains("is-live"),
+			editor: !!body.querySelector(".cm-editor"),
+			focused: !!document.activeElement?.closest?.(".mappa-win-body .cm-content"),
+			folded: n.classList.contains("is-folded"),
+			count: n.querySelector(".mappa-win-count")?.textContent ?? null,
+			text: body.textContent,
+			marks: [...body.querySelectorAll(".mappa-pv-mark[data-line]")].map((m) => {
+				const q = m.getBoundingClientRect();
+				return { x: q.left + q.width / 2, y: q.top + q.height / 2, done: m.textContent === "☑", text: m.nextElementSibling?.textContent };
+			}),
+			fold: (() => {
+				const f = n.querySelector(".mappa-win-fold")?.getBoundingClientRect();
+				return f ? { x: f.left + f.width / 2, y: f.top + f.height / 2 } : null;
+			})(),
+			open: (() => {
+				const f = n.querySelector(".mappa-win-open")?.getBoundingClientRect();
+				return f ? { x: f.left + f.width / 2, y: f.top + f.height / 2 } : null;
+			})(),
+		};
+	}, src);
+/** пустое место карты: ни карточки, ни кнопки */
+const emptySpot = (page) =>
+	page.evaluate(() => {
+		const v = window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-viewport").getBoundingClientRect();
+		for (let y = v.top + 70; y < v.bottom - 90; y += 23)
+			for (let x = v.left + 20; x < v.right - 20; x += 29) {
+				const e = document.elementFromPoint(x, y);
+				if (e && (e.classList.contains("mappa-viewport") || e.classList.contains("mappa-stage") || e.tagName === "svg" || e.tagName === "path") && !e.closest(".mappa-node, button, .mappa-handle, .mappa-resize"))
+					return { x, y };
+			}
+		return null;
+	});
+const editorOf = (page) => page.evaluate(() => ({ scale: window.app.workspace.activeLeaf.view.mappa.session.editor.scale }));
+
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`24б. 0.7.2: правка заметки прямо в окне на карте (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const { page, ctx, errors, cdp } = await appOpen(device, theme, WORK_VAULT, WORK_FILE, () => (window.liveEmbeds = true));
+	const W = "![[Текущие заказы]]";
+	await tapEmbed(page, W);
+	eq(await page.evaluate(() => document.querySelector(".mappa-hint")?.textContent), "Заметка: ещё касание — править прямо здесь. ▾ — свернуть, ↗ — открыть отдельно", "подсказка: ещё касание — правка прямо здесь");
+	let w = await winOf(page, W);
+	await page.touchscreen.tap(w.body.x, w.body.y);
+	await page.waitForTimeout(400);
+	w = await winOf(page, W);
+	eq([w.live, w.editor, w.focused], [true, true, true], "ещё касание — редактор заметки прямо в окне, курсор в нём");
+	eq(await page.evaluate(() => window.app.workspace.getActiveFile()?.path), WORK_FILE, "заметка не открылась отдельно");
+	eq(await page.evaluate(() => document.querySelector(".mappa-hint")?.textContent), "Правка заметки прямо в окне. Касание мимо окна — готово", "подсказка во время правки");
+	// печатаем в конец заметки
+	// курсор — в пустую последнюю строку заметки
+	await page.keyboard.press("Control+End");
+	await page.keyboard.type("- [ ] Новый заказ");
+	await page.waitForTimeout(150);
+	w = await winOf(page, W);
+	check(w.text.includes("Новый заказ"), "напечатанное видно в окне");
+	check(w.live, "печать не закончила правку");
+	// щипок прямо по окну — карта крупнее, правка идёт дальше, текст крупнее вместе с картой
+	const lineH0 = await page.evaluate(() => document.querySelector(".mappa-win-body .cm-line").getBoundingClientRect().height);
+	const s0 = (await editorOf(page)).scale;
+	const c = w.body;
+	await touch(cdp, "touchStart", [
+		{ x: c.x - 15, y: c.y },
+		{ x: c.x + 15, y: c.y },
+	]);
+	for (let i = 1; i <= 8; i++) {
+		await touch(cdp, "touchMove", [
+			{ x: c.x - 15 - i * 8, y: c.y },
+			{ x: c.x + 15 + i * 8, y: c.y },
+		]);
+		await page.waitForTimeout(16);
+	}
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(200);
+	const s1 = (await editorOf(page)).scale;
+	const lineH1 = await page.evaluate(() => document.querySelector(".mappa-win-body .cm-line").getBoundingClientRect().height);
+	check(s1 > s0 * 1.4, `щипок по окну увеличил карту (×${s0.toFixed(2)} → ×${s1.toFixed(2)})`);
+	check(Math.abs(lineH1 / lineH0 - s1 / s0) < 0.15, `текст заметки крупнее вместе с картой (строка ${lineH0.toFixed(1)} → ${lineH1.toFixed(1)})`);
+	check((await winOf(page, W)).live, "после щипка правка продолжается");
+	await page.screenshot({ path: path.join(out, `24b-live-${device}-${theme}.png`) });
+	// касание мимо окна — готово: текст записан (Obsidian ещё не успел бы сам), в окне снова начало заметки
+	await fitTabView(page);
+	await page.waitForTimeout(150);
+	const spot = await emptySpot(page);
+	await page.touchscreen.tap(spot.x, spot.y);
+	await page.waitForTimeout(500);
+	w = await winOf(page, W);
+	eq([w.live, w.editor], [false, false], "касание мимо окна — правка закончилась");
+	let text = await page.evaluate((f) => window.fileText(f), ORDERS_FILE);
+	check(text.endsWith("- Мозаика для Москвы\n- [ ] Новый заказ"), `напечатанное записано в заметку (${JSON.stringify(text.slice(-40))})`);
+	check(text.startsWith("---\nстатус: в работе\n---\n"), "свойства заметки на месте");
+	await page.waitForTimeout(500);
+	w = await winOf(page, W);
+	check(w.text.includes("Новый заказ"), "в окне — новое начало заметки");
+	eq(w.count, "1/3", "«3/5» в шапке посчитал новый пункт");
+	// галочка касанием — без правки
+	const mark = w.marks.find((m) => m.text === "Puffco — эскиз");
+	await page.touchscreen.tap(mark.x, mark.y);
+	await page.waitForTimeout(500);
+	text = await page.evaluate((f) => window.fileText(f), ORDERS_FILE);
+	check(text.includes("- [x] Puffco — эскиз") && text.includes("- [x] Волчок — принт") && text.includes("- [ ] Новый заказ"), "касание ☐ отметило пункт прямо в заметке, остальные как были");
+	w = await winOf(page, W);
+	eq([w.live, w.count, w.marks.find((m) => m.text === "Puffco — эскиз")?.done], [false, "2/3", true], "в окне ☑ и «2/3», правка не началась");
+	// снять отметку
+	await page.touchscreen.tap(w.marks[0].x, w.marks[0].y);
+	await page.waitForTimeout(500);
+	check((await page.evaluate((f) => window.fileText(f), ORDERS_FILE)).includes("- [ ] Puffco — эскиз"), "ещё касание — отметка снята");
+	// свернуть до шапки и развернуть
+	w = await winOf(page, W);
+	const h0 = w.h;
+	await page.touchscreen.tap(w.fold.x, w.fold.y);
+	await page.waitForTimeout(500);
+	w = await winOf(page, W);
+	check(w.folded && w.h < h0 * 0.6, `«▾» — окно свёрнуто до шапки (${Math.round(h0)} → ${Math.round(w.h)})`);
+	check((await page.evaluate((f) => window.fileText(f), WORK_FILE)).includes("- ![[Текущие заказы]] %%@окно:свёрнуто%%"), "пометка окно:свёрнуто — в заметке с картой");
+	await page.touchscreen.tap(w.fold.x, w.fold.y);
+	await page.waitForTimeout(500);
+	w = await winOf(page, W);
+	check(!w.folded && Math.abs(w.h - h0) < 3, "«▸» — развёрнуто как было");
+	eq(await page.evaluate((f) => window.fileText(f), WORK_FILE), WORK_TEXT, "пометка снята");
+	// «↗» — открыть отдельно
+	await page.touchscreen.tap(w.open.x, w.open.y);
+	await page.waitForTimeout(500);
+	eq(await page.evaluate(() => window.app.workspace.getActiveFile()?.path), ORDERS_FILE, "«↗» — заметка открылась отдельно, как раньше");
+	await page.evaluate((f) => {
+		const l = window.app.workspace.getLeavesOfType("mappa-map").find((x) => x.view.file.path === f);
+		window.app.workspace.setActiveLeaf(l);
+	}, WORK_FILE);
+	await page.waitForTimeout(300);
+	await fitTabView(page);
+	await page.waitForTimeout(100);
+	if (device === "ipad") {
+		// вид окна от другого плагина: заметки со свойством «тип: проект» — доска проекта
+		await page.evaluate(([f, t]) => window.app.vault.modify(window.app.vault.getAbstractFileByPath(f), t), [ORDERS_FILE, "---\nтип: проект\n---\n# Текущие заказы\n\n- [ ] Puffco\n"]);
+		await page.waitForTimeout(600);
+		const offOk = await page.evaluate(() => {
+			const api = window.app.plugins?.plugins?.["ars-mappa"]?.api ?? window.plugin.api;
+			window.offProjects = api.registerWindow({
+				id: "projects",
+				accepts: (f, ctx) => ctx.frontmatter?.["тип"] === "проект",
+				mount: (el, f) => {
+					el.textContent = `ДОСКА ${f.basename}`;
+					return { refresh: () => (el.textContent = `ДОСКА ${f.basename} · обновлено`) };
+				},
+			});
+			return api.version;
+		});
+		eq(offOk, 1, "вход для плагинов: api.version = 1");
+		await page.waitForTimeout(200);
+		w = await winOf(page, W);
+		check(w.text.startsWith("ДОСКА Текущие заказы"), `заметку со свойством «тип: проект» показывает подключённый вид (${w.text})`);
+		eq(await page.evaluate(() => document.querySelector(".mappa-node.is-window .mappa-win-body").dataset.window), "projects", "вид окна помечен");
+		await page.evaluate(() => window.offProjects());
+		await page.waitForTimeout(200);
+		w = await winOf(page, W);
+		check(w.text.includes("Puffco") && !w.text.includes("ДОСКА"), "вид отключили — снова заметка");
+		// вид, который падает, не ломает карту
+		await page.evaluate(() => {
+			window.offBroken = window.plugin.api.registerWindow({
+				id: "broken",
+				accepts: () => true,
+				mount: () => {
+					throw new Error("упал нарочно");
+				},
+			});
+		});
+		await page.waitForTimeout(200);
+		w = await winOf(page, W);
+		eq(w.text, "Не удалось показать — «↗» откроет отдельно", "вид окна упал — в окне «Не удалось показать», карта цела");
+		await page.evaluate(() => window.offBroken());
+		await page.waitForTimeout(200);
+		// блок ```проект в заметке рисует плагин, который его зарегистрировал
+		await page.evaluate(() => (window.MarkdownPreviewRenderer.codeBlockPostProcessors["проект"] = (src, el) => (el.textContent = `ПРОЕКТ: ${src}`)));
+		await page.evaluate(([f, t]) => window.app.vault.modify(window.app.vault.getAbstractFileByPath(f), t), [ORDERS_FILE, "# Текущие заказы\n\n```проект\nPuffco\n```\n"]);
+		await page.waitForTimeout(600);
+		w = await winOf(page, W);
+		check(w.text.includes("ПРОЕКТ: Puffco"), `блок \`\`\`проект в заметке нарисовал его плагин (${w.text})`);
+		// Obsidian устроен иначе — редактор не появился: заметка открывается отдельно, как раньше
+		await page.evaluate(() => (window.liveEmbeds = "broken"));
+		await tapEmbed(page, W);
+		w = await winOf(page, W);
+		await page.touchscreen.tap(w.body.x, w.body.y);
+		await page.waitForTimeout(1200);
+		eq(await page.evaluate(() => window.app.workspace.getActiveFile()?.path), ORDERS_FILE, "редактор в окне не запустился — заметка открылась отдельно");
+		const warn = await page.evaluate(() => document.querySelector(".mappa-node.is-window.is-live"));
+		eq(warn, null, "окно не осталось в правке");
+		errors.splice(0, errors.length, ...errors.filter((e) => !/правка в окне не запустилась/.test(e)));
+	} else {
+		// новая заметка — сразу курсор в окне
+		await tapTab(page, "Идеи");
+		await tapButton(page, "Узел");
+		await page.waitForSelector(".mappa-sheet");
+		await tapText(page, ".mappa-sheet-attach .mappa-btn", "Новую заметку…");
+		await page.waitForSelector(".mappa-sheet .mappa-sheet-input");
+		await page.fill(".mappa-sheet .mappa-sheet-input", "Нашивки к весне");
+		await tapText(page, ".mappa-sheet .mappa-btn", "Создать");
+		await page.waitForTimeout(900);
+		w = await winOf(page, "![[Нашивки к весне]]");
+		eq(w && [w.live, w.editor, w.focused], [true, true, true], "новая заметка — сразу правка в окне, курсор в нём");
+		await page.keyboard.type("эскизы нашивок");
+		await page.waitForTimeout(100);
+		const sp = await emptySpot(page);
+		await page.touchscreen.tap(sp.x, sp.y);
+		await page.waitForTimeout(500);
+		eq(await page.evaluate(() => window.fileText("03 Resources/Карты/Нашивки к весне.md")), "эскизы нашивок", "напечатанное — в новой заметке");
+		await page.screenshot({ path: path.join(out, `24b-new-note-${device}-${theme}.png`) });
+	}
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }

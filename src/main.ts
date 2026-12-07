@@ -41,7 +41,7 @@ import { pillField, refreshPills, registerPills } from "./obsidian/pills";
 import { recheckLiveEmbeds, revealInView, mapField } from "./obsidian/livePreview";
 import { MapIndex } from "./obsidian/mapIndex";
 import { MAP_VIEW, MapView } from "./obsidian/mapView";
-import { Attacher } from "./obsidian/attach";
+import { Attacher, WindowView } from "./obsidian/attach";
 import { MapEmbed } from "./obsidian/mapEmbed";
 import { THREAD_MODES, ThreadMode } from "./core/threads";
 import { askTwin } from "./obsidian/twin";
@@ -122,6 +122,21 @@ export default class MappaPlugin extends Plugin {
 	readonly merger = new Merger(this);
 	/** окна заметок и картинки на карте, «Прикрепить» (0.6.3) */
 	readonly attacher = new Attacher(this);
+	/** открытый вход для других плагинов (0.7.2): `app.plugins.plugins["ars-mappa"].api` */
+	readonly api = {
+		/** версия входа: растёт, когда меняется то, что ниже */
+		version: 1,
+		/** подключить свой вид окна на карте (например, доску проекта для заметок со свойством `тип: проект`);
+		 *  вернуть, чем отключить. Подключённые раньше встроенных: последний подключённый спрашивают первым */
+		registerWindow: (view: WindowView): (() => void) => {
+			const off = this.attacher.windows.register(view);
+			this.refreshAllWindows();
+			return () => {
+				off();
+				this.refreshAllWindows();
+			};
+		},
+	};
 	/** дашборд: обложки, закрепление, коллекции (0.6.3) */
 	readonly shelf = new Shelf(this);
 	/** открытые правки во весь экран — им говорят, что двери и входы поменялись */
@@ -906,6 +921,12 @@ export default class MappaPlugin extends Plugin {
 
 	private embedTimer: number | null = null;
 	private embedFiles = false;
+
+	/** виды окон поменялись (плагин подключил или отключил свой) — показать окна заново */
+	private refreshAllWindows() {
+		for (const s of this.sessions) s.refreshWindows(false);
+		for (const f of this.figures) f.refreshWindows(false);
+	}
 
 	/** заметки или картинки для окон на картах поменялись — перерисовать окна (не чаще раза в ~⅓ с) */
 	private embedsChanged(path: string, files: boolean) {

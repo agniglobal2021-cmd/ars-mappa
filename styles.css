@@ -1994,6 +1994,74 @@ body.ars-no-grain .mappa-grain { display: none; }
 .mappa-node:is(.is-window, .is-picture).is-editing > :is(.mappa-win-head, .mappa-win-body, .mappa-pic) { display: none; }
 .mappa-node:is(.is-window, .is-picture).is-editing > .mappa-embed-src { display: block; padding: .4em .65em; }
 
+/* ── 0.7.2: окно — правка на карте ── */
+
+/* высота по тексту, пока уголком не задали свою; дальше — до предела, текст тает снизу */
+.mappa-node.is-window.is-auto { min-height: 4.6em; max-height: 600px; }
+.mappa-win-body.is-whole { -webkit-mask-image: none; mask-image: none; }
+/* свёрнутое окно — одна шапка */
+.mappa-node.is-window.is-folded { min-height: 0; max-height: none; }
+.mappa-node.is-window.is-folded > .mappa-win-body { display: none; }
+.mappa-node.is-window.is-folded > .mappa-win-head { border-bottom: 0; }
+/* кнопки шапки: свернуть и открыть отдельно; «3/5» — перед ними */
+.mappa-win-head > .mappa-win-title { order: 0; }
+.mappa-win-head > .mappa-win-count { order: 1; }
+.mappa-win-tools { order: 2; display: flex; flex: none; gap: .1em; margin-left: auto; }
+.mappa-win-head:has(> .mappa-win-count) > .mappa-win-tools { margin-left: .3em; }
+.mappa-win-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 1.7em;
+	height: 1.45em;
+	font-weight: 700;
+	line-height: 1;
+	opacity: .65;
+	cursor: pointer;
+}
+.mappa-win-btn:hover { opacity: 1; }
+/* пункт чек-листа отмечается касанием прямо в окне */
+.mappa-win-body .mappa-pv-mark[data-line] {
+	pointer-events: auto;
+	cursor: pointer;
+	padding: .1em .3em;
+	margin: -.1em -.3em;
+}
+/* правка прямо в окне: редактор Obsidian, курсор, прокрутка внутри */
+.mappa-node.is-window.is-live { box-shadow: 0 0 0 2px var(--mappa-branch); }
+.mappa-win-body.is-live {
+	pointer-events: auto;
+	overflow: auto;
+	-webkit-overflow-scrolling: touch;
+	overscroll-behavior: contain;
+	-webkit-mask-image: none;
+	mask-image: none;
+	-webkit-user-select: text;
+	user-select: text;
+	touch-action: pan-y;
+	cursor: text;
+	padding: .15em .45em .4em;
+	font-size: .9em;
+}
+.mappa-win-live { margin: 0; padding: 0; border: 0; background: none; }
+.mappa-win-live :is(.markdown-embed-title, .markdown-embed-link, .inline-title, .embedded-backlinks, .mod-header) { display: none; }
+.mappa-win-live .cm-scroller { padding: 0; overflow: visible; }
+.mappa-win-live .cm-sizer { margin: 0; max-width: none; padding: 0; }
+.mappa-win-embed { width: 100%; height: 100%; pointer-events: auto; }
+/* невидимое поле, которое держит клавиатуру, пока готовится редактор заметки (16px — iOS не увеличивает страницу) */
+.mappa-key-proxy {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	border: 0;
+	opacity: 0;
+	font-size: 16px;
+	pointer-events: none;
+}
+
 /* уголок: тянуть — размер карточки; двойное касание — размер снова сам */
 .mappa-resize {
 	position: absolute;

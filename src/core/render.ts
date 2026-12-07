@@ -92,8 +92,9 @@ export function doorIcon(d: Document, size = 11): SVGSVGElement {
 export function fillEmbedEl(
 	el: HTMLElement,
 	emb: NonNullable<ReturnType<typeof soleEmbed>>,
-	opts: Pick<CanvasOptions, "embedOf" | "fillWindow">,
+	opts: Pick<CanvasOptions, "embedOf" | "fillWindow"> & { interactive?: boolean },
 	onRatio: () => void,
+	folded = false,
 ): { kind: "window" | "picture"; src?: string } {
 	const d = el.ownerDocument;
 	const known = opts.embedOf ? opts.embedOf(emb.target) : undefined;
@@ -146,7 +147,25 @@ export function fillEmbedEl(
 	tt.className = "mappa-win-title";
 	tt.textContent = title;
 	head.appendChild(tt);
+	// кнопки шапки (0.7.2): свернуть до шапки и открыть отдельно — только в правке карты
+	if (opts.interactive && info) {
+		const tools = d.createElement("span");
+		tools.className = "mappa-win-tools";
+		const fold = d.createElement("span");
+		fold.className = "mappa-win-btn mappa-win-fold";
+		fold.textContent = folded ? "▸" : "▾";
+		fold.setAttribute("role", "button");
+		fold.setAttribute("aria-label", folded ? "Развернуть окно" : "Свернуть окно до шапки");
+		const open = d.createElement("span");
+		open.className = "mappa-win-btn mappa-win-open";
+		open.textContent = "↗";
+		open.setAttribute("role", "button");
+		open.setAttribute("aria-label", "Открыть заметку отдельно");
+		tools.append(fold, open);
+		head.appendChild(tools);
+	}
 	el.appendChild(head);
+	if (folded) el.classList.add("is-folded");
 	const body = d.createElement("span");
 	body.className = "mappa-win-body";
 	// сначала в окно, потом заполнить: «3/5» ставится в шапку рядом
@@ -756,10 +775,20 @@ export class MapCanvas {
 
 	/** окно заметки или картинка вместо текста мысли */
 	private fillEmbed(el: HTMLElement, emb: NonNullable<ReturnType<typeof soleEmbed>>, entry: Entry | undefined) {
-		const got = fillEmbedEl(el, emb, this.opts, () => this.queueRelayout());
+		const folded = entry?.node.deco.win === "folded";
+		const got = fillEmbedEl(el, emb, this.opts, () => this.queueRelayout(), folded);
 		if (entry) {
 			entry.kind = got.kind;
 			entry.src = got.src;
+		}
+		// окно по высоте текста (0.7.2): заметка дочиталась или её правят прямо в окне — карточка другой высоты, разложить заново
+		const body = got.kind === "window" ? el.querySelector<HTMLElement>(":scope > .mappa-win-body") : null;
+		const Observer = el.ownerDocument.defaultView?.MutationObserver;
+		if (body && entry && Observer && !folded) {
+			new Observer(() => {
+				if (!el.isConnected || entry.node.deco.box?.h) return;
+				if (Math.abs(el.offsetHeight - entry.ln.h) > 1) this.queueRelayout();
+			}).observe(body, { childList: true, subtree: true, characterData: true });
 		}
 	}
 
@@ -780,6 +809,11 @@ export class MapCanvas {
 	/** размер, заданный карточке: окно, картинка или уголок; null — по тексту */
 	fixedSize(e: Entry): { w: number | null; h: number | null } {
 		const box = e.node.deco.box;
+		// окно заметки: высота по тексту (до предела в стилях), пока уголком не задали свою; свёрнутое — одна шапка (0.7.2)
+		if (e.kind === "window") {
+			const s = embedSize("window", e.src, box);
+			return { w: s.w, h: e.node.deco.win === "folded" || !box?.h ? null : s.h };
+		}
 		if (e.kind) return embedSize(e.kind, e.src, box);
 		return { w: e.node.isRoot ? null : (box?.w ?? null), h: null };
 	}
@@ -790,6 +824,7 @@ export class MapCanvas {
 		e.el.style.width = f.w !== null ? `${f.w}px` : "";
 		e.el.style.maxWidth = f.w !== null ? "none" : "";
 		e.el.style.height = f.h !== null ? `${f.h}px` : "";
+		e.el.classList.toggle("is-auto", e.kind === "window" && f.h === null);
 	}
 
 	/** размер карточки поменяли уголком: перемерить её и разложить */
@@ -807,6 +842,8 @@ export class MapCanvas {
 			if (e.kind !== "window") continue;
 			const body = e.el.querySelector<HTMLElement>(":scope > .mappa-win-body");
 			const emb = soleEmbed(e.node.text);
+			// окно, которое правят прямо на карте, не перерисовывать: там курсор (0.7.2)
+			if (body?.classList.contains("is-live")) continue;
 			if (body && emb && !e.el.classList.contains("is-missing")) this.opts.fillWindow(body, emb.target);
 		}
 	}
@@ -926,6 +963,11 @@ export class MapCanvas {
 				e.ln.h = e.el.offsetHeight;
 				e.natW = e.ln.w;
 				if (e.ln.w > 0) visible = true;
+				// окно не вместило заметку — снизу тает (0.7.2: по высоте текста обычно вмещает)
+				if (e.kind === "window") {
+					const b = e.el.querySelector<HTMLElement>(":scope > .mappa-win-body");
+					if (b && !b.classList.contains("is-live")) b.classList.toggle("is-whole", b.scrollHeight <= b.clientHeight + 2);
+				}
 			}
 			if (!visible) {
 				// холст скрыт: на экране остаётся как было, а когда он появится — пересобрать

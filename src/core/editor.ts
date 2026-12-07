@@ -50,6 +50,12 @@ export interface EditorHost {
 	fillWindow?(body: HTMLElement, target: string): void;
 	/** касание выбранного окна или картинки — открыть заметку (картинку) */
 	onOpenEmbed?(target: string): void;
+	/** касание выбранного окна — править заметку прямо в окне на карте (0.7.2); null — не вышло, тогда открыть отдельно */
+	editEmbed?(body: HTMLElement, target: string): Promise<LiveWindow | null>;
+	/** умеет ли окно правку прямо в нём (иначе касание открывает заметку отдельно, без мигания клавиатуры) */
+	canEditEmbed?(body: HTMLElement): boolean;
+	/** касание пункта чек-листа в окне — отметить или снять (line — номер строки в заметке) */
+	toggleTask?(target: string, line: number): void;
 	/** «Прикрепить → Заметку…»: выбрать заметку хранилища; текст ссылки для ![[…]] или null */
 	pickNote?(): Promise<string | null>;
 	/** «Прикрепить → Новую заметку…»: создать заметку с этим именем; текст ссылки или null */
@@ -151,6 +157,11 @@ export interface EditorOptions {
 	inTab?: boolean;
 	/** как появиться: «in» — влетели в дверь, «out» — вылетели из древа за выбранной дверью */
 	arrive?: "in" | "out";
+}
+
+/** заметка, которую правят прямо в окне на карте (0.7.2): закончить правку */
+export interface LiveWindow {
+	stop(): void | Promise<void>;
 }
 
 interface HistoryEntry {
@@ -487,6 +498,7 @@ export class MapEditor implements MapEditorLike {
 	}
 
 	destroy() {
+		this.stopLive();
 		this.destroyed = true;
 		window.clearTimeout(this.pressTimer);
 		if (this.threadsRaf !== null) cancelAnimationFrame(this.threadsRaf);
@@ -621,7 +633,7 @@ export class MapEditor implements MapEditorLike {
 		};
 		if (h.pickNote) add("Заметку…", "Заметка из хранилища — окном на карте, веткой под этим узлом", () => void this.attachFrom(node, h.pickNote!()));
 		if (h.createNote)
-			add("Новую заметку…", "Новая заметка сразу прикреплена к этому узлу", () => {
+			add("Новую заметку…", "Новая заметка сразу прикреплена к этому узлу и открыта для правки прямо в окне", () => {
 				this.noteDraft = plainText(node.text);
 				this.openSheet("note", node);
 			});
@@ -641,7 +653,9 @@ export class MapEditor implements MapEditorLike {
 		const go = () => {
 			const name = input.value.replace(/[\\/:*?"<>|#^[\]]/g, " ").replace(/\s+/g, " ").trim();
 			if (!name) return input.focus();
-			void this.attachFrom(node, this.host.createNote!(name));
+			// новая заметка сразу открывается для правки в окне: клавиатура уже открыта — держим её
+			this.raiseKeyboard();
+			void this.attachFrom(node, this.host.createNote!(name), true);
 		};
 		input.addEventListener("input", () => (this.noteDraft = input.value));
 		input.addEventListener("keydown", (e) => {
@@ -667,7 +681,7 @@ export class MapEditor implements MapEditorLike {
 	}
 
 	/** прикрепить: выбранное (или созданное) — новой веткой ![[…]] под узлом */
-	private async attachFrom(node: MapNode, pick: Promise<string | null>) {
+	private async attachFrom(node: MapNode, pick: Promise<string | null>, live = false) {
 		let link: string | null = null;
 		try {
 			link = await pick;
@@ -676,7 +690,10 @@ export class MapEditor implements MapEditorLike {
 			this.flash("Не вышло прикрепить");
 			return;
 		}
-		if (!link || this.destroyed || !this.doc.find(node.id)) return;
+		if (!link || this.destroyed || !this.doc.find(node.id)) {
+			this.dropKeyProxy();
+			return;
+		}
 		const snapshot = this.doc.clone();
 		const n = this.doc.addChild(node);
 		n.text = `![[${link}]]`;
@@ -687,7 +704,198 @@ export class MapEditor implements MapEditorLike {
 		this.select(n);
 		this.ensureVisible(n);
 		const name = link.split("|")[0].split("/").pop()!.replace(/\.md$/i, "");
+		// новая заметка — сразу курсор в окне (0.7.2)
+		if (live && this.host.editEmbed) {
+			// новая заметка появляется в хранилище не сразу: окно ждёт её (до ~1,5 с), потом курсор в нём
+			let tries = 0;
+			const go = () => {
+				if (this.destroyed || !this.doc.find(n.id) || this.selected !== n) return this.dropKeyProxy();
+				const card = this.canvas.elementOf(n.id);
+				if ((!card || card.classList.contains("is-missing") || !this.canLive(n)) && tries++ < 15) {
+					window.setTimeout(go, 100);
+					return;
+				}
+				if (!this.startLive(n, link!, false)) {
+					this.dropKeyProxy();
+					this.flash(`Прикреплено: «${name}»`);
+				}
+			};
+			window.requestAnimationFrame(go);
+			return;
+		}
 		this.flash(`Прикреплено: «${name}»`);
+	}
+
+	// ── правка заметки прямо в окне на карте (0.7.2) ──
+
+	private live: { node: MapNode; card: HTMLElement; body: HTMLElement; h: LiveWindow | null; off: (() => void)[] } | null = null;
+	/** невидимое поле: фокус в нём в том же касании держит клавиатуру, пока редактор заметки готовится */
+	private keyProxy: HTMLInputElement | null = null;
+
+	/** можно ли править заметку этого окна прямо на карте */
+	private canLive(node: MapNode): boolean {
+		if (!this.host.editEmbed) return false;
+		const body = this.canvas.elementOf(node.id)?.querySelector<HTMLElement>(":scope > .mappa-win-body");
+		return !!body && (!this.host.canEditEmbed || this.host.canEditEmbed(body));
+	}
+
+	private inLive(t: EventTarget | null): boolean {
+		return !!this.live && t instanceof Node && this.live.body.contains(t);
+	}
+
+	private raiseKeyboard() {
+		if (this.keyProxy?.isConnected) return this.keyProxy.focus({ preventScroll: true });
+		const i = el(this.viewport.ownerDocument, "input", "mappa-key-proxy");
+		i.type = "text";
+		i.setAttribute("aria-hidden", "true");
+		i.tabIndex = -1;
+		this.el.appendChild(i);
+		this.keyProxy = i;
+		i.focus({ preventScroll: true });
+	}
+
+	private dropKeyProxy() {
+		this.keyProxy?.remove();
+		this.keyProxy = null;
+	}
+
+	/** править заметку окна прямо в нём; false — некому (тогда открыть отдельно).
+	 *  openOnFail — не вышло (Obsidian устроен иначе): открыть заметку отдельно */
+	private startLive(node: MapNode, target: string, openOnFail = true): boolean {
+		if (!this.host.editEmbed) return false;
+		if (this.live?.node === node) return true;
+		this.stopLive();
+		if (this.editing) this.stopEditing();
+		const card = this.canvas.elementOf(node.id);
+		const body = card?.querySelector<HTMLElement>(":scope > .mappa-win-body");
+		if (!card || !body || card.classList.contains("is-missing")) return false;
+		if (this.host.canEditEmbed && !this.host.canEditEmbed(body)) return false;
+		// клавиатура поднимается только в том же касании — поле-заглушка держит её, пока готовится редактор
+		this.raiseKeyboard();
+		const live: NonNullable<typeof this.live> = { node, card, body, h: null, off: [] };
+		this.live = live;
+		card.classList.add("is-live");
+		this.select(node);
+		void this.host
+			.editEmbed(body, target)
+			.catch((err) => {
+				console.warn("Mappa: правка в окне", err);
+				return null;
+			})
+			.then((h) => {
+				if (this.live !== live || this.destroyed) {
+					void h?.stop();
+					return;
+				}
+				if (!h) {
+					// не вышло (Obsidian устроен иначе) — заметка открывается отдельно, как раньше
+					this.live = null;
+					card.classList.remove("is-live");
+					this.dropKeyProxy();
+					this.updateChrome();
+					if (openOnFail) this.host.onOpenEmbed?.(target);
+					else this.flash(`Прикреплено: «${target.split("/").pop()!.replace(/\.md$/i, "")}»`);
+					return;
+				}
+				live.h = h;
+				const cm = body.querySelector<HTMLElement>(".cm-content, [contenteditable='true']");
+				cm?.focus({ preventScroll: true });
+				this.dropKeyProxy();
+				this.watchCaret(live);
+				this.updateChrome();
+			});
+		this.updateChrome();
+		return true;
+	}
+
+	/** закончить правку в окне: редактор записывает заметку, в окне снова её начало */
+	private stopLive() {
+		const l = this.live;
+		if (!l) return;
+		this.live = null;
+		for (const off of l.off) off();
+		l.card.classList.remove("is-live");
+		const a = l.body.ownerDocument.activeElement as HTMLElement | null;
+		if (a && l.body.contains(a)) a.blur();
+		this.dropKeyProxy();
+		if (l.h) void Promise.resolve(l.h.stop()).catch((err) => console.warn("Mappa: правка в окне", err));
+		if (this.destroyed) return;
+		this.updateChrome();
+		if (this.doorsPending) {
+			this.doorsPending = false;
+			window.setTimeout(() => this.refreshDoors(), 0);
+		}
+	}
+
+	/** пока правили в окне, заметки создавали или переименовывали — карточки догонят после правки */
+	private doorsPending = false;
+
+	/** строка с курсором не уходит под клавиатуру и за край экрана: карта сдвигается */
+	private watchCaret(live: NonNullable<typeof this.live>) {
+		const d = this.viewport.ownerDocument;
+		const w = d.defaultView;
+		let raf = 0;
+		const check = () => {
+			raf = 0;
+			if (this.live !== live || this.gesture.kind === "pinch") return;
+			const sel = d.getSelection();
+			const at = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+			if (!at || !live.body.contains(at.startContainer)) return;
+			let r = at.getBoundingClientRect();
+			if (!r.height) {
+				const host = at.startContainer instanceof Element ? at.startContainer : at.startContainer.parentElement;
+				if (!host) return;
+				r = host.getBoundingClientRect();
+			}
+			const vr = this.viewport.getBoundingClientRect();
+			const vv = w?.visualViewport;
+			const top = Math.max(vr.top, vv ? vv.offsetTop : vr.top) + 24;
+			const bottom = Math.min(vr.bottom, vv ? vv.offsetTop + vv.height : vr.bottom) - 24;
+			let dy = 0;
+			if (r.bottom > bottom) dy = bottom - r.bottom;
+			else if (r.top < top) dy = top - r.top;
+			if (Math.abs(dy) > 1) {
+				this.ty += dy;
+				this.applyTransform();
+			}
+		};
+		const queue = () => {
+			if (!raf) raf = w?.requestAnimationFrame(check) ?? 0;
+		};
+		d.addEventListener("selectionchange", queue);
+		live.off.push(() => d.removeEventListener("selectionchange", queue));
+		const vv = w?.visualViewport;
+		if (vv) {
+			vv.addEventListener("resize", queue);
+			live.off.push(() => vv.removeEventListener("resize", queue));
+		}
+		// фокус в редакторе мог прокрутить сам вид карты — вернуть
+		const v = this.viewport;
+		const unscroll = () => {
+			if (v.scrollTop || v.scrollLeft) {
+				v.scrollTop = 0;
+				v.scrollLeft = 0;
+			}
+		};
+		v.addEventListener("scroll", unscroll);
+		live.off.push(() => v.removeEventListener("scroll", unscroll));
+		live.off.push(() => raf && w?.cancelAnimationFrame(raf));
+		unscroll();
+		queue();
+	}
+
+	/** «▾» в шапке окна — свернуть до шапки, «▸» — развернуть (пометка окно:свёрнуто) */
+	private setWindowFolded(node: MapNode, folded: boolean) {
+		if ((node.deco.win === "folded") === folded) return;
+		if (this.live?.node === node) this.stopLive();
+		this.commitEdit();
+		const snapshot = this.doc.clone();
+		if (folded) node.deco.win = "folded";
+		else delete node.deco.win;
+		this.pushHistory(snapshot);
+		this.rebuildKeeping(node);
+		this.select(node);
+		this.changed();
 	}
 
 	/** лист узла: «Прикрепить», «Связать…», «Скопировать ссылку» */
@@ -1195,13 +1403,14 @@ export class MapEditor implements MapEditorLike {
 		else if (this.armed === "out") hint = "Отпусти — выйти на древо выше";
 		else if (this.flashText && this.gesture.kind !== "drag" && !this.editing) hint = this.flashText;
 		else if (this.gesture.kind === "drag") hint = this.dragHint();
+		else if (this.live) hint = "Правка заметки прямо в окне. Касание мимо окна — готово";
 		else if (this.editing) hint = this.editing.isNote ? "Return — новая строка, Return на пустой строке — готово" : "";
 		else if (!sel) hint = "Коснись карточки — выберешь, ещё раз — правка. Двойное касание пустого места — новая карточка";
 		else if (sel.isRoot) hint = "«+» по бокам — новая ветка. Карточки тяни пальцем";
 		else if (sel.isNote) hint = "Пояснение: ещё касание — правка, «i» сбоку — свернуть. Тяни на другую карточку — переедет";
 		else if (sel.free) hint = "Свободный блок: тяни куда угодно · на карточку — станет её веткой";
 		else if (door) hint = "За этой карточкой — своё древо: «Войти», значок колоды или разведи два пальца";
-		else if (this.canvas.kindOf(sel.id) === "window") hint = "Заметка: ещё касание — открыть. Уголок — размер, «Изменить» — строка";
+		else if (this.canvas.kindOf(sel.id) === "window") hint = this.canLive(sel) ? "Заметка: ещё касание — править прямо здесь. ▾ — свернуть, ↗ — открыть отдельно" : "Заметка: ещё касание — открыть. Уголок — размер, «Изменить» — строка";
 		else if (this.canvas.kindOf(sel.id) === "picture") hint = "Картинка: ещё касание — открыть. Уголок — размер";
 		else hint = "«+» — новая мысль от этой. Тяни карточку — поедет с веткой";
 		this.hintEl.textContent = hint;
@@ -1230,6 +1439,17 @@ export class MapEditor implements MapEditorLike {
 		// уголок — снаружи, за правым нижним углом: внутрь карточки заходит лишь на 6 точек
 		this.resizeEl.style.left = `${Math.round(rect.x + rect.w - 6)}px`;
 		this.resizeEl.style.top = `${Math.round(rect.y + rect.h - 6)}px`;
+	}
+
+	/** палец на уголке выбранного окна, даже если сверху лёг «+» */
+	private windowCorner(e: PointerEvent): boolean {
+		const sel = this.selected;
+		if (!sel || this.resizing || this.pointers.size || this.canvas.kindOf(sel.id) !== "window") return false;
+		if (!this.inResizeZone(e.clientX, e.clientY)) return false;
+		// только за краем окна: на самом окне «+» остаётся «+»
+		const rect = this.screenRect(sel);
+		const vr = this.viewport.getBoundingClientRect();
+		return !!rect && (e.clientY > rect.y + rect.h + vr.top || e.clientX > rect.x + rect.w + vr.left);
 	}
 
 	/** касание в зоне уголка выбранной карточки: за правым нижним углом (и 8 точек внутрь) */
@@ -1685,6 +1905,11 @@ export class MapEditor implements MapEditorLike {
 	/** двери могли появиться или исчезнуть (заметки создали, переименовали) — перерисовать карточки */
 	refreshDoors() {
 		if (this.destroyed || this.editing || this.gesture.kind !== "none") return;
+		// заметку правят прямо в окне — карточки не строим заново, догоним после правки
+		if (this.live) {
+			this.doorsPending = true;
+			return;
+		}
 		this.rebuildKeeping(this.selected ?? this.doc.root);
 		// вложенное древо могло поменяться — приоткрытое строится заново
 		this.peek.refresh();
@@ -2245,12 +2470,15 @@ export class MapEditor implements MapEditorLike {
 	}
 
 	private rebuildKeeping(anchor: MapNode | null) {
+		// карточки строятся заново — окно с правкой тоже: правка заканчивается (записав текст)
+		this.stopLive();
 		this.keep(anchor, () => this.canvas.rebuild());
 		this.canvas.setSelected(this.selected?.id ?? null);
 		this.placeHandles();
 	}
 
 	private relayoutKeeping(anchor: MapNode | null, rebuild = false) {
+		if (rebuild) this.stopLive();
 		this.keep(anchor, () => (rebuild ? this.canvas.rebuild() : this.canvas.relayout()));
 		this.placeHandles();
 	}
@@ -2460,6 +2688,17 @@ export class MapEditor implements MapEditorLike {
 			target.addEventListener(type, fn as EventListener, o);
 			this.cleanups.push(() => target.removeEventListener(type, fn as EventListener, o));
 		};
+		// у невысокого окна при мелком масштабе «+» сбоку ложится на уголок: уголок важнее (0.7.2)
+		on(
+			v,
+			"pointerdown",
+			(e) => {
+				if (!(e.target as Element).closest?.(".mappa-handle") || !this.windowCorner(e)) return;
+				e.stopPropagation();
+				this.onDown(e);
+			},
+			{ capture: true },
+		);
 		on(v, "pointerdown", (e) => this.onDown(e));
 		on(v, "pointermove", (e) => this.onMove(e));
 		on(v, "pointerup", (e) => this.onUp(e));
@@ -2469,8 +2708,8 @@ export class MapEditor implements MapEditorLike {
 			"touchstart",
 			(e) => {
 				e.stopPropagation();
-				// в правящейся карточке касание ставит курсор — его не трогаем
-				if (!this.input.contains(e.target)) e.preventDefault();
+				// в правящейся карточке касание ставит курсор — его не трогаем; и в окне, где правят заметку (0.7.2)
+				if (!this.input.contains(e.target) && !this.inLive(e.target)) e.preventDefault();
 			},
 			{ passive: false },
 		);
@@ -2481,6 +2720,8 @@ export class MapEditor implements MapEditorLike {
 			v,
 			"wheel",
 			(e) => {
+				// заметку в окне листает колесо, как обычно
+				if (!(e.ctrlKey || e.metaKey) && this.inLive(e.target)) return;
 				e.preventDefault();
 				const p = this.local(e.clientX, e.clientY);
 				if (e.ctrlKey || e.metaKey) this.zoomAt(p.x, p.y, this.scale * Math.exp(-e.deltaY * 0.01));
@@ -2503,7 +2744,17 @@ export class MapEditor implements MapEditorLike {
 
 	private onDown(e: PointerEvent) {
 		if (this.input.contains(e.target)) return;
-		if ((e.target as Element).closest?.(".mappa-handle")) return;
+		// в окне, где правят заметку, палец ставит курсор и листает (это забота редактора); второй палец — щипок карты
+		if (this.inLive(e.target)) {
+			this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+			if (this.pointers.size === 2 && this.gesture.kind !== "drag") {
+				const [a, b] = [...this.pointers.values()];
+				const mid = this.local((a.x + b.x) / 2, (a.y + b.y) / 2);
+				this.gesture = { kind: "pinch", d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: this.scale, mx0: mid.x, my0: mid.y, tx0: this.tx, ty0: this.ty };
+			}
+			return;
+		}
+		if ((e.target as Element).closest?.(".mappa-handle") && !this.windowCorner(e)) return;
 		if (e.pointerType === "mouse" && e.button !== 0) return;
 		e.preventDefault();
 		// второй палец, пока тянут уголок, — не щипок
@@ -2656,6 +2907,36 @@ export class MapEditor implements MapEditorLike {
 
 	private tap(e: PointerEvent, node: MapNode | null, target: Element | null) {
 		const now = Date.now();
+		// окна заметок (0.7.2): кнопки шапки, пункт чек-листа, касание мимо окна с правкой
+		const winEmb = node && !node.isNote && !node.isRoot && this.canvas.kindOf(node.id) === "window" ? soleEmbed(node.text) : null;
+		if (winEmb && target?.closest?.(".mappa-win-fold")) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			return this.setWindowFolded(node!, node!.deco.win !== "folded");
+		}
+		if (winEmb && target?.closest?.(".mappa-win-open")) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			if (this.live?.node === node) this.stopLive();
+			this.select(node);
+			if (this.host.onOpenEmbed) this.host.onOpenEmbed(winEmb.target);
+			return;
+		}
+		const mark = winEmb ? (target?.closest?.(".mappa-pv-mark[data-line]") as HTMLElement | null) : null;
+		if (mark && this.host.toggleTask && !this.editing) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			const line = Number(mark.dataset.line);
+			if (isFinite(line)) {
+				// сразу видно — запись в заметку догонит
+				const done = mark.textContent !== "☑";
+				mark.textContent = done ? "☑" : "☐";
+				mark.parentElement?.classList.toggle("is-done", done);
+				this.host.toggleTask(winEmb!.target, line);
+			}
+			return;
+		}
+		if (this.live) {
+			if (this.live.node === node && target && this.live.card.contains(target)) return;
+			this.stopLive();
+		}
 		// пояснения: «i» у карточки — показать, «i» у пояснения — свернуть
 		if (node && target?.closest?.(".mappa-note-badge")) {
 			this.lastTap = { t: 0, x: 0, y: 0 };
@@ -2717,8 +2998,13 @@ export class MapEditor implements MapEditorLike {
 				if (href) this.host.onOpenLink(href, internal);
 				return;
 			}
-			// окно заметки и картинка: ещё касание — открыть; строку правит «Изменить»
+			// окно заметки: ещё касание — правка прямо в окне (0.7.2), свёрнутое — развернуть; картинка — открыть.
+			// строку вставки правит «Изменить»
 			const emb = !node.isNote && !node.isRoot ? soleEmbed(node.text) : null;
+			if (emb && this.canvas.kindOf(node.id) === "window") {
+				if (node.deco.win === "folded") return this.setWindowFolded(node, false);
+				if (this.startLive(node, emb.target)) return;
+			}
 			if (emb && this.host.onOpenEmbed) return this.host.onOpenEmbed(emb.target);
 			// двойник: ещё касание — к подлиннику; ссылку правит «Изменить»
 			if (this.canvas.elementOf(node.id)?.dataset.echo) {

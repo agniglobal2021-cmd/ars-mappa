@@ -3,7 +3,7 @@
 // Каждое изменение через ~⅓ секунды ложится в заметку своего древа.
 // Модуль не знает про Obsidian: заметки читает и пишет SessionStore, R — его ссылка на карту.
 
-import { EditorHost, EditorOptions, MapEditor, MapEditorLike, SchemaViewPrefs, TrailItem } from "./editor";
+import { EditorHost, EditorOptions, LiveWindow, MapEditor, MapEditorLike, SchemaViewPrefs, TrailItem } from "./editor";
 import { GraftResult } from "./graft";
 import { plainText } from "./inline";
 import { MapDoc, MapNode } from "./model";
@@ -79,6 +79,11 @@ export interface SessionStore<R> {
 	// ── вложения (0.6.3) ──
 	embedOf?(target: string, from: R): EmbedInfo | null;
 	fillWindow?(body: HTMLElement, target: string, from: R): void;
+	/** править заметку прямо в окне на карте (0.7.2); null — не вышло */
+	editWindow?(body: HTMLElement, target: string, from: R): Promise<LiveWindow | null>;
+	/** отметить пункт чек-листа заметки в окне (line — номер строки) */
+	toggleTask?(target: string, line: number, from: R): void;
+	canEditWindow?(body: HTMLElement): boolean;
 	pickNote?(from: R): Promise<string | null>;
 	createNote?(from: R, name: string): Promise<string | null>;
 	pickImage?(from: R): Promise<string | null>;
@@ -323,6 +328,9 @@ export class MapSession<R> {
 			saveNow: () => this.saveNow(),
 			embedOf: store.embedOf ? (t) => store.embedOf!(t, ref) : undefined,
 			fillWindow: store.fillWindow ? (b, t) => store.fillWindow!(b, t, ref) : undefined,
+			editEmbed: store.editWindow ? (b, t) => store.editWindow!(b, t, ref) : undefined,
+			canEditEmbed: store.canEditWindow ? (b) => store.canEditWindow!(b) : undefined,
+			toggleTask: store.toggleTask ? (t, line) => store.toggleTask!(t, line, ref) : undefined,
 			onOpenEmbed: this.host.onOpenEmbed ? (t) => this.host.onOpenEmbed!(t, ref) : undefined,
 			pickNote: store.pickNote ? () => store.pickNote!(ref) : undefined,
 			createNote: store.createNote ? (name) => store.createNote!(ref, name) : undefined,

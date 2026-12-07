@@ -3,7 +3,8 @@
 // View.open → onOpen, FileView.setState → onLoadFile, Modal.open/close) — то, на чём ломаются плагины.
 // Заметки живут в памяти.
 
-import { StateField } from "@codemirror/state";
+import { EditorState, StateField } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 
 // ── помощники DOM, которые Obsidian добавляет всем элементам ──
 
@@ -70,6 +71,8 @@ declare global {
 	interface Window {
 		notices: string[];
 		consoleErrors: string[];
+		/** стенд 0.7.2: правка заметок прямо в окнах (true), или редактор не появляется ("broken") */
+		liveEmbeds?: boolean | "broken";
 	}
 }
 window.notices = [];
@@ -343,8 +346,17 @@ class MetadataCache extends Events {
 		const same = this.vault.getMarkdownFiles().filter((f) => f.basename === file.basename);
 		return same.length > 1 ? file.path.replace(/\.md$/, "") : file.basename;
 	}
-	getFileCache() {
-		return null;
+	/** свойства заметки (0.7.2: вид окна выбирает по ним); без свойств — как раньше, null */
+	getFileCache(f?: TFile) {
+		const text = f ? this.vault.data.get(f.path) : undefined;
+		const m = text ? /^---\n([\s\S]*?)\n---/.exec(text) : null;
+		if (!m) return null;
+		const frontmatter: Record<string, string> = {};
+		for (const line of m[1].split("\n")) {
+			const kv = /^([^:]+):\s*(.*)$/.exec(line);
+			if (kv) frontmatter[kv[1].trim()] = kv[2].trim();
+		}
+		return { frontmatter };
 	}
 }
 
@@ -744,7 +756,85 @@ class Workspace extends Events {
 	}
 }
 
+// ── отрисовка Markdown и встраивания (0.7.2): как Canvas правит заметку на карточке ──
+
+/** блоки ```язык, которые рисуют плагины */
+export class MarkdownPreviewRenderer {
+	static codeBlockPostProcessors: Record<string, (src: string, el: HTMLElement) => void> = {};
+}
+(window as unknown as { MarkdownPreviewRenderer: unknown }).MarkdownPreviewRenderer = MarkdownPreviewRenderer;
+
+export const MarkdownRenderer = {
+	async render(_app: App, text: string, el: HTMLElement, _path: string, _c: Component) {
+		const re = /^```([^\s`]+)\n([\s\S]*?)\n```$/gm;
+		let at = 0;
+		const para = (t: string) => {
+			for (const line of t.split("\n")) if (line.trim()) el.createEl("p", { text: line.replace(/^#+\s*/, "") });
+		};
+		for (let m = re.exec(text); m; m = re.exec(text)) {
+			para(text.slice(at, m.index));
+			const box = el.createDiv({ cls: `block-language-${m[1]}` });
+			const fn = MarkdownPreviewRenderer.codeBlockPostProcessors[m[1]];
+			if (fn) fn(m[2], box);
+			else box.setText(m[2]);
+			at = m.index + m[0].length;
+		}
+		para(text.slice(at));
+	},
+};
+
+/** встраивание заметки с правкой: редактор CodeMirror, пишет сам с задержкой (как requestSave) */
+class MdEmbed {
+	editable = false;
+	private view: EditorView | null = null;
+	private text = "";
+	private timer = 0;
+	constructor(
+		private app: App,
+		private containerEl: HTMLElement,
+		private file: TFile,
+	) {}
+	load() {}
+	async loadFile() {
+		this.text = await this.app.vault.read(this.file);
+	}
+	showEditor() {
+		if (window.liveEmbeds === "broken") return;
+		this.containerEl.createDiv({ cls: "markdown-embed-title", text: this.file.basename });
+		const host = this.containerEl.createDiv({ cls: "markdown-source-view mod-cm6" });
+		this.view = new EditorView({
+			state: EditorState.create({
+				doc: this.text,
+				extensions: [
+					EditorView.lineWrapping,
+					EditorView.updateListener.of((u) => {
+						if (!u.docChanged) return;
+						window.clearTimeout(this.timer);
+						this.timer = window.setTimeout(() => void this.app.vault.modify(this.file, u.state.doc.toString()), 2000);
+					}),
+				],
+			}),
+			parent: host,
+		});
+	}
+	unload() {
+		// как в Obsidian: несохранённое не дописывается само — Mappa записывает его при «готово»
+		window.clearTimeout(this.timer);
+		this.view?.destroy();
+		this.view = null;
+	}
+}
+
 export class App {
+	/** встраивание заметок с правкой — только когда стенд его включил (window.liveEmbeds) */
+	get embedRegistry() {
+		if (!window.liveEmbeds) return undefined;
+		return {
+			embedByExtension: {
+				md: (ctx: { app: App; containerEl: HTMLElement }, file: TFile) => new MdEmbed(ctx.app, ctx.containerEl, file),
+			} as Record<string, unknown>,
+		};
+	}
 	vault = new Vault();
 	metadataCache = new MetadataCache(this.vault);
 	fileManager = new FileManager(this);

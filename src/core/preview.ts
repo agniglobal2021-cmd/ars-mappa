@@ -7,12 +7,32 @@ import { InlineContext, renderInline } from "./inline";
 /** строки заметки без свойств (--- … --- в начале) */
 export function bodyLines(text: string): string[] {
 	const lines = text.replace(/\r\n?/g, "\n").split("\n");
+	return lines.slice(bodyStart(lines));
+}
+
+/** с какой строки начинается текст заметки (после свойств) */
+function bodyStart(lines: string[]): number {
 	if (/^---[ \t]*$/.test(lines[0] ?? "")) {
 		for (let j = 1; j < lines.length; j++) {
-			if (/^(---|\.\.\.)[ \t]*$/.test(lines[j])) return lines.slice(j + 1);
+			if (/^(---|\.\.\.)[ \t]*$/.test(lines[j])) return j + 1;
 		}
 	}
-	return lines;
+	return 0;
+}
+
+const TASK_LINE = /^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\[)(.)(\](?:[ \t]|$))/;
+
+/** отметить пункт чек-листа в строке line (номер строки во всём тексте) или снять отметку (0.7.2).
+ *  null — в этой строке нет пункта (заметку поправили, пока смотрели) */
+export function toggleTaskLine(text: string, line: number): string | null {
+	const nl = text.includes("\r\n") ? "\r\n" : "\n";
+	const lines = text.split(/\r?\n/);
+	const raw = lines[line];
+	if (raw === undefined) return null;
+	const m = TASK_LINE.exec(raw);
+	if (!m) return null;
+	lines[line] = m[1] + (m[2] === " " ? "x" : " ") + m[3] + raw.slice(m[0].length);
+	return lines.join(nl);
 }
 
 /** чек-лист заметки: сколько пунктов отмечено и сколько всего (код в ``` не считаем) */
@@ -54,6 +74,13 @@ export function setChecklist(body: HTMLElement, text: string) {
 	el.setAttribute("aria-label", `Отмечено ${c.done} из ${c.total}`);
 }
 
+/** правку из окна записать, не потеряв свойства: если редактор показывал заметку без них — свойства остаются как были */
+export function keepFrontmatter(old: string, edited: string): string {
+	const fm = /^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(old);
+	if (!fm || /^---[ \t]*\r?\n/.test(edited)) return edited;
+	return fm[0] + edited;
+}
+
 export interface PreviewLine {
 	kind: "h" | "li" | "task" | "q" | "p";
 	text: string;
@@ -63,6 +90,8 @@ export interface PreviewLine {
 	done?: boolean;
 	/** номер нумерованного пункта ("1.") */
 	num?: string;
+	/** номер строки во всём тексте заметки (для отметки пункта касанием) */
+	line: number;
 }
 
 /** что показать в окне: первые строки заметки по смыслу */
@@ -70,7 +99,10 @@ export function previewLines(text: string, max = 14): PreviewLine[] {
 	const out: PreviewLine[] = [];
 	let fence = false;
 	let comment = false;
-	for (const raw of bodyLines(text)) {
+	const all = text.replace(/\r\n?/g, "\n").split("\n");
+	const start = bodyStart(all);
+	for (let at = start; at < all.length; at++) {
+		const raw = all[at];
 		if (out.length >= max) break;
 		if (/^\s*(```|~~~)/.test(raw)) {
 			fence = !fence;
@@ -92,29 +124,29 @@ export function previewLines(text: string, max = 14): PreviewLine[] {
 		const clean = (s: string) => s.replace(/\s*%%[\s\S]*?%%/g, "").replace(/\s\^[A-Za-z0-9-]+$/, "").trim();
 		const h = /^(#{1,6})\s+(.*)$/.exec(t);
 		if (h) {
-			out.push({ kind: "h", text: clean(h[2]), level: h[1].length - 1 });
+			out.push({ kind: "h", text: clean(h[2]), level: h[1].length - 1, line: at });
 			continue;
 		}
 		const indent = (/^[ \t]*/.exec(raw)?.[0] ?? "").replace(/ {4}|\t/g, "\t").replace(/ +/g, "").length;
 		const task = /^[-*+]\s+\[(.)\]\s*(.*)$/.exec(t);
 		if (task) {
-			out.push({ kind: "task", text: clean(task[2]), level: indent, done: task[1] !== " " });
+			out.push({ kind: "task", text: clean(task[2]), level: indent, done: task[1] !== " ", line: at });
 			continue;
 		}
 		const li = /^([-*+]|\d+[.)])\s+(.*)$/.exec(t);
 		if (li) {
 			const num = /^\d/.test(li[1]) ? li[1] : undefined;
-			out.push({ kind: "li", text: clean(li[2]), level: indent, num });
+			out.push({ kind: "li", text: clean(li[2]), level: indent, num, line: at });
 			continue;
 		}
 		const q = /^>\s?(.*)$/.exec(t);
 		if (q) {
 			// выноска [!note] — её заголовок
 			const call = /^\[![^\]]+\][+-]?\s*(.*)$/.exec(q[1]);
-			out.push({ kind: "q", text: clean(call ? call[1] : q[1]), level: 0 });
+			out.push({ kind: "q", text: clean(call ? call[1] : q[1]), level: 0, line: at });
 			continue;
 		}
-		out.push({ kind: "p", text: clean(t), level: 0 });
+		out.push({ kind: "p", text: clean(t), level: 0, line: at });
 	}
 	return out.filter((l) => l.text !== "" || l.kind === "task");
 }
@@ -143,6 +175,12 @@ export function renderPreview(el: HTMLElement, text: string, ctx: InlineContext 
 			const m = d.createElement("span");
 			m.className = "mappa-pv-mark";
 			m.textContent = l.kind === "task" ? (l.done ? "☑" : "☐") : (l.num ?? "•");
+			// пункт чек-листа отмечается касанием прямо в окне (0.7.2)
+			if (l.kind === "task") {
+				m.dataset.line = String(l.line);
+				m.setAttribute("role", "checkbox");
+				m.setAttribute("aria-checked", l.done ? "true" : "false");
+			}
 			row.appendChild(m);
 			if (l.done) row.classList.add("is-done");
 		}

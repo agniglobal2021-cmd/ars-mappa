@@ -1,12 +1,31 @@
 // Вложения на карте (0.6.3): мысль `![[Заметка]]` — окно с началом заметки, `![[картинка.png]]` — картинка.
 // Здесь всё, что про Obsidian: найти файл за вставкой, адрес картинки, начало заметки, открыть рядом с картой,
 // прикрепить заметку (выбрать или создать) и картинку из «Фото» или «Файлов».
+// 0.7.2: окно — общая рамка; что внутри, решает вид окна (windows.ts): подключённый другим плагином,
+// встраивание Obsidian для своего типа файла или обычная заметка, которую можно править прямо в окне.
 
-import { Platform, SuggestModal, TFile, WorkspaceLeaf, getLinkpath, normalizePath } from "obsidian";
+import { EditorView } from "@codemirror/view";
+import { App, Component, MarkdownPreviewRenderer, MarkdownRenderer, Platform, SuggestModal, TFile, WorkspaceLeaf, getLinkpath, normalizePath } from "obsidian";
+import type { LiveWindow } from "../core/editor";
 import { sanitizeFileName } from "../core/inline";
-import { renderPreview, setChecklist } from "../core/preview";
+import { keepFrontmatter, renderPreview, setChecklist, toggleTaskLine } from "../core/preview";
 import type { EmbedInfo } from "../core/render";
+import { MappaWindowHandle, MappaWindowView, WindowRegistry } from "../core/windows";
 import type MappaPlugin from "../main";
+
+/** обстановка, в которой вид окна показывает файл */
+export interface WindowContext {
+	app: App;
+	/** заметка с картой, из которой ведёт вставка */
+	sourcePath: string;
+	/** свойства заметки (для заметок), например `тип: проект` */
+	frontmatter: Record<string, unknown> | null;
+}
+
+export type WindowView = MappaWindowView<TFile, WindowContext>;
+
+/** сколько строк заметки видно в окне без правки (окно растёт по тексту до предела в стилях) */
+const WINDOW_LINES = 40;
 
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "heic"]);
 
@@ -19,8 +38,14 @@ export class Attacher {
 	private side: WorkspaceLeaf | null = null;
 	/** начало заметки по пути — не читать заново, пока заметку не правили */
 	private cache = new Map<string, { mtime: number; text: string }>();
+	/** виды окон: подключённые плагинами, потом встроенные */
+	readonly windows: WindowRegistry<TFile, WindowContext>;
+	/** что сейчас показано в теле каждого окна */
+	private mounted = new Map<HTMLElement, { view: WindowView; path: string; handle: MappaWindowHandle; editing: boolean }>();
 
-	constructor(private readonly plugin: MappaPlugin) {}
+	constructor(private readonly plugin: MappaPlugin) {
+		this.windows = new WindowRegistry<TFile, WindowContext>([this.embedView(), this.markdownView(), this.otherView()]);
+	}
 
 	private get app() {
 		return this.plugin.app;
@@ -42,28 +67,213 @@ export class Attacher {
 		return { kind: "note", title: ext === "md" ? f.basename : f.name };
 	}
 
-	/** начало заметки в окне: из кэша сразу, свежее — когда прочитается */
+	/** обстановка для вида окна */
+	private ctxFor(f: TFile, sourcePath: string): WindowContext {
+		const fm = f.extension.toLowerCase() === "md" ? (this.app.metadataCache.getFileCache(f)?.frontmatter ?? null) : null;
+		return { app: this.app, sourcePath, frontmatter: fm as Record<string, unknown> | null };
+	}
+
+	/** содержимое окна: вид окна показывает файл; тот же вид и файл — только обновить */
 	fill(body: HTMLElement, target: string, sourcePath: string) {
+		this.sweep();
 		const f = this.resolve(target, sourcePath);
 		if (!f) return;
-		const ctx = { linkExists: (t: string) => this.plugin.linkExists(t, f.path) };
-		if (f.extension.toLowerCase() !== "md") {
-			body.textContent = `Файл ${f.extension.toUpperCase()} — коснись, чтобы открыть`;
+		const ctx = this.ctxFor(f, sourcePath);
+		const view = this.windows.pick(f, ctx);
+		const was = this.mounted.get(body);
+		if (was && was.view === view && was.path === f.path) {
+			// окно, которое правят, не трогаем: там курсор
+			if (!was.editing) this.safely(was.view, () => was.handle.refresh?.(), body);
 			return;
 		}
-		const hit = this.cache.get(f.path);
-		if (hit) {
-			renderPreview(body, hit.text, ctx, 14, f.basename);
-			setChecklist(body, hit.text);
+		if (was) this.unmount(body);
+		if (!view) return;
+		while (body.firstChild) body.removeChild(body.firstChild);
+		body.dataset.window = view.id;
+		let handle: MappaWindowHandle = {};
+		this.safely(view, () => (handle = view.mount(body, f, ctx) || {}), body);
+		this.mounted.set(body, { view, path: f.path, handle, editing: false });
+	}
+
+	/** ошибка в виде окна не ломает карту: в окне «Не удалось показать» */
+	private safely(view: WindowView, fn: () => void, body: HTMLElement) {
+		try {
+			fn();
+		} catch (err) {
+			console.warn(`Mappa: вид окна «${view.id}»`, err);
+			while (body.firstChild) body.removeChild(body.firstChild);
+			const e = body.ownerDocument.createElement("span");
+			e.className = "mappa-win-empty";
+			e.textContent = "Не удалось показать — «↗» откроет отдельно";
+			body.appendChild(e);
 		}
-		if (hit && hit.mtime === f.stat.mtime) return;
-		void this.app.vault.cachedRead(f).then((text) => {
-			this.cache.set(f.path, { mtime: f.stat.mtime, text });
-			if (body.isConnected || !hit) {
-				renderPreview(body, text, ctx, 14, f.basename);
-				setChecklist(body, text);
-			}
-		});
+	}
+
+	private unmount(body: HTMLElement) {
+		const m = this.mounted.get(body);
+		if (!m) return;
+		this.mounted.delete(body);
+		try {
+			if (m.editing) void m.handle.stopEdit?.();
+			m.handle.destroy?.();
+		} catch (err) {
+			console.warn(`Mappa: вид окна «${m.view.id}»`, err);
+		}
+	}
+
+	/** окна, которых больше нет на карте, — убрать */
+	private sweep() {
+		for (const body of [...this.mounted.keys()]) if (!body.isConnected) this.unmount(body);
+	}
+
+	/** умеет ли вид в этом окне правку прямо в нём */
+	canEdit(body: HTMLElement): boolean {
+		return typeof this.mounted.get(body)?.handle.edit === "function";
+	}
+
+	/** касание выбранного окна: правка прямо в окне, если вид окна умеет; null — нет */
+	async edit(body: HTMLElement, target: string, sourcePath: string): Promise<LiveWindow | null> {
+		let m = this.mounted.get(body);
+		if (!m) {
+			this.fill(body, target, sourcePath);
+			m = this.mounted.get(body);
+		}
+		if (!m?.handle.edit) return null;
+		const mm = m;
+		mm.editing = true;
+		body.classList.add("is-live");
+		let ok = false;
+		try {
+			ok = !!(await mm.handle.edit!());
+		} catch (err) {
+			console.warn(`Mappa: правка в окне («${mm.view.id}»)`, err);
+		}
+		if (!ok || this.mounted.get(body) !== mm) {
+			mm.editing = false;
+			body.classList.remove("is-live");
+			return null;
+		}
+		return {
+			stop: async () => {
+				if (!mm.editing) return;
+				mm.editing = false;
+				body.classList.remove("is-live");
+				try {
+					await mm.handle.stopEdit?.();
+				} catch (err) {
+					console.warn(`Mappa: правка в окне («${mm.view.id}»)`, err);
+				}
+			},
+		};
+	}
+
+	/** касание пункта чек-листа в окне: отметить или снять — прямо в заметке */
+	async toggleTask(target: string, line: number, sourcePath: string) {
+		const f = this.resolve(target, sourcePath);
+		if (!f || f.extension.toLowerCase() !== "md") return;
+		await this.app.vault.process(f, (text) => toggleTaskLine(text, line) ?? text);
+	}
+
+	// ── встроенные виды окон ──
+
+	/** свой тип файла, у которого есть встраивание в Obsidian (как у Excalidraw): показывает само встраивание */
+	private embedView(): WindowView {
+		const reg = () => (this.app as unknown as { embedRegistry?: { embedByExtension?: Record<string, EmbedMaker | undefined> } }).embedRegistry?.embedByExtension;
+		return {
+			id: "obsidian-embed",
+			accepts: (f) => {
+				const ext = f.extension.toLowerCase();
+				return ext !== "md" && !IMAGE_EXT.has(ext) && typeof reg()?.[ext] === "function";
+			},
+			mount: (el, f) => {
+				const box = el.appendChild(el.ownerDocument.createElement("div"));
+				box.className = "mappa-win-embed";
+				const embed = reg()![f.extension.toLowerCase()]!({ app: this.app, containerEl: box, state: {} }, f, "");
+				embed.load?.();
+				void embed.loadFile?.();
+				return {
+					destroy: () => {
+						embed.unload?.();
+						box.remove();
+					},
+				};
+			},
+		};
+	}
+
+	/** обычная заметка: начало заметки; касание выбранного окна — правка прямо в нём */
+	private markdownView(): WindowView {
+		return {
+			id: "markdown",
+			accepts: (f) => f.extension.toLowerCase() === "md",
+			mount: (el, f) => {
+				let comp: Component | null = null;
+				let live: LiveEditor | null = null;
+				const show = () => {
+					comp?.unload();
+					comp = null;
+					const draw = (text: string) => {
+						comp?.unload();
+						comp = null;
+						if (hasPluginBlock(text)) {
+							// в заметке блок, который рисует другой плагин (```проект и т. п.) — рисует Obsidian
+							while (el.firstChild) el.removeChild(el.firstChild);
+							comp = new Component();
+							comp.load();
+							void MarkdownRenderer.render(this.app, stripFrontmatter(text), el, f.path, comp);
+						} else renderPreview(el, text, { linkExists: (t: string) => this.plugin.linkExists(t, f.path) }, WINDOW_LINES, f.basename);
+						setChecklist(el, text);
+					};
+					const hit = this.cache.get(f.path);
+					if (hit) draw(hit.text);
+					if (hit && hit.mtime === f.stat.mtime) return;
+					void this.app.vault.cachedRead(f).then((text) => {
+						this.cache.set(f.path, { mtime: f.stat.mtime, text });
+						if (live) return;
+						if (el.isConnected || !hit) draw(text);
+					});
+				};
+				show();
+				return {
+					refresh: show,
+					// правка в окне — встраиванием Obsidian; нет его — касание откроет заметку отдельно
+					edit: !canLiveEdit(this.app)
+						? undefined
+						: async () => {
+								comp?.unload();
+								comp = null;
+								live = await liveEdit(this.app, el, f);
+								if (!live) show();
+								return !!live;
+							},
+					stopEdit: async () => {
+						const l = live;
+						live = null;
+						if (l) await l.stop();
+						this.forget(f.path);
+						show();
+					},
+					destroy: () => {
+						const l = live;
+						live = null;
+						if (l) void l.stop();
+						comp?.unload();
+						comp = null;
+					},
+				};
+			},
+		};
+	}
+
+	/** другой файл: подпись, касание — открыть */
+	private otherView(): WindowView {
+		return {
+			id: "file",
+			accepts: () => true,
+			mount: (el, f) => {
+				el.textContent = `Файл ${f.extension.toUpperCase()} — «↗» откроет его`;
+			},
+		};
 	}
 
 	/** открыть то, что в окне: на широком экране — рядом с картой, на iPhone — вкладкой */
@@ -285,4 +495,100 @@ class NotePicker extends SuggestModal<TFile> {
 		this.mappa.picked = true;
 		this.mappa.onPick(f);
 	}
+}
+
+// ── правка заметки прямо в окне (0.7.2) ──
+
+/** встраивание Obsidian (внутреннее устройство: им же Canvas правит заметки на карточках) */
+interface ObsidianEmbed {
+	load?(): void;
+	unload?(): void;
+	loadFile?(): Promise<void> | void;
+	showEditor?(): void;
+	editable?: boolean;
+	editMode?: { editor?: { focus?(): void } };
+}
+type EmbedMaker = (ctx: { app: App; containerEl: HTMLElement; state?: unknown }, file: TFile, subpath: string) => ObsidianEmbed;
+
+interface LiveEditor {
+	stop(): Promise<void>;
+}
+
+/** есть ли в Obsidian встраивание заметки, которым правят на карточках Canvas */
+export function canLiveEdit(app: App): boolean {
+	return typeof (app as unknown as { embedRegistry?: { embedByExtension?: Record<string, unknown> } }).embedRegistry?.embedByExtension?.md === "function";
+}
+
+/** редактор Obsidian прямо в теле окна; null — так Obsidian уже не умеет (тогда заметка откроется отдельно) */
+export async function liveEdit(app: App, el: HTMLElement, file: TFile): Promise<LiveEditor | null> {
+	const make = (app as unknown as { embedRegistry?: { embedByExtension?: Record<string, EmbedMaker | undefined> } }).embedRegistry?.embedByExtension?.md;
+	if (typeof make !== "function") return null;
+	const d = el.ownerDocument;
+	const before = [...el.childNodes];
+	const box = d.createElement("div");
+	box.className = "mappa-win-live markdown-embed";
+	let embed: ObsidianEmbed | null = null;
+	const undo = () => {
+		try {
+			embed?.unload?.();
+		} catch {
+			/* уже выгружено */
+		}
+		box.remove();
+		if (!el.firstChild) for (const n of before) el.appendChild(n);
+	};
+	try {
+		for (const n of before) n.remove();
+		el.appendChild(box);
+		embed = make({ app, containerEl: box, state: {} }, file, "");
+		embed.editable = true;
+		embed.load?.();
+		await embed.loadFile?.();
+		embed.showEditor?.();
+		// редактор появляется не сразу
+		for (let i = 0; i < 20 && !box.querySelector(".cm-editor"); i++) await new Promise((r) => setTimeout(r, 25));
+		if (!box.querySelector(".cm-editor")) throw new Error("редактор не появился");
+	} catch (err) {
+		console.warn("Mappa: правка в окне не запустилась — заметка откроется отдельно", err);
+		undo();
+		return null;
+	}
+	return {
+		stop: async () => {
+			// записать то, что в редакторе, если Obsidian не успел сам
+			const text = editorText(box);
+			if (text !== null) {
+				await app.vault.process(file, (old) => {
+					const next = keepFrontmatter(old, text);
+					return next === old ? old : next;
+				});
+			}
+			undo();
+		},
+	};
+}
+
+/** текст из редактора CodeMirror внутри box */
+function editorText(box: HTMLElement): string | null {
+	const cm = box.querySelector<HTMLElement>(".cm-editor");
+	if (!cm) return null;
+	try {
+		return EditorView.findFromDOM(cm)?.state.doc.toString() ?? null;
+	} catch {
+		return null;
+	}
+}
+
+/** заметка без свойств — для отрисовки движком Obsidian */
+function stripFrontmatter(text: string): string {
+	return text.replace(/^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, "");
+}
+
+/** есть ли в заметке блок ```язык, который рисует другой плагин (Dataview, Tasks, будущий плагин проектов) */
+function hasPluginBlock(text: string): boolean {
+	const known = (MarkdownPreviewRenderer as unknown as { codeBlockPostProcessors?: Record<string, unknown> })?.codeBlockPostProcessors;
+	if (!known) return false;
+	const re = /^[ \t]*(?:```|~~~)[ \t]*([^\s`~{]+)/gm;
+	for (let m = re.exec(text); m; m = re.exec(text)) if (Object.prototype.hasOwnProperty.call(known, m[1])) return true;
+	return false;
 }
