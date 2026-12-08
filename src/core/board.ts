@@ -7,6 +7,7 @@ import { parseList } from "./parse";
 import { DoorInfo, MapCanvas, doorIcon } from "./render";
 import { collectionKey } from "./props";
 import { SchemaCanvas } from "./schemaCanvas";
+import { SourceInfo, SourceLink } from "./source";
 
 export interface BoardItem {
 	key: string;
@@ -59,6 +60,8 @@ export interface BoardHost {
 	onCollectionDelete?(name: string): void;
 	doorOf?(item: BoardItem, target: string): DoorInfo | null;
 	linkExists?(item: BoardItem, target: string): boolean;
+	/** источники на миниатюре (0.12): книга, место в книге, сайт */
+	sourceOf?(item: BoardItem, link: SourceLink): SourceInfo | null;
 	/** схема (0.7.0): что видно на миниатюре — как запомнила правка (линзы, спрятанные типы) */
 	schemaView?(item: BoardItem): { lens: string | null; lens2: string | null; hidden: string[]; field: string | null; far?: string | null; attachments: boolean } | null;
 	useTab?: boolean;
@@ -794,6 +797,7 @@ export class MapsBoard {
 				interactive: false,
 				linkExists: this.host.linkExists ? (x: string) => this.host.linkExists!(t.item, x) : undefined,
 				doorOf: this.host.doorOf ? (x: string) => this.host.doorOf!(t.item, x) : undefined,
+				sourceOf: this.host.sourceOf ? (l: SourceLink) => this.host.sourceOf!(t.item, l) : undefined,
 				prefs: this.host.schemaView ? () => this.host.schemaView!(t.item) : undefined,
 			};
 			t.canvas = isPlaced(doc.kind) ? new SchemaCanvas(t.thumb, opts) : new MapCanvas(t.thumb, opts);

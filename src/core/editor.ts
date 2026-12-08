@@ -20,6 +20,7 @@ import { MapDoc, MapNode, editText, sameExtra, splitNote } from "./model";
 import { PeekView, Pt } from "./peek";
 import { DoorInfo, EmbedInfo, MapCanvas, Rect, doorIcon, soleEmbed } from "./render";
 import { BarItem, Box, SelBar } from "./selbar";
+import { SourceInfo, SourceLink, soleSource, sourceHint, sourceOpenLabel } from "./source";
 import { THREAD_MODES, THREAD_MODE_LABEL, ThreadData, ThreadLayer, ThreadMode } from "./threads";
 
 export interface EditorHost {
@@ -92,6 +93,14 @@ export interface EditorHost {
 	// ── двойники и нити (0.6.4) ──
 	/** двойник [[Карта#^id|…]]: нынешний текст подлинника; null — не нашёлся */
 	echoOf?(target: string, id: string): string | null;
+	/** источник (0.12): что за ссылкой мысли — книга, место в книге, сайт */
+	sourceOf?(link: SourceLink): SourceInfo | null;
+	/** открыть источник: книгу (с места чтения или на месте) или страницу */
+	onOpenSource?(link: SourceLink, info: SourceInfo): void;
+	/** источник: карточка книги, конспект картой (0.12) */
+	onSourceAction?(action: "card" | "outline", link: SourceLink, info: SourceInfo): void;
+	/** «Прикрепить → Источник…»: книга, выделение, закладка или сайт; текст мысли-источника */
+	pickSource?(): Promise<string | null>;
 	/** нити этой карты: внутри древа и в другие деревья (и из них сюда) */
 	threadsOf?(doc: MapDoc): ThreadData;
 	threadMode?(): ThreadMode;
@@ -350,6 +359,7 @@ export class MapEditor implements MapEditorLike {
 			embedOf: host.embedOf ? (t) => host.embedOf!(t) : undefined,
 			fillWindow: host.fillWindow ? (b, t) => host.fillWindow!(b, t) : undefined,
 			echoOf: host.echoOf ? (t, id) => host.echoOf!(t, id) : undefined,
+			sourceOf: host.sourceOf ? (l) => host.sourceOf!(l) : undefined,
 			onBuilt: () => {
 				this.threadsDirty = true;
 				this.queueThreads();
@@ -699,7 +709,14 @@ export class MapEditor implements MapEditorLike {
 		const h = this.host;
 		if (!node || !(h.onCopyLink || h.pickNote || h.createNote || h.pickImage || h.pickNodeLink)) return false;
 		if (node.isRoot && this.doc.virtual) return false;
+		// глава конспекта (0.12) — заголовок заметки: id ей не поставить, прикреплённое — в её пункты
+		if (this.isChapter(node)) return false;
 		return !node.isNote && !!plainText(node.text);
+	}
+
+	/** глава конспекта картой (0.12): заголовок `## …` в заметке — без пометок, id, стилей, в своё древо не растёт */
+	private isChapter(node: MapNode | null): boolean {
+		return !!node && this.doc.outline && node.depth === 1;
 	}
 
 	/** у узла есть id — поставить, если ещё нет (в заметку ляжет со следующей записью) */
@@ -740,7 +757,7 @@ export class MapEditor implements MapEditorLike {
 
 	private renderAttachRow(box: HTMLElement, node: MapNode) {
 		const h = this.host;
-		if (!h.pickNote && !h.createNote && !h.pickImage && !h.createSheet) return;
+		if (!h.pickNote && !h.createNote && !h.pickImage && !h.createSheet && !h.pickSource) return;
 		const d = box.ownerDocument;
 		box.appendChild(el(d, "div", "mappa-sheet-label", "Прикрепить"));
 		const row = el(d, "div", "mappa-sheet-attach");
@@ -761,7 +778,45 @@ export class MapEditor implements MapEditorLike {
 		if (h.pickImage) add("Картинку…", "Картинка из «Фото» или «Файлов» — прямо на карте", () => void this.attachFrom(node, h.pickImage!()));
 		// рукописный лист (0.11): новый лист окном под узлом — и сразу во весь экран, рисовать
 		if (h.createSheet && h.onOpenSheet) add("Рукописный лист", "Новый лист для Apple Pencil — окном под этим узлом, сразу во весь экран", () => void this.attachFrom(node, h.createSheet!(), false, true));
+		// источник (0.12): книга, цитата или закладка Читальни, сайт — веткой-источником под узлом
+		if (h.pickSource) add("Источник…", "Книга, выделение или закладка из Читальни, или сайт — веткой под этим узлом", () => void this.attachSource(node));
 		box.appendChild(row);
+	}
+
+	/** источник под узлом (0.12): выбрать книгу, место в ней или сайт */
+	private async attachSource(node: MapNode) {
+		let text: string | null = null;
+		try {
+			text = (await this.host.pickSource?.()) ?? null;
+		} catch (err) {
+			console.error("Mappa: источник", err);
+			this.flash("Не вышло прикрепить");
+			return;
+		}
+		if (!text || this.destroyed || !this.doc.find(node.id)) {
+			this.dropKeyProxy();
+			return;
+		}
+		const snapshot = this.doc.clone();
+		const n = this.doc.addChild(node);
+		n.text = text;
+		this.pushHistory(snapshot);
+		this.closeSheet();
+		this.rebuildKeeping(node);
+		this.changed();
+		this.select(n);
+		this.ensureVisible(n);
+		this.flash("Источник прикреплён");
+	}
+
+	/** источник (0.12): книга с места чтения, книга на этом месте или страница сайта */
+	private openSource(node: MapNode): boolean {
+		const info = this.canvas.sourceOf(node.id);
+		const link = info ? soleSource(node.text) : null;
+		if (!info || !link || !this.host.onOpenSource || this.flying) return false;
+		this.flush();
+		this.host.onOpenSource(link, info);
+		return true;
 	}
 
 	private renderNotePane(box: HTMLElement, node: MapNode) {
@@ -1107,8 +1162,29 @@ export class MapEditor implements MapEditorLike {
 			return b;
 		};
 		const editable = !(node.isRoot && this.doc.virtual);
+		const source = this.canvas.sourceOf(node.id);
+		const link = source ? soleSource(node.text) : null;
+		// источник (0.12): открыть, карточка книги, конспект картой
+		if (source && link) {
+			if (this.host.onOpenSource) item(sourceOpenLabel(source), "Открыть то, на что ссылается источник", () => {
+				this.closeSheet();
+				this.openSource(node);
+			}, "mappa-sheet-source");
+			if (source.kind !== "web" && source.card && this.host.onSourceAction) {
+				item("Карточка книги", "Заметка Читальни об этой книге: данные, выделения, закладки", () => {
+					this.closeSheet();
+					this.flush();
+					this.host.onSourceAction!("card", link, source);
+				});
+				item("Конспект картой", "Конспект этой книги картой: главы — ветки, пункты скелета — глубже", () => {
+					this.closeSheet();
+					this.flush();
+					this.host.onSourceAction!("outline", link, source);
+				}, "mappa-sheet-outline");
+			}
+		}
 		if (editable)
-			item(this.canvas.kindOf(node.id) ? "Изменить строку" : "Изменить текст", "Править текст карточки", () => {
+			item(source ? "Изменить ссылку" : this.canvas.kindOf(node.id) ? "Изменить строку" : "Изменить текст", source ? "Править ссылку источника" : "Править текст карточки", () => {
 				this.closeSheet();
 				this.select(node);
 				this.editSelected();
@@ -1550,13 +1626,16 @@ export class MapEditor implements MapEditorLike {
 		else if (this.live) hint = "Правка заметки прямо в окне. Касание мимо окна — готово";
 		else if (this.editing) hint = this.editing.isNote ? "Return — новая строка, Return на пустой строке — готово" : "";
 		else if (!sel) hint = "Коснись карточки — выберешь, ещё раз — правка. Двойное касание пустого места — новая карточка";
+		else if (sel.isRoot && this.doc.outline) hint = "Конспект картой: «+» по бокам — новая глава. Правка ложится в конспект";
 		else if (sel.isRoot) hint = "«+» по бокам — новая ветка. Карточки тяни пальцем";
+		else if (this.isChapter(sel)) hint = "Глава — заголовок конспекта. «+» — пункт в неё, ещё касание — переименовать";
 		else if (sel.isNote) hint = "Пояснение: ещё касание — правка, «i» сбоку — свернуть. Тяни на другую карточку — переедет";
 		else if (sel.free) hint = "Свободный блок: тяни куда угодно · на карточку — станет её веткой";
 		else if (door) hint = "За этой карточкой — своё древо: «Войти», значок колоды или разведи два пальца";
 		else if (this.canvas.kindOf(sel.id) === "window" && this.canvas.elementOf(sel.id)?.classList.contains("is-sheet")) hint = "Лист: ещё касание — рисовать во весь экран. Уголок — размер, ▾ — свернуть";
 		else if (this.canvas.kindOf(sel.id) === "window") hint = this.canLive(sel) ? "Заметка: ещё касание — править прямо здесь. ▾ — свернуть, ↗ — открыть отдельно" : "Заметка: ещё касание — открыть. Уголок — размер, «⋯» — изменить строку";
 		else if (this.canvas.kindOf(sel.id) === "picture") hint = "Картинка: ещё касание — открыть. Уголок — размер";
+		else if (this.canvas.sourceOf(sel.id)) hint = sourceHint(this.canvas.sourceOf(sel.id)!);
 		else hint = "«+» — новая мысль от этой. Тяни карточку — поедет с веткой";
 		this.hintEl.textContent = hint;
 		this.renderWhy(sel);
@@ -1576,6 +1655,7 @@ export class MapEditor implements MapEditorLike {
 		// у центра — «Частью древа…»: всё древо становится ветвью мысли в другом
 		const attach = sel.isRoot && !!this.host.onAttach && !this.doc.virtual;
 		if (sel.isRoot && !attach) return null;
+		if (this.isChapter(sel)) return null;
 		const label = attach ? "Частью древа…" : door ? "Войти" : "В древо";
 		const title = attach ? "Сделать это древо ветвью мысли в другом древе" : door ? "Войти в древо за этой дверью" : "Вырастить в отдельное древо";
 		// пояснение — наклейка, не ветка: в отдельное древо оно не растёт
@@ -2471,6 +2551,10 @@ export class MapEditor implements MapEditorLike {
 	// ── оформление ──
 
 	private toggleFormat() {
+		if (!this.format.visible && this.isChapter(this.selected)) {
+			this.flash("Глава — заголовок конспекта: оформлять можно пункты под ней");
+			return;
+		}
 		if (this.editing) this.stopEditing();
 		if (!this.format.visible) this.closeSheet();
 		this.format.show(!this.format.visible);
@@ -3383,6 +3467,8 @@ export class MapEditor implements MapEditorLike {
 					return l.go();
 				}
 			}
+			// источник (0.12): ещё касание — книга (на этом месте) или страница; ссылку правит «Изменить»
+			if (this.openSource(node)) return;
 			this.startEdit(node);
 			return;
 		}

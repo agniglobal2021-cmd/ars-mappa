@@ -271,6 +271,8 @@ class Scene {
 			if (!img.complete || !img.naturalWidth || r.width <= 0 || r.height <= 0) return;
 			const b = this.box(r);
 			const cut = clip;
+			// обложка книги (0.12) обрезана по рамке (object-fit: cover) — и на картинке так же, без растяжки
+			const cover = cs.objectFit === "cover";
 			ops.push({
 				y0: b.y,
 				y1: b.y + b.h,
@@ -282,7 +284,16 @@ class Scene {
 						ctx.rect(cut.x, cut.y, cut.w, cut.h);
 						ctx.clip();
 					}
-					ctx.drawImage(img, b.x, b.y, b.w, b.h);
+					const iw = img.naturalWidth;
+					const ih = img.naturalHeight;
+					if (cover && iw > 0 && ih > 0 && b.w > 0 && b.h > 0) {
+						const want = b.w / b.h;
+						let sw = iw;
+						let sh = ih;
+						if (iw / ih > want) sw = ih * want;
+						else sh = iw / want;
+						ctx.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, b.x, b.y, b.w, b.h);
+					} else ctx.drawImage(img, b.x, b.y, b.w, b.h);
 					ctx.restore();
 				},
 			});

@@ -136,6 +136,8 @@ export class MapDoc {
 	relTypes: RelType[] = [];
 	nodeTypes: NodeType[] = [];
 	routes: SchemaRoute[] = [];
+	/** конспект книги картой (0.12): главы — заголовки заметки, у них нет пометок, id и своих стилей */
+	outline = false;
 
 	constructor(root: MapNode, virtual: boolean, title: string, style: MapStyle) {
 		this.root = root;
@@ -374,6 +376,7 @@ export class MapDoc {
 		out.relTypes = this.relTypes.map(cloneRel);
 		out.nodeTypes = this.nodeTypes.map((t) => ({ name: t.name, fields: [...t.fields] }));
 		out.routes = this.routes.map((r) => ({ name: r.name, ids: [...r.ids] }));
+		out.outline = this.outline;
 		return out;
 	}
 }

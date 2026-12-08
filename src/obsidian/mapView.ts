@@ -138,6 +138,11 @@ export class MapView extends TextFileView {
 				onOpenEmbed: (target, ref) => void this.mappa.plugin.attacher.open(target, ref.file?.path ?? file.path),
 				// рукописный лист (0.11) — во весь экран поверх
 				onOpenSheet: (target, ref) => void this.mappa.plugin.sheets.openEditor(target, ref.file?.path ?? file.path),
+				onOpenSource: (link, _info, ref) => void this.mappa.plugin.sources.open(link, ref.file?.path ?? file.path),
+				onSourceAction: (action, link, _info, ref) =>
+					void (action === "outline"
+						? this.mappa.plugin.openOutlineOf(link, ref.file?.path ?? file.path)
+						: this.mappa.plugin.openSourceCard(link, ref.file?.path ?? file.path)),
 				// «Карты»: дашборд встаёт в эту же вкладку
 				onHome: () => void this.mappa.plugin.openDashboard(),
 			});

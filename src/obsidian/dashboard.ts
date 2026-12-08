@@ -64,6 +64,7 @@ export class MapsView extends TextFileView {
 				onCollectionDelete: (name) => this.mappa.plugin.shelf.removeAsk(this.items(), name, () => this.mappa.board?.openCollection(null)),
 				doorOf: (item, target) => this.mappa.plugin.doorInfo(target, this.pathOf(item)),
 				linkExists: (item, target) => this.mappa.plugin.linkExists(target, this.pathOf(item)),
+				sourceOf: (item, link) => this.mappa.plugin.sources.info(link, this.pathOf(item)),
 				schemaView: (item) => this.mappa.plugin.settings.schemaViews?.[item.key] ?? null,
 				useTab: this.mappa.plugin.useTabs(),
 				recent: () => this.mappa.plugin.openedMaps(),

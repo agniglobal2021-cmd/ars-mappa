@@ -66,6 +66,7 @@ export class MapEmbed {
 			embedOf: (t) => p.attacher.info(t, at),
 			fillWindow: (b, t) => p.attacher.fill(b, t, at),
 			echoOf: (t, id) => p.echoText(t, id, at),
+			sourceOf: (l) => p.sources.info(l, at),
 			onOpenDoor: (t, sub) => void p.openDoorFrom(file, map.index, full, path.concat(sub), t),
 			schemaView: () => p.schemaViewAt(file.path, map.index),
 		});

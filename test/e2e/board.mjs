@@ -236,8 +236,8 @@ for (const [device, theme] of run("B1") ? [["ipad", "light"], ["iphone", "dark"]
 	eq([title.size, title.weight, title.bg], ["title", "700", "rgba(0, 0, 0, 0)"], "имя доски — текстом-заголовком без рамки и заливки");
 
 	// «＋ Добавить» → «Древо или схему…»
-	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист");
-	eq(await addItems(page), ["Текст", "Древо или схему…", "Новое древо…", "Заметку…", "Новую заметку…", "Картинку…", "Рукописный лист"], "«＋ Добавить»: текст, древо или схема, новое древо, заметка, новая заметка, картинка, рукописный лист");
+	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист, источник");
+	eq(await addItems(page), ["Текст", "Древо или схему…", "Новое древо…", "Заметку…", "Новую заметку…", "Картинку…", "Рукописный лист", "Источник…"], "«＋ Добавить»: текст, древо или схема, новое древо, заметка, новая заметка, картинка, рукописный лист, источник");
 	if (full) await page.screenshot({ path: path.join(out, `b1-add-${tag}.png`) });
 	await tapAdd(page, "Древо или схему…");
 	eq(await pick(page, "путь"), "Путь воина · карта, 6", "поиск древ: имя и сколько мыслей; самой доски в списке нет");
@@ -376,7 +376,7 @@ for (const [device, theme] of run("B2") ? [["ipad", "light"], ["iphone", "dark"]
 	await createBoard(page, NAME);
 
 	// «Заметку…» — окном; ещё касание — правка прямо в окне
-	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист");
+	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист, источник");
 	await tapAdd(page, "Заметку…");
 	await pick(page, "заказы");
 	let w = await item(page, "![[Текущие заказы]]");
@@ -405,7 +405,7 @@ for (const [device, theme] of run("B2") ? [["ipad", "light"], ["iphone", "dark"]
 	check((await text(page)).includes("- ![[Текущие заказы]] %%@"), "на доске — строка вставки с местом");
 
 	// «Новую заметку…» — создаётся рядом с доской, сразу курсор в окне
-	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист");
+	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист, источник");
 	await tapAdd(page, "Новую заметку…");
 	await page.waitForSelector(".mappa-add-sheet .mappa-sheet-input");
 	await page.fill(".mappa-add-sheet .mappa-sheet-input", "Нашивки к весне");
@@ -423,7 +423,7 @@ for (const [device, theme] of run("B2") ? [["ipad", "light"], ["iphone", "dark"]
 	eq(clash, [], "новые элементы не легли друг на друга");
 
 	// «Новое древо…» — своя заметка-карта в папке карт, на доске окном
-	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист");
+	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист, источник");
 	await tapAdd(page, "Новое древо…");
 	await page.waitForSelector(".mappa-add-sheet .mappa-sheet-input");
 	await page.fill(".mappa-add-sheet .mappa-sheet-input", "Работа");
@@ -436,7 +436,7 @@ for (const [device, theme] of run("B2") ? [["ipad", "light"], ["iphone", "dark"]
 
 	// «Картинку…»
 	const chooser = page.waitForEvent("filechooser");
-	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист");
+	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист, источник");
 	await tapAdd(page, "Картинку…");
 	const fc = await chooser;
 	const png = await page.evaluate(() => {
@@ -455,7 +455,7 @@ for (const [device, theme] of run("B2") ? [["ipad", "light"], ["iphone", "dark"]
 	if (pic) check(Math.abs(pic.h / pic.w - 2 / 3) < 0.05, `картинка — в своих пропорциях (${pic.w.toFixed(0)}×${pic.h.toFixed(0)})`);
 
 	// «Текст» — печать прямо на доске; уголок — ширина текста
-	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист");
+	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист, источник");
 	await tapAdd(page, "Текст");
 	await page.keyboard.type("Учиться у древних: Аристотель, Плотин, Ямвлих", { delay: 10 });
 	await page.keyboard.press("Enter");

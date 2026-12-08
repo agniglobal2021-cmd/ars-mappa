@@ -218,6 +218,7 @@ export class Attacher {
 						// окна внутри окна — только шапкой: карта в карте в карте не рисуется
 						embedOf: (t) => p.attacher.info(t, f.path),
 						echoOf: (t, id) => p.echoText(t, id, f.path),
+						sourceOf: (l) => p.sources.info(l, f.path),
 						schemaView: () => p.schemaViewAt(f.path, m.index),
 					});
 					p.figures.add(fig);

@@ -112,6 +112,7 @@ export function mapField(plugin: MappaPlugin): Extension {
 			embedOf: (t) => plugin.attacher.info(t, sourcePath),
 			fillWindow: (b, t) => plugin.attacher.fill(b, t, sourcePath),
 			echoOf: (t, id) => plugin.echoText(t, id, sourcePath),
+			sourceOf: (l) => plugin.sources.info(l, sourcePath),
 				onOpenDoor: (t, path) => {
 					if (file) void plugin.openDoorFrom(file, index, doc, path, t);
 				},

@@ -8,7 +8,8 @@ import { LinePattern, LineWidth, Tone, sameName } from "./deco";
 import { glyph } from "./icons";
 import { InlineContext, renderInline } from "./inline";
 import { MapDoc, MapNode, isPlaced } from "./model";
-import { CanvasOptions, DoorInfo, EmbedInfo, Rect, SIZE_SCALE, doorIcon, doorOfNode, embedSize, fillEmbedEl, soleEmbed, toneVar } from "./render";
+import { CanvasOptions, DoorInfo, EmbedInfo, Rect, SIZE_SCALE, doorIcon, doorOfNode, embedSize, fillEmbedEl, soleEmbed, sourceOfNode, toneVar } from "./render";
+import { SourceInfo, SourceLink, fillSourceEl } from "./source";
 import { SArea, SItem, SLink, SNode, SchemaModel, abbrOf, commonType, fieldValue, lensesOf, membersOf, readSchema, relOf } from "./schema";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -20,6 +21,8 @@ export interface SchemaCanvasOptions extends InlineContext {
 	embedOf?: (target: string) => EmbedInfo | null;
 	fillWindow?: (body: HTMLElement, target: string) => void;
 	echoOf?: (target: string, id: string) => string | null;
+	/** источник (0.12): что за ссылкой узла — книга, место в книге, сайт */
+	sourceOf?: (link: SourceLink) => SourceInfo | null;
 	/** холст снова на экране, пересборка ждёт */
 	onShown?: () => void;
 	/** узлы построены заново */
@@ -88,6 +91,8 @@ interface NodeEntry {
 	round: boolean;
 	kind?: "window" | "picture";
 	src?: string;
+	/** источник (0.12) */
+	source?: SourceInfo | null;
 }
 
 interface AttEntry {
@@ -101,6 +106,8 @@ interface AttEntry {
 	side: 1 | -1;
 	kind?: "window" | "picture";
 	src?: string;
+	/** источник (0.12) */
+	source?: SourceInfo | null;
 	/** видно сейчас: прикреплённое к спрятанному не рисуется */
 	shown?: boolean;
 }
@@ -372,9 +379,13 @@ export class SchemaCanvas {
 		el.dataset.id = String(n.id);
 		el.dataset.kind = "node";
 		el.replaceChildren();
+		el.style.removeProperty("--mappa-src-mark");
 		e.kind = undefined;
 		e.src = undefined;
 		e.round = true;
+		// источник (0.12): книга, место в книге, сайт — карточкой, а не медальоном
+		const source = sourceOfNode(node, this.opts.sourceOf);
+		e.source = source;
 		if (n.tone) {
 			el.classList.add("has-tone");
 			el.style.setProperty("--mappa-tone", toneVar(n.tone));
@@ -390,7 +401,7 @@ export class SchemaCanvas {
 		}
 		if (node.deco.bold) el.classList.add("is-bold");
 		if (node.deco.italic) el.classList.add("is-italic");
-		if (node.deco.icon) {
+		if (node.deco.icon && !source) {
 			const g = glyph(d, node.deco.icon, 16);
 			if (g) {
 				const ic = d.createElement("span");
@@ -406,6 +417,7 @@ export class SchemaCanvas {
 			e.src = got.src;
 			e.round = false;
 		}
+		if (source) e.round = false;
 		const t = d.createElement("span");
 		t.className = "mappa-text";
 		let text = node.text;
@@ -420,7 +432,7 @@ export class SchemaCanvas {
 		}
 		const threads = !emb && !echo ? threadLinksOf(text).length : 0;
 		if (threads) text = withoutThreads(text);
-		if (emb) {
+		if (emb || source) {
 			t.classList.add("mappa-embed-src");
 			t.textContent = text;
 		} else if (echo) renderInline(t, text.replace(/\[\[|\]\]/g, ""), this.opts);
@@ -430,7 +442,8 @@ export class SchemaCanvas {
 			t.textContent = " ";
 		}
 		el.appendChild(t);
-		if (!emb && !this.isBoard) {
+		if (source) fillSourceEl(el, source);
+		if (!emb && !source && !this.isBoard) {
 			const ab = d.createElement("span");
 			ab.className = "mappa-sch-abbr";
 			ab.setAttribute("aria-hidden", "true");
@@ -466,7 +479,7 @@ export class SchemaCanvas {
 			el.appendChild(b);
 		}
 		if (n.attachments.length) el.classList.add("has-attachments");
-		el.setAttribute("aria-label", n.label || "Узел");
+		if (!source) el.setAttribute("aria-label", n.label || "Узел");
 	}
 
 	private get isBoard(): boolean {
@@ -496,7 +509,7 @@ export class SchemaCanvas {
 		e.w = e.el.offsetWidth;
 		e.h = e.el.offsetHeight;
 		// медальон: круг, пока подпись короткая; длинная — пилюля. На доске текст — прямоугольник
-		e.round = !e.kind && !this.isBoard && !e.it.node.deco.box?.w && Math.abs(e.w - e.h) < e.h * 0.9;
+		e.round = !e.kind && !e.source && !this.isBoard && !e.it.node.deco.box?.w && Math.abs(e.w - e.h) < e.h * 0.9;
 	}
 
 	/** у узла новый размер (уголок, свернули окно): перемерить его одного и разложить заново */
@@ -517,8 +530,12 @@ export class SchemaCanvas {
 		el.dataset.id = String(node.id);
 		el.dataset.kind = "att";
 		el.replaceChildren();
+		el.removeAttribute("aria-label");
+		el.style.removeProperty("--mappa-src-mark");
 		e.kind = undefined;
 		e.src = undefined;
+		const source = sourceOfNode(node, this.opts.sourceOf);
+		e.source = source;
 		const tone = toneOfOwner(e.owner);
 		el.style.setProperty("--mappa-branch", tone ? toneVar(tone) : "var(--mappa-c5)");
 		const emb = soleEmbed(node.text);
@@ -538,12 +555,13 @@ export class SchemaCanvas {
 			el.dataset.echo = `${echo.target}#^${echo.id}`;
 			text = now ?? (echo.alias || "…");
 		}
-		if (emb) {
+		if (emb || source) {
 			t.classList.add("mappa-embed-src");
 			t.textContent = text;
 		} else if (echo) renderInline(t, text.replace(/\[\[|\]\]/g, ""), this.opts);
 		else renderInline(t, withoutThreads(text) || "…", this.opts);
 		el.appendChild(t);
+		if (source) fillSourceEl(el, source);
 		if (echo) {
 			const mk = d.createElement("span");
 			mk.className = "mappa-echo-mark";
@@ -1370,9 +1388,14 @@ export class SchemaCanvas {
 	}
 
 	hasEmbeds(): boolean {
-		for (const e of this.nodes.values()) if (e.kind) return true;
-		for (const e of this.atts.values()) if (e.kind) return true;
+		for (const e of this.nodes.values()) if (e.kind || e.source) return true;
+		for (const e of this.atts.values()) if (e.kind || e.source) return true;
 		return false;
+	}
+
+	/** что за источник у узла или прикреплённого (0.12); null — не источник */
+	sourceOf(id: number): SourceInfo | null {
+		return this.nodes.get(id)?.source ?? this.atts.get(id)?.source ?? null;
 	}
 
 	kindOf(id: number): "window" | "picture" | null {

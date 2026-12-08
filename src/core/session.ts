@@ -10,6 +10,7 @@ import { MapDoc, MapNode, isPlaced } from "./model";
 import { serializeDoc } from "./parse";
 import { DoorInfo, EmbedInfo } from "./render";
 import { SchemaEditor } from "./schemaEditor";
+import { SourceInfo, SourceLink } from "./source";
 import { ThreadMode } from "./threads";
 
 /** древо, из которого дверь ведёт сюда */
@@ -100,6 +101,11 @@ export interface SessionStore<R> {
 	createMap?(from: R, name: string): Promise<string | null>;
 	/** рукописный лист (0.11): новый пустой лист; текст ссылки для ![[…]] */
 	createSheet?(from: R): Promise<string | null>;
+	// ── источники (0.12) ──
+	/** что за ссылкой мысли: книга, место в книге, сайт; null — не источник */
+	sourceOf?(link: SourceLink, from: R): SourceInfo | null;
+	/** «Прикрепить → Источник…»: текст мысли-источника; null — передумали */
+	pickSource?(from: R): Promise<string | null>;
 	// ── схема (0.7.0) ──
 	/** что было видно на схеме в прошлый раз (линза, спрятанные типы…) */
 	schemaView?(ref: R): SchemaViewPrefs | null;
@@ -126,6 +132,10 @@ export interface SessionHost<R> {
 	onOpenEmbed?(target: string, from: R): void;
 	/** рукописный лист во весь экран (0.11) */
 	onOpenSheet?(target: string, from: R): void;
+	/** источник (0.12): книга с места чтения или на месте, страница сайта */
+	onOpenSource?(link: SourceLink, info: SourceInfo, from: R): void;
+	/** источник: карточка книги, конспект картой */
+	onSourceAction?(action: "card" | "outline", link: SourceLink, info: SourceInfo, from: R): void;
 	/** «Карты» (⌂): на дашборд со всеми картами (0.6.4) */
 	onHome?(from: R): void;
 }
@@ -386,6 +396,10 @@ export class MapSession<R> {
 			onOpenEmbed: this.host.onOpenEmbed ? (t) => this.host.onOpenEmbed!(t, ref) : undefined,
 			onOpenSheet: this.host.onOpenSheet ? (t) => this.host.onOpenSheet!(t, ref) : undefined,
 			createSheet: store.createSheet ? () => store.createSheet!(ref) : undefined,
+			sourceOf: store.sourceOf ? (l) => store.sourceOf!(l, ref) : undefined,
+			pickSource: store.pickSource ? () => store.pickSource!(ref) : undefined,
+			onOpenSource: this.host.onOpenSource ? (l, i) => this.host.onOpenSource!(l, i, ref) : undefined,
+			onSourceAction: this.host.onSourceAction ? (a, l, i) => this.host.onSourceAction!(a, l, i, ref) : undefined,
 			pickNote: store.pickNote ? () => store.pickNote!(ref) : undefined,
 			createNote: store.createNote ? (name) => store.createNote!(ref, name) : undefined,
 			pickImage: store.pickImage ? () => store.pickImage!(ref) : undefined,

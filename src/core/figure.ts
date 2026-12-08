@@ -7,6 +7,7 @@ import { MapDoc, isPlaced, kindName } from "./model";
 import { SchemaViewPrefs } from "./editor";
 import { DoorInfo, EmbedInfo, MapCanvas } from "./render";
 import { SchemaCanvas } from "./schemaCanvas";
+import { SourceInfo, SourceLink } from "./source";
 
 export interface FigureHost {
 	/** открыть правку во весь экран */
@@ -22,6 +23,8 @@ export interface FigureHost {
 	fillWindow?(body: HTMLElement, target: string): void;
 	/** двойник [[Карта#^id|…]]: нынешний текст подлинника (0.6.4) */
 	echoOf?(target: string, id: string): string | null;
+	/** источник (0.12): что за ссылкой мысли */
+	sourceOf?(link: SourceLink): SourceInfo | null;
 	/** войти в древо за дверью; path — где дверь на этой карте */
 	onOpenDoor?(target: string, path: number[]): void;
 	/** «Сохранить картинкой»: PNG карты */
@@ -94,6 +97,7 @@ export class MapFigure {
 			embedOf: host.embedOf ? (t) => host.embedOf!(t) : undefined,
 			fillWindow: host.fillWindow ? (b, t) => host.fillWindow!(b, t) : undefined,
 			echoOf: host.echoOf ? (t, id) => host.echoOf!(t, id) : undefined,
+			sourceOf: host.sourceOf ? (l) => host.sourceOf!(l) : undefined,
 			prefs: host.schemaView ? () => host.schemaView!() : undefined,
 		};
 		// схема (0.7.0) — свой холст: узлы на своих местах

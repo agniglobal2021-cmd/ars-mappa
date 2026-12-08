@@ -7,6 +7,7 @@ import { glyph } from "./icons";
 import { InlineContext, renderInline, wikilinksOf } from "./inline";
 import { BACK, LNode, LayoutResult, colIndent, layoutMap } from "./layout";
 import { DocKind, MapDoc, MapNode, kindName } from "./model";
+import { SOURCE_STYLE, SourceInfo, SourceLink, fallbackInfo, fillSourceEl, soleSource } from "./source";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const BRANCH_COLORS = 6;
@@ -34,6 +35,8 @@ export interface CanvasOptions extends InlineContext {
 	fillWindow?: (body: HTMLElement, target: string) => void;
 	/** двойник [[Карта#^id|…]]: нынешний текст подлинника; null — подлинник не нашёлся (0.6.4) */
 	echoOf?: (target: string, id: string) => string | null;
+	/** источник (0.12): что за ссылкой мысли — книга, место в книге, сайт; null — не источник */
+	sourceOf?: (link: SourceLink) => SourceInfo | null;
 	/** карточки построены заново (для слоя нитей) */
 	onBuilt?: () => void;
 	/** карточки встали на места */
@@ -281,6 +284,16 @@ interface Entry {
 	kind?: "window" | "picture";
 	/** адрес картинки — пропорции берутся по нему */
 	src?: string;
+	/** мысль-источник (0.12): что за её ссылкой; null — обычная мысль, undefined — ещё не смотрели */
+	source?: SourceInfo | null;
+}
+
+/** источник мысли (0.12): что за ссылкой, если весь текст — ссылка на книгу, место в книге или сайт */
+export function sourceOfNode(node: MapNode, sourceOf: CanvasOptions["sourceOf"]): SourceInfo | null {
+	if (node.isRoot || node.isNote) return null;
+	const link = soleSource(node.text);
+	if (!link) return null;
+	return sourceOf?.(link) ?? fallbackInfo(link);
 }
 
 /** сколько первых веток вложенного древа показывает приоткрытая дверь и как гаснет хвост */
@@ -691,10 +704,13 @@ export class MapCanvas {
 		return false;
 	}
 
-	/** как выглядит мысль: стиль и своё оформление */
+	/** как выглядит мысль: стиль и своё оформление. Источник без своего стиля — в стиле «Источник» (0.12) */
 	lookOf(node: MapNode, peek = !!this.entries.get(node.id)?.peek): Look {
+		const e = this.entries.get(node.id);
+		const source = e && e.node === node && e.source !== undefined ? e.source : sourceOfNode(node, this.opts.sourceOf);
+		const deco = source && !node.deco.style ? { ...node.deco, style: SOURCE_STYLE } : node.deco;
 		// у приоткрытого древа свои стили — те, что в его заметке
-		return resolveLook(node.deco, peek && this.peek ? this.peek.styles : this.styles);
+		return resolveLook(deco, peek && this.peek ? this.peek.styles : this.styles);
 	}
 
 	private fill(el: HTMLElement, node: MapNode) {
@@ -703,7 +719,11 @@ export class MapCanvas {
 		el.dataset.id = String(node.id);
 		el.dataset.depth = String(depth);
 		const entry = this.entries.get(node.id);
+		// источник (0.12): что за ссылкой мысли — до вида, вид от него зависит
+		const source = sourceOfNode(node, this.opts.sourceOf);
+		if (entry) entry.source = source;
 		el.style.setProperty("--mappa-branch", entry?.branch || branchColor(node));
+		el.style.removeProperty("--mappa-src-mark");
 		const look = this.lookOf(node);
 		this.applyLook(el, look, node);
 		if (depth === 0 && this.doc?.virtual) el.classList.add("is-virtual");
@@ -721,7 +741,8 @@ export class MapCanvas {
 			c.dataset.task = node.task;
 			el.appendChild(c);
 		}
-		if (look.icon) {
+		// у источника свой знак — обложка, закладка или шар; значок стиля ему не нужен
+		if (look.icon && !source) {
 			const g = glyph(d, look.icon, 16);
 			if (g) {
 				const ic = d.createElement("span");
@@ -753,8 +774,8 @@ export class MapCanvas {
 		// нити: ссылки [[…|✦]] не видны, на карточке — звёздочка
 		const threads = !emb && !echo ? threadLinksOf(text).length : 0;
 		if (threads) text = withoutThreads(text);
-		if (emb) {
-			// строка вставки — только для правки («Изменить»); видно окно или картинку
+		if (emb || source) {
+			// строка вставки или ссылка источника — только для правки («Изменить»); видно окно, картинку, источник
 			t.classList.add("mappa-embed-src");
 			t.textContent = text;
 		} else if (echo) renderInline(t, text.replace(/\[\[|\]\]/g, ""), this.opts);
@@ -774,6 +795,8 @@ export class MapCanvas {
 			}
 		}
 		el.appendChild(t);
+		if (source) fillSourceEl(el, source);
+		else if (!emb) el.removeAttribute("aria-label");
 		if (threads) {
 			const m = d.createElement("span");
 			m.className = "mappa-thread-mark";
@@ -917,10 +940,15 @@ export class MapCanvas {
 		}
 	}
 
-	/** есть ли на карте окна заметок или картинки */
+	/** есть ли на карте окна заметок, картинки или источники (их перерисовывают, когда меняются заметки) */
 	hasEmbeds(): boolean {
-		for (const e of this.entries.values()) if (e.kind) return true;
+		for (const e of this.entries.values()) if (e.kind || e.source) return true;
 		return false;
+	}
+
+	/** что за источник у карточки (0.12); null — не источник */
+	sourceOf(id: number): SourceInfo | null {
+		return this.entries.get(id)?.source ?? null;
 	}
 
 	/** что за карточка: окно заметки, картинка или обычная мысль */

@@ -92,6 +92,7 @@ export function registerReading(plugin: MappaPlugin) {
 			embedOf: (t) => plugin.attacher.info(t, ctx.sourcePath),
 			fillWindow: (b, t) => plugin.attacher.fill(b, t, ctx.sourcePath),
 			echoOf: (t, id) => plugin.echoText(t, id, ctx.sourcePath),
+			sourceOf: (l) => plugin.sources.info(l, ctx.sourcePath),
 			schemaView: () => plugin.schemaViewAt(ctx.sourcePath, block.index),
 			onOpenDoor: (t, path) => {
 				if (file instanceof TFile) void plugin.openDoorFrom(file, block.index, doc, path, t);

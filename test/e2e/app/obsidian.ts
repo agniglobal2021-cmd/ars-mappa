@@ -346,15 +346,32 @@ class MetadataCache extends Events {
 		const same = this.vault.getMarkdownFiles().filter((f) => f.basename === file.basename);
 		return same.length > 1 ? file.path.replace(/\.md$/, "") : file.basename;
 	}
-	/** свойства заметки (0.7.2: вид окна выбирает по ним); без свойств — как раньше, null */
+	/** свойства заметки (0.7.2: вид окна выбирает по ним); без свойств — как раньше, null.
+	 *  Простой YAML, как его пишет Obsidian: строки (в кавычках и без), числа, списки строк (0.12: карточки книг) */
 	getFileCache(f?: TFile) {
 		const text = f ? this.vault.data.get(f.path) : undefined;
 		const m = text ? /^---\n([\s\S]*?)\n---/.exec(text) : null;
 		if (!m) return null;
-		const frontmatter: Record<string, string> = {};
+		const frontmatter: Record<string, unknown> = {};
+		const un = (v: string): unknown => {
+			const t = v.trim();
+			if (/^".*"$/.test(t)) return JSON.parse(t);
+			if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+			return t;
+		};
+		let key = "";
 		for (const line of m[1].split("\n")) {
-			const kv = /^([^:]+):\s*(.*)$/.exec(line);
-			if (kv) frontmatter[kv[1].trim()] = kv[2].trim();
+			const item = /^\s+-\s+(.*)$/.exec(line);
+			if (item && key) {
+				if (!Array.isArray(frontmatter[key])) frontmatter[key] = [];
+				(frontmatter[key] as unknown[]).push(un(item[1]));
+				continue;
+			}
+			const kv = /^([^\s:][^:]*):\s*(.*)$/.exec(line);
+			if (kv) {
+				key = kv[1].trim();
+				frontmatter[key] = kv[2].trim() === "" ? null : un(kv[2]);
+			}
 		}
 		return { frontmatter };
 	}
@@ -856,10 +873,20 @@ export class App {
 		getPluginById: (id: string) =>
 			id === "daily-notes" ? { instance: { options: { folder: "04 Personal/Daily Notes", format: "DD MMMM YYYY", template: "06 Other/Templates/Шаблон ежедневной заметки" } } } : null,
 	};
+	/** сторонние плагины: стенд кладёт свои в window.__plugins (0.12: Читальня — ars-reader) */
+	plugins = {
+		getPlugin: (id: string) => ((window as unknown as { __plugins?: Record<string, unknown> }).__plugins ?? {})[id] ?? null,
+	};
 	constructor() {
 		this.workspace = new Workspace(this);
 		this.viewRegistry.set("markdown", (leaf) => new MarkdownView(leaf));
 		this.viewRegistry.set("image", (leaf) => new ImageView(leaf));
+		// свойства заметки разобраны заново — как «changed» у Obsidian, чуть позже записи
+		const changed = (f: TAbstractFile) => {
+			if (f instanceof TFile && f.extension === "md") window.setTimeout(() => this.metadataCache.trigger("changed", f), 0);
+		};
+		this.vault.on("modify", changed);
+		this.vault.on("create", changed);
 	}
 }
 

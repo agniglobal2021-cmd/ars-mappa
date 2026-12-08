@@ -44,6 +44,7 @@ import {
 } from "./schema";
 import { DEFAULT_VIEW, SchemaCanvas, SchemaView, detailAt, viewFor } from "./schemaCanvas";
 import { RelType, findRelType } from "./schemaFormat";
+import { SourceInfo, soleSource, sourceHint, sourceOpenLabel } from "./source";
 import { THREAD_MODES, THREAD_MODE_LABEL, ThreadLayer } from "./threads";
 
 export type SchemaMode = "look" | "select" | "link" | "area";
@@ -215,6 +216,7 @@ export class SchemaEditor implements MapEditorLike {
 			embedOf: host.embedOf ? (t) => host.embedOf!(t) : undefined,
 			fillWindow: host.fillWindow ? (b, t) => host.fillWindow!(b, t) : undefined,
 			echoOf: host.echoOf ? (t, id) => host.echoOf!(t, id) : undefined,
+			sourceOf: host.sourceOf ? (l) => host.sourceOf!(l) : undefined,
 			onShown: () => this.catchUp(),
 			onBuilt: () => {
 				this.threadsDirty = true;
@@ -296,7 +298,7 @@ export class SchemaEditor implements MapEditorLike {
 		const add = (key: string, label: string, title: string, fn: () => void, cls = "") => {
 			this.buttons[key] = this.button(this.actions, label, `mappa-btn mappa-sch-act ${cls}`.trim(), fn, title);
 		};
-		if (this.board) add("add", "＋ Добавить", "Текст, древо или схему, заметку, картинку, рукописный лист", () => this.openAddSheet());
+		if (this.board) add("add", "＋ Добавить", "Текст, древо или схему, заметку, картинку, рукописный лист, источник", () => this.openAddSheet());
 		else add("add", "+ Узел", "Новый узел посередине экрана", () => this.addNodeHere());
 		// на доске текст правят касанием выбранного (и «Свойства» → «Править текст»): внизу места на iPhone мало
 		if (!this.board) add("edit", "Подпись", "Править подпись", () => this.editPrimary());
@@ -654,6 +656,10 @@ export class SchemaEditor implements MapEditorLike {
 		if (this.resizing) return this.canvas.kindOf(this.resizing.id) ? "Тяни — размер. Двойное касание уголка — обычный размер" : "Тяни — ширина текста. Двойное касание уголка — ширина сама";
 		if (this.pick) return "Выбери тип связи";
 		const area = it && "kind" in it && it.kind === "area" ? it : null;
+		// источник (0.12): ещё касание — открыть
+		const srcId = att?.id ?? (it && "kind" in it && it.kind === "node" ? it.id : null);
+		const src = srcId !== null && (this.mode === "look" || this.mode === "select") && this.multi.size <= 1 ? this.canvas.sourceOf(srcId) : null;
+		if (src) return sourceHint(src).replace("«⋯»", "«Свойства»");
 		if (this.board && this.mode === "look") {
 			if (att) return "Прикреплённое: ещё касание — открыть";
 			if (it) return "Ещё касание — открыть: древо — войти, окно заметки — писать в нём. Долгое касание — «Свойства»";
@@ -1181,11 +1187,82 @@ export class SchemaEditor implements MapEditorLike {
 		if (h.createNote) item("Новую заметку…", "Новая пустая заметка — окном на доске", () => ask("Имя заметки", "Заметка появится рядом с доской и встанет на неё окном — сразу писать.", (n) => h.createNote!(n), true));
 		if (h.pickImage) item("Картинку…", "Из «Фото» или «Файлов»", () => void this.addEmbed(h.pickImage!()));
 		if (h.createSheet && h.onOpenSheet) item("Рукописный лист", "Лист для Apple Pencil — окном на доске, сразу во весь экран", () => void this.addEmbed(h.createSheet!(), false, true));
+		// источник (0.12): книга, цитата или закладка Читальни, сайт
+		if (h.pickSource) item("Источник…", "Книга, цитата или закладка из Читальни, сайт", () => void this.addSource());
 		box.appendChild(list);
 		this.sheetEl = box;
 		this.adding = true;
 		this.el.appendChild(box);
 		this.el.classList.add("has-sheet");
+	}
+
+	/** источник на доску (0.12): посередине экрана (рядом, если там занято) */
+	private async addSource() {
+		let text: string | null = null;
+		try {
+			text = (await this.host.pickSource?.()) ?? null;
+		} catch (err) {
+			console.error("Mappa: источник", err);
+			this.flash("Не вышло добавить");
+			return;
+		}
+		if (!text || this.destroyed) return this.dropKeyProxy();
+		this.closeSheet();
+		if (this.mode === "look") this.setMode("select");
+		const r = this.viewport.getBoundingClientRect();
+		const c = this.toStage(r.left + this.viewport.clientWidth / 2, r.top + this.viewport.clientHeight / 2);
+		const s = this.canvas.toSchema(c.x, c.y);
+		let id = -1;
+		this.edit(() => {
+			const p = this.freeSpot(s.x, s.y, { w: 250, h: 96 });
+			id = addNode(this.doc, text!, p.x, p.y).id;
+		}, false);
+		this.dropKeyProxy();
+		if (id < 0 || !this.doc.find(id)) return;
+		this.select(id);
+		this.ensureVisible(id);
+		this.flash("Источник на доске. Ещё касание — открыть");
+	}
+
+	/** источник (0.12): книга с места чтения, книга на этом месте или страница сайта */
+	private openSource(id: number): boolean {
+		const n = this.doc.find(id);
+		const info = this.canvas.sourceOf(id);
+		const link = n && info ? soleSource(n.text) : null;
+		if (!info || !link || !this.host.onOpenSource) return false;
+		this.flush();
+		this.host.onOpenSource(link, info);
+		return true;
+	}
+
+	/** источник в листе свойств: открыть, карточка книги, конспект картой */
+	private renderSourceActions(box: HTMLElement, node: MapNode, info: SourceInfo) {
+		const link = soleSource(node.text);
+		if (!link) return;
+		const row = el(box.ownerDocument, "div", "mappa-sheet-attach mappa-src-actions");
+		const act = (label: string, title: string, fn: () => void) => this.button(row, label, "mappa-btn mappa-sheet-item", fn, title);
+		if (this.host.onOpenSource)
+			act(sourceOpenLabel(info), "Открыть то, на что ссылается источник", () => {
+				this.closeSheet();
+				this.openSource(node.id);
+			});
+		if (info.kind !== "web" && info.card && this.host.onSourceAction) {
+			act("Карточка книги", "Заметка Читальни об этой книге", () => {
+				this.closeSheet();
+				this.flush();
+				this.host.onSourceAction!("card", link, info);
+			});
+			act("Конспект картой", "Главы — ветки, пункты скелета — глубже", () => {
+				this.closeSheet();
+				this.flush();
+				this.host.onSourceAction!("outline", link, info);
+			});
+		}
+		act("Изменить ссылку", "Править ссылку источника", () => {
+			this.closeSheet();
+			this.startEdit(node);
+		});
+		box.appendChild(row);
 	}
 
 	/** поставить вставку ![[…]] посередине экрана (рядом, если там занято) и выбрать её.
@@ -1747,7 +1824,8 @@ export class SchemaEditor implements MapEditorLike {
 			}
 			if (this.mode === "select" && (hit.kind === "node" || hit.kind === "att")) {
 				const n = this.doc.find(hit.id);
-				if (n && !soleEmbed(n.text)) return this.startEdit(n);
+				// источник (0.12) и в «Выборе» открывается; ссылку правит «Изменить ссылку»
+				if (n && !soleEmbed(n.text) && !this.canvas.sourceOf(hit.id)) return this.startEdit(n);
 			}
 			if (this.openThing(hit.id)) return;
 			if (hit.kind !== "att") return this.openPane("item");
@@ -1794,6 +1872,8 @@ export class SchemaEditor implements MapEditorLike {
 				return true;
 			}
 		}
+		// источник (0.12): книга, место в книге, страница
+		if (this.openSource(id)) return true;
 		return false;
 	}
 
@@ -3000,7 +3080,7 @@ export class SchemaEditor implements MapEditorLike {
 	/** «Прикрепить»: заметку, новую заметку, картинку — на поля, нитью к этому */
 	private renderAttachRow(box: HTMLElement, owner: MapNode) {
 		const h = this.host;
-		if (!h.pickNote && !h.createNote && !h.pickImage && !h.createSheet) return;
+		if (!h.pickNote && !h.createNote && !h.pickImage && !h.createSheet && !h.pickSource) return;
 		this.label(box, "Прикрепить");
 		const row = el(box.ownerDocument, "div", "mappa-sheet-attach");
 		if (h.pickNote) this.button(row, "Заметку…", "mappa-btn mappa-sheet-item", () => void this.attachFrom(owner, h.pickNote!()), "Заметка из хранилища — окном на полях");
@@ -3012,7 +3092,30 @@ export class SchemaEditor implements MapEditorLike {
 		if (h.pickImage) this.button(row, "Картинку…", "mappa-btn mappa-sheet-item", () => void this.attachFrom(owner, h.pickImage!()), "Картинка из «Фото» или «Файлов»");
 		if (h.createSheet && h.onOpenSheet)
 			this.button(row, "Рукописный лист", "mappa-btn mappa-sheet-item", () => void this.attachFrom(owner, h.createSheet!(), true), "Новый лист для Apple Pencil — сразу во весь экран");
+		// источник (0.12): на поля, как прикреплённая мысль
+		if (h.pickSource) this.button(row, "Источник…", "mappa-btn mappa-sheet-item", () => void this.attachSource(owner), "Книга, цитата или закладка Читальни, сайт — на поля");
 		box.appendChild(row);
+	}
+
+	private async attachSource(owner: MapNode) {
+		let text: string | null = null;
+		try {
+			text = (await this.host.pickSource?.()) ?? null;
+		} catch (err) {
+			console.error("Mappa: источник", err);
+			this.flash("Не вышло прикрепить");
+			return;
+		}
+		if (!text || this.destroyed || !this.doc.find(owner.id)) return;
+		const id = owner.id;
+		this.edit(() => {
+			attachTo(this.doc.find(id)!, text!);
+		});
+		this.view.attachments = true;
+		this.canvas.setView({ attachments: true });
+		this.select(id);
+		this.openPane("item");
+		this.flash("Источник прикреплён");
 	}
 
 	private async attachFrom(owner: MapNode, pick: Promise<string | null>, sheet = false) {
@@ -3121,7 +3224,11 @@ export class SchemaEditor implements MapEditorLike {
 		const name = emb ? emb.target.split("/").pop()!.replace(/\.md$/i, "") : "";
 		const row = el(box.ownerDocument, "div", "mappa-sheet-attach");
 		const act = (label: string, title: string, fn: () => void) => this.button(row, label, "mappa-btn mappa-sheet-item", fn, title);
-		if (card?.dataset.door && this.host.onOpenDoor) {
+		const source = this.canvas.sourceOf(n.id);
+		if (source) {
+			this.note(box, sourceHint(source));
+			this.renderSourceActions(box, n.node, source);
+		} else if (card?.dataset.door && this.host.onOpenDoor) {
 			const door = card.dataset.door;
 			this.note(box, `${card.classList.contains("is-mapwin") ? kindName((card.dataset.map as "map" | "schema" | "board") || "map") : "Древо"} «${name || plainText(n.node.text)}» — живым окном на доске.`);
 			act("Войти", "На весь экран; «Выше» — назад на доску", () => {
@@ -3167,6 +3274,8 @@ export class SchemaEditor implements MapEditorLike {
 		if (this.board) return this.renderBoardItem(box, n);
 		const d = box.ownerDocument;
 		const m = this.model;
+		const source = this.canvas.sourceOf(n.id);
+		if (source) this.renderSourceActions(box, n.node, source);
 		// тип
 		this.label(box, "Тип");
 		const types = this.chips(box);
@@ -3568,6 +3677,20 @@ export class SchemaEditor implements MapEditorLike {
 	private renderAttPane(box: HTMLElement, n: MapNode) {
 		const owner = this.ownerItemOf(n);
 		if (owner) this.note(box, `Прикреплено к «${"owner" in owner ? this.linkTitle(owner) : owner.label}»`);
+		const source = this.canvas.sourceOf(n.id);
+		if (source) {
+			this.renderSourceActions(box, n, source);
+			const row = el(box.ownerDocument, "div", "mappa-sheet-row mappa-sheet-confirm");
+			this.button(row, "Убрать", "mappa-btn mod-warning", () => {
+				this.edit(() => {
+					n.parent!.children = n.parent!.children.filter((c) => c !== n);
+				}, false);
+				this.select(null);
+				this.flash("Убрано с полей. «Отменить» вернёт");
+			});
+			box.appendChild(row);
+			return;
+		}
 		const row = el(box.ownerDocument, "div", "mappa-sheet-row mappa-sheet-confirm");
 		this.button(row, "Открыть", "mappa-btn mod-cta", () => {
 			if (!this.openThing(n.id)) this.flash("Открывать нечего — это просто мысль");

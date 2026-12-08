@@ -27,6 +27,7 @@ import { Camera, SchemaViewPrefs } from "./core/editor";
 import { blankTemplate, familyTemplate, sefirotTemplate } from "./core/schemaTemplate";
 import { SchemaChooser } from "./obsidian/schemaChooser";
 import { Sheets } from "./obsidian/sheets";
+import { Sources } from "./obsidian/sources";
 import { DEFAULT_SHEET_PREFS, SheetPrefs } from "./core/sheetEditor";
 import { BoardNamer } from "./obsidian/boardNamer";
 import { MapFigure } from "./core/figure";
@@ -37,6 +38,7 @@ import { plainText, sanitizeFileName } from "./core/inline";
 import { MapDoc, MapNode, isPlaced, kindName } from "./core/model";
 import { BOARD_MARKER_TEXT, FORMAT_VERSION, MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, serializeDoc, splitLines } from "./core/parse";
 import { DoorInfo } from "./core/render";
+import { SourceLink } from "./core/source";
 import { Entrance, MapSession, ParentFrame } from "./core/session";
 import { blockLinksOf, threadLinksOf } from "./core/binding";
 import { Binder, NodePicker } from "./obsidian/binder";
@@ -57,7 +59,8 @@ import { MapModal, MapModalOptions, freePath } from "./obsidian/modal";
 import { registerReading } from "./obsidian/reading";
 import { ImportReport } from "./obsidian/importReport";
 import { StyleGuard } from "./obsidian/styleGuard";
-import { MapTarget, recentWrites } from "./obsidian/target";
+import { MapTarget, OutlineTarget, recentWrites } from "./obsidian/target";
+import { outlineShape } from "./core/outline";
 import STYLES from "../styles.css";
 
 interface MappaSettings {
@@ -159,6 +162,8 @@ export default class MappaPlugin extends Plugin {
 	readonly merger = new Merger(this);
 	/** рукописные листы (0.11): какие SVG — листы, запись со слиянием, лист во весь экран */
 	readonly sheets = new Sheets(this);
+	/** источники (0.12): книги Читальни, места в книгах, сайты */
+	readonly sources = new Sources(this);
 	/** окна заметок и картинки на карте, «Прикрепить» (0.6.3) */
 	readonly attacher = new Attacher(this);
 	/** открытый вход для других плагинов (0.7.2): `app.plugins.plugins["ars-mappa"].api` */
@@ -288,6 +293,19 @@ export default class MappaPlugin extends Plugin {
 				return true;
 			},
 		});
+		// конспект книги картой (0.12): из конспекта, карточки книги или открытой книги
+		this.addCommand({
+			id: "outline-map",
+			name: "Конспект картой",
+			icon: "mappa",
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				const outline = file ? this.sources.outlineFor(file) : null;
+				if (!outline) return false;
+				if (!checking) void this.openOutlineMap(outline);
+				return true;
+			},
+		});
 		this.addCommand({
 			id: "repair-links",
 			name: "Починить ссылки на узлы",
@@ -356,6 +374,15 @@ export default class MappaPlugin extends Plugin {
 							}),
 					);
 				}
+				// конспект или карточка книги (0.12): конспект картой
+				const outline = file instanceof TFile ? this.sources.outlineFor(file) : null;
+				if (outline)
+					menu.addItem((i) =>
+						i
+							.setTitle("Конспект картой")
+							.setIcon("mappa")
+							.onClick(() => void this.openOutlineMap(outline)),
+					);
 				if (file instanceof TFile && file.extension === "md" && !this.isDashboardPath(file.path)) {
 					menu.addItem((i) =>
 						i
@@ -394,15 +421,19 @@ export default class MappaPlugin extends Plugin {
 			}),
 		);
 		this.registerEvent(this.app.vault.on("create", (f) => f instanceof TFile && this.embedsChanged(f.path, true)));
+		// карточка книги поменялась (полка, прогресс, выделения) — источники на картах перерисуются (0.12)
+		this.registerEvent(this.app.metadataCache.on("changed", (f) => this.sources.metadataChanged(f)));
 		this.registerEvent(
 			this.app.vault.on("delete", (f) => {
 				this.embedsChanged(f.path, true);
 				this.sheets.moved(f.path, null);
+				this.sources.moved(f.path);
 			}),
 		);
 		this.registerEvent(
 			this.app.vault.on("rename", (f, old) => {
 				this.sheets.moved(old, f.path);
+				this.sources.moved(old);
 				this.embedsChanged(old, true);
 				this.memoryMoved(old, f.path);
 			}),
@@ -638,8 +669,48 @@ export default class MappaPlugin extends Plugin {
 		return !!this.app.metadataCache.getFirstLinkpathDest(path, sourcePath);
 	}
 
+	/** карточка книги источника — во вкладке (0.12) */
+	async openSourceCard(link: SourceLink, sourcePath: string) {
+		const card = this.sources.cardOf(link, sourcePath);
+		if (!card) {
+			new Notice("Mappa: карточки этой книги нет в хранилище");
+			return;
+		}
+		await this.app.workspace.getLeaf(false).openFile(card);
+	}
+
+	/** конспект книги источника — картой поверх всего (0.12) */
+	async openOutlineOf(link: SourceLink, sourcePath: string) {
+		const card = this.sources.cardOf(link, sourcePath);
+		const outline = card ? this.sources.outlineOf(card) : null;
+		if (!outline) {
+			new Notice(card ? "Mappa: у этой книги ещё нет конспекта — он появится, когда начнёшь его в Читальне" : "Mappa: карточки этой книги нет в хранилище");
+			return;
+		}
+		await this.openOutlineMap(outline);
+	}
+
+	/** конспект картой: заметка конспекта — главы ветками, пункты глубже (0.12). Поверх всего, «Готово» — назад */
+	async openOutlineMap(file: TFile) {
+		const target = new OutlineTarget(this.app, file, this.sources.outlineTitle(file));
+		const text = await target.read();
+		if (text === null) return;
+		const shape = outlineShape(text);
+		const doc = shape.problem ? null : target.parse(text);
+		if (!doc) {
+			// абзац, заголовок поглубже, цитата — карта записала бы их не так: конспект правят в заметке
+			const at = shape.problem?.line ?? 0;
+			new Notice(`Mappa: в конспекте есть текст не списком (строка ${at + 1}) — картой его не записать без потерь. Открываю конспект на этой строке`, 9000);
+			await this.app.workspace.getLeaf(false).openFile(file, { eState: { line: at } });
+			return;
+		}
+		new MapModal(this, doc, target, {}).open();
+	}
+
 	openLink(href: string, internal: boolean, sourcePath: string) {
 		if (!internal) {
+			// ссылка Читальни на место в книге — книга сразу, без выхода в систему и обратно (0.12)
+			if (this.sources.openPlaceUri(href)) return;
 			window.open(href, "_blank");
 			return;
 		}

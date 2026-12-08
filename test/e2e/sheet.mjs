@@ -158,7 +158,7 @@ for (const [device, theme] of run("K1") ? [["ipad", "light"], ["iphone", "dark"]
 	await page.evaluate(async (p) => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath(p)), BOARD);
 	await page.waitForSelector(".mappa-map-view .mappa-sch-editor.is-board", { timeout: 3000 });
 	await settle(page, 300);
-	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист");
+	await tapButton(page, "Текст, древо или схему, заметку, картинку, рукописный лист, источник");
 	const items = await page.evaluate(() => [...document.querySelectorAll(".mappa-map-view .mappa-add-item")].map((b) => b.firstChild.textContent));
 	check(items.includes("Рукописный лист"), `в «＋ Добавить» — «Рукописный лист» (${JSON.stringify(items)})`);
 	await tap(page, await page.evaluate(() => {

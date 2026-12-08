@@ -7,11 +7,11 @@ import { sanitizeFileName } from "../core/inline";
 import { MapDoc, MapNode } from "../core/model";
 import { GraftResult } from "../core/graft";
 import { MergeConflict, merge3 } from "../core/merge3";
-import { replaceMapBlock, serializeDoc } from "../core/parse";
 import { MapSession, ParentFrame, SaveResult, SessionStore } from "../core/session";
+import { SourceLink } from "../core/source";
 import { ThreadMode } from "../core/threads";
 import type MappaPlugin from "../main";
-import { MapTarget } from "./target";
+import { MapTarget, OutlineTarget } from "./target";
 
 export interface MapModalOptions extends EditorOptions {
 	/** карта только что создана кнопкой «Новая карта» */
@@ -36,7 +36,12 @@ export class VaultStore implements SessionStore<MapTarget> {
 	async load(ref: MapTarget): Promise<MapDoc | null> {
 		const text = await ref.read();
 		if (text === null || !ref.file) return null;
-		return this.plugin.parseMap(ref.file, ref.index, text);
+		return this.parse(ref, ref.file, text);
+	}
+
+	/** карта из текста заметки: конспект (0.12) — своим разбором */
+	private parse(ref: MapTarget, file: TFile, text: string): MapDoc | null {
+		return ref instanceof OutlineTarget ? ref.parse(text) : this.plugin.parseMap(file, ref.index, text);
 	}
 
 	/** записать карту. base — карта, какой её знала правка (0.9): если заметку за это время поменяли снаружи
@@ -45,7 +50,7 @@ export class VaultStore implements SessionStore<MapTarget> {
 		if (!ref.file) await this.fileReady;
 		const file = ref.file;
 		if (!file) return { ok: false };
-		const ours = serializeDoc(doc);
+		const ours = ref.docLines(doc);
 		let merged = false;
 		let conflicts: MergeConflict[] = [];
 		const ok = await ref.write(
@@ -53,15 +58,15 @@ export class VaultStore implements SessionStore<MapTarget> {
 			base
 				? (cur, text) => {
 						if (same(cur, ours) || same(cur, base)) return ours;
-						const theirsDoc = this.plugin.parseMap(file, ref.index, text);
+						const theirsDoc = this.parse(ref, file, text);
 						if (!theirsDoc) return ours;
-						const theirs = serializeDoc(theirsDoc);
+						const theirs = ref.docLines(theirsDoc);
 						if (same(theirs, base) || same(theirs, ours)) return ours;
 						const m = merge3(base, ours, theirs);
 						// слитые строки — снова через карту: тот же вид, что пишет правка
-						const next = replaceMapBlock(text, ref.index, m.lines);
-						const back = next !== null ? this.plugin.parseMap(file, ref.index, next) : null;
-						const out = back ? serializeDoc(back) : m.lines;
+						const next = ref.withLines(text, m.lines);
+						const back = next !== null ? this.parse(ref, file, next) : null;
+						const out = back ? ref.docLines(back) : m.lines;
 						merged = !same(out, ours);
 						conflicts = m.conflicts;
 						return out;
@@ -219,6 +224,16 @@ export class VaultStore implements SessionStore<MapTarget> {
 		return this.plugin.sheets.create(from.file?.path ?? "");
 	}
 
+	// ── источники (0.12) ──
+
+	sourceOf(link: SourceLink, from: MapTarget) {
+		return this.plugin.sources.info(link, from.file?.path ?? "");
+	}
+
+	pickSource(from: MapTarget) {
+		return this.plugin.sources.pick(from.file?.path ?? "");
+	}
+
 	unMerge(token: string) {
 		void this.plugin.merger.undo(token);
 	}
@@ -238,7 +253,8 @@ export class VaultStore implements SessionStore<MapTarget> {
 	}
 
 	opened(from: MapTarget) {
-		if (from.file) this.plugin.noteOpened(from.file.path, from.index);
+		// конспект картой (0.12) — не карта дашборда: в «Недавние» не попадает
+		if (from.file && !(from instanceof OutlineTarget)) this.plugin.noteOpened(from.file.path, from.index);
 	}
 
 	helpOnce(topic?: "board") {
@@ -326,6 +342,24 @@ export class MapModal extends Modal {
 			},
 			// рукописный лист — во весь экран поверх этого окна
 			onOpenSheet: (target, ref) => void m.plugin.sheets.openEditor(target, ref.file?.path ?? ""),
+			// источник (0.12): книга или страница — правка закрывается, книга открывается вкладкой
+			onOpenSource: (link, _info, ref) => {
+				m.closedBy = { kind: "link" };
+				const saved = m.session?.close() ?? Promise.resolve();
+				this.close();
+				void saved.then(() => m.plugin.sources.open(link, ref.file?.path ?? ""));
+			},
+			// карточка книги — вкладкой (правка закрывается); конспект картой — поверх этого окна
+			onSourceAction: (action, link, _info, ref) => {
+				if (action === "outline") {
+					void m.plugin.openOutlineOf(link, ref.file?.path ?? "");
+					return;
+				}
+				m.closedBy = { kind: "link" };
+				const saved = m.session?.close() ?? Promise.resolve();
+				this.close();
+				void saved.then(() => m.plugin.openSourceCard(link, ref.file?.path ?? ""));
+			},
 			// «Карты»: правка закрывается, открывается дашборд
 			onHome: () => {
 				m.closedBy = { kind: "link" };
