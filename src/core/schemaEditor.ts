@@ -1256,6 +1256,11 @@ export class SchemaEditor implements MapEditorLike {
 		const ids = new Set<number>(this.multi);
 		if (this.primary !== null) ids.add(this.primary);
 		if (!ids.size) return;
+		// пустой список под меткой — уже не схема и не доска: заметка перестала бы открываться ими
+		if (this.doc.root.children.every((n) => ids.has(n.id))) {
+			this.flash(this.board ? "Всё с доски не убрать: пустой доска не бывает. Добавь другое — и убирай" : "Все узлы не убрать: пустой схема не бывает");
+			return;
+		}
 		let what = "";
 		this.edit(() => {
 			let any = false;

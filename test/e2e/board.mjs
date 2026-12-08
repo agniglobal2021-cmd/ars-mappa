@@ -580,6 +580,18 @@ if (run("B3") && (!combo || combo === "ipad-light")) {
 	await page.waitForSelector(".mappa-map-view .mappa-sch-editor.is-board", { timeout: 3000 });
 	await page.waitForTimeout(400);
 	eq(await help(), null, "доска открыта снова — жесты сами не показываются");
+	// всё с доски не убрать: пустой список под меткой — уже не доска
+	const before = await text(page);
+	await page.evaluate(() => {
+		const e = window.app.workspace.activeLeaf.view.mappa.session.editor;
+		e.setMode("select");
+		const ids = e.doc.root.children.map((n) => n.id);
+		e.select(ids[0], ids);
+		e.removeSelected();
+	});
+	await page.waitForTimeout(700);
+	eq(await text(page), before, "убрать всё с доски нельзя — заметка не тронута");
+	check((await page.evaluate(() => window.app.workspace.activeLeaf.containerEl.querySelector(".mappa-hint")?.textContent ?? "")).startsWith("Всё с доски не убрать"), "и сказано почему");
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }
