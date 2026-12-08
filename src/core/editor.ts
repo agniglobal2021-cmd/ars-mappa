@@ -70,6 +70,10 @@ export interface EditorHost {
 	/** «Прикрепить → Картинку…»: из «Фото» или «Файлов» в папку вложений; текст ссылки или null.
 	 *  Выбор файла открывается только в том же касании — вызывать сразу */
 	pickImage?(): Promise<string | null>;
+	/** рукописный лист (0.11): новый пустой лист в папке вложений; текст ссылки для ![[…]] */
+	createSheet?(): Promise<string | null>;
+	/** рукописный лист во весь экран: касание выбранного окна с листом (0.11) */
+	onOpenSheet?(target: string): void;
 	/** «Скопировать ссылку»: ссылка [[Карта#^id|…]] в буфер; вернуть её */
 	onCopyLink?(node: MapNode, doc: MapDoc): Promise<string | null>;
 	// ── один холст (0.6.1) ──
@@ -736,7 +740,7 @@ export class MapEditor implements MapEditorLike {
 
 	private renderAttachRow(box: HTMLElement, node: MapNode) {
 		const h = this.host;
-		if (!h.pickNote && !h.createNote && !h.pickImage) return;
+		if (!h.pickNote && !h.createNote && !h.pickImage && !h.createSheet) return;
 		const d = box.ownerDocument;
 		box.appendChild(el(d, "div", "mappa-sheet-label", "Прикрепить"));
 		const row = el(d, "div", "mappa-sheet-attach");
@@ -755,6 +759,8 @@ export class MapEditor implements MapEditorLike {
 			});
 		// выбор файла открывается только в том же касании
 		if (h.pickImage) add("Картинку…", "Картинка из «Фото» или «Файлов» — прямо на карте", () => void this.attachFrom(node, h.pickImage!()));
+		// рукописный лист (0.11): новый лист окном под узлом — и сразу во весь экран, рисовать
+		if (h.createSheet && h.onOpenSheet) add("Рукописный лист", "Новый лист для Apple Pencil — окном под этим узлом, сразу во весь экран", () => void this.attachFrom(node, h.createSheet!(), false, true));
 		box.appendChild(row);
 	}
 
@@ -797,7 +803,7 @@ export class MapEditor implements MapEditorLike {
 	}
 
 	/** прикрепить: выбранное (или созданное) — новой веткой ![[…]] под узлом */
-	private async attachFrom(node: MapNode, pick: Promise<string | null>, live = false) {
+	private async attachFrom(node: MapNode, pick: Promise<string | null>, live = false, sheet = false) {
 		let link: string | null = null;
 		try {
 			link = await pick;
@@ -820,6 +826,12 @@ export class MapEditor implements MapEditorLike {
 		this.select(n);
 		this.ensureVisible(n);
 		const name = link.split("|")[0].split("/").pop()!.replace(/\.md$/i, "");
+		// новый рукописный лист (0.11) — сразу во весь экран
+		if (sheet && this.host.onOpenSheet) {
+			this.flush();
+			this.host.onOpenSheet(link);
+			return;
+		}
 		// новая заметка — сразу курсор в окне (0.7.2)
 		if (live && this.host.editEmbed) {
 			// новая заметка появляется в хранилище не сразу: окно ждёт её (до ~1,5 с), потом курсор в нём
@@ -877,6 +889,14 @@ export class MapEditor implements MapEditorLike {
 
 	/** править заметку окна прямо в нём; false — некому (тогда открыть отдельно).
 	 *  openOnFail — не вышло (Obsidian устроен иначе): открыть заметку отдельно */
+	/** окно с рукописным листом (0.11): лист во весь экран; false — это не лист */
+	private openSheetOf(node: MapNode, target: string): boolean {
+		if (!this.host.onOpenSheet || !this.canvas.elementOf(node.id)?.classList.contains("is-sheet")) return false;
+		this.flush();
+		this.host.onOpenSheet(target);
+		return true;
+	}
+
 	private startLive(node: MapNode, target: string, openOnFail = true): boolean {
 		if (!this.host.editEmbed) return false;
 		if (this.live?.node === node) return true;
@@ -1534,6 +1554,7 @@ export class MapEditor implements MapEditorLike {
 		else if (sel.isNote) hint = "Пояснение: ещё касание — правка, «i» сбоку — свернуть. Тяни на другую карточку — переедет";
 		else if (sel.free) hint = "Свободный блок: тяни куда угодно · на карточку — станет её веткой";
 		else if (door) hint = "За этой карточкой — своё древо: «Войти», значок колоды или разведи два пальца";
+		else if (this.canvas.kindOf(sel.id) === "window" && this.canvas.elementOf(sel.id)?.classList.contains("is-sheet")) hint = "Лист: ещё касание — рисовать во весь экран. Уголок — размер, ▾ — свернуть";
 		else if (this.canvas.kindOf(sel.id) === "window") hint = this.canLive(sel) ? "Заметка: ещё касание — править прямо здесь. ▾ — свернуть, ↗ — открыть отдельно" : "Заметка: ещё касание — открыть. Уголок — размер, «⋯» — изменить строку";
 		else if (this.canvas.kindOf(sel.id) === "picture") hint = "Картинка: ещё касание — открыть. Уголок — размер";
 		else hint = "«+» — новая мысль от этой. Тяни карточку — поедет с веткой";
@@ -1730,7 +1751,8 @@ export class MapEditor implements MapEditorLike {
 			y0: e.clientY,
 			w0: rect.w,
 			h0: rect.h,
-			mode: kind === "window" ? "wh" : "w",
+			// окно с листом растягивается в своей пропорции, как картинка
+			mode: kind === "window" && !this.canvas.elementOf(node.id)?.classList.contains("is-sheet") ? "wh" : "w",
 			snap: this.doc.clone(),
 			moved: false,
 			last: null,
@@ -3259,6 +3281,7 @@ export class MapEditor implements MapEditorLike {
 			this.lastTap = { t: 0, x: 0, y: 0 };
 			if (this.live?.node === node) this.stopLive();
 			this.select(node);
+			if (this.openSheetOf(node!, winEmb.target)) return;
 			if (this.host.onOpenEmbed) this.host.onOpenEmbed(winEmb.target);
 			return;
 		}
@@ -3347,6 +3370,8 @@ export class MapEditor implements MapEditorLike {
 			if (emb && this.doorTarget(node)) return this.openDoor(node);
 			if (emb && this.canvas.kindOf(node.id) === "window") {
 				if (node.deco.win === "folded") return this.setWindowFolded(node, false);
+				// рукописный лист (0.11): ещё касание — лист во весь экран
+				if (this.openSheetOf(node, emb.target)) return;
 				if (this.startLive(node, emb.target)) return;
 			}
 			if (emb && this.host.onOpenEmbed) return this.host.onOpenEmbed(emb.target);

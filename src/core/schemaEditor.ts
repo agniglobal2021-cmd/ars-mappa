@@ -16,7 +16,7 @@ import { mapImage } from "./exportImage";
 import { BOARD_GESTURES, GestureHelp, NEWS_BOARD, SCHEMA_GESTURES, helpButton } from "./gestures";
 import { plainText } from "./inline";
 import { MapDoc, MapNode, kindName } from "./model";
-import { MAP_WINDOW_SIZE, PICTURE_W, Rect, WINDOW_SIZE, doorIcon, soleEmbed, toneVar } from "./render";
+import { MAP_WINDOW_SIZE, PICTURE_W, Rect, SHEET_WINDOW_W, WINDOW_SIZE, doorIcon, soleEmbed, toneVar } from "./render";
 import {
 	GRID,
 	SArea,
@@ -296,7 +296,7 @@ export class SchemaEditor implements MapEditorLike {
 		const add = (key: string, label: string, title: string, fn: () => void, cls = "") => {
 			this.buttons[key] = this.button(this.actions, label, `mappa-btn mappa-sch-act ${cls}`.trim(), fn, title);
 		};
-		if (this.board) add("add", "＋ Добавить", "Текст, древо или схему, заметку, картинку", () => this.openAddSheet());
+		if (this.board) add("add", "＋ Добавить", "Текст, древо или схему, заметку, картинку, рукописный лист", () => this.openAddSheet());
 		else add("add", "+ Узел", "Новый узел посередине экрана", () => this.addNodeHere());
 		// на доске текст правят касанием выбранного (и «Свойства» → «Править текст»): внизу места на iPhone мало
 		if (!this.board) add("edit", "Подпись", "Править подпись", () => this.editPrimary());
@@ -1180,6 +1180,7 @@ export class SchemaEditor implements MapEditorLike {
 		if (h.pickNote) item("Заметку…", "Окном: начало заметки, правка прямо в нём", () => void this.addEmbed(h.pickNote!()));
 		if (h.createNote) item("Новую заметку…", "Новая пустая заметка — окном на доске", () => ask("Имя заметки", "Заметка появится рядом с доской и встанет на неё окном — сразу писать.", (n) => h.createNote!(n), true));
 		if (h.pickImage) item("Картинку…", "Из «Фото» или «Файлов»", () => void this.addEmbed(h.pickImage!()));
+		if (h.createSheet && h.onOpenSheet) item("Рукописный лист", "Лист для Apple Pencil — окном на доске, сразу во весь экран", () => void this.addEmbed(h.createSheet!(), false, true));
 		box.appendChild(list);
 		this.sheetEl = box;
 		this.adding = true;
@@ -1189,7 +1190,7 @@ export class SchemaEditor implements MapEditorLike {
 
 	/** поставить вставку ![[…]] посередине экрана (рядом, если там занято) и выбрать её.
 	 *  live — новая заметка: сразу курсор в её окне */
-	private async addEmbed(pick: Promise<string | null>, live = false) {
+	private async addEmbed(pick: Promise<string | null>, live = false, sheet = false) {
 		let link: string | null = null;
 		try {
 			link = await pick;
@@ -1208,8 +1209,14 @@ export class SchemaEditor implements MapEditorLike {
 		const text = `![[${link}]]`;
 		const emb = soleEmbed(text);
 		// место — по будущему размеру: картинка, окно заметки, окно с картой
-		const info = emb && !emb.image ? this.host.embedOf?.(emb.target) : null;
-		const size = emb?.image ? { w: PICTURE_W, h: Math.round(PICTURE_W * 0.66) } : info?.map ? MAP_WINDOW_SIZE : WINDOW_SIZE;
+		const info = emb ? this.host.embedOf?.(emb.target) : null;
+		const size = info?.sheet
+			? { w: SHEET_WINDOW_W, h: Math.round((SHEET_WINDOW_W * info.sheet.h) / info.sheet.w) + 30 }
+			: emb?.image
+				? { w: PICTURE_W, h: Math.round(PICTURE_W * 0.66) }
+				: info?.map
+					? MAP_WINDOW_SIZE
+					: WINDOW_SIZE;
 		const r = this.viewport.getBoundingClientRect();
 		const c = this.toStage(r.left + this.viewport.clientWidth / 2, r.top + this.viewport.clientHeight / 2);
 		const s = this.canvas.toSchema(c.x, c.y);
@@ -1222,6 +1229,13 @@ export class SchemaEditor implements MapEditorLike {
 		this.select(id);
 		this.ensureVisible(id);
 		const name = link.split("|")[0].split("/").pop()!.replace(/\.md$/i, "");
+		// новый рукописный лист — сразу во весь экран
+		if (sheet && emb && this.host.onOpenSheet) {
+			this.dropKeyProxy();
+			this.flush();
+			this.host.onOpenSheet(emb.target);
+			return;
+		}
 		if (live && emb && this.host.editEmbed) {
 			// новая заметка появляется в хранилище не сразу: окно ждёт её (до ~1,5 с), потом курсор в нём
 			let tries = 0;
@@ -1660,6 +1674,7 @@ export class SchemaEditor implements MapEditorLike {
 			this.lastTap = { t: 0, x: 0, y: 0 };
 			if (this.live?.id === wnode.id) this.stopLive();
 			this.select(wnode.id);
+			if (this.openSheetOf(wnode.id, winEmb.target)) return;
 			this.flush();
 			this.host.onOpenEmbed?.(winEmb.target);
 			return;
@@ -1762,6 +1777,8 @@ export class SchemaEditor implements MapEditorLike {
 				this.setWindowFolded(id, false);
 				return true;
 			}
+			// рукописный лист (0.11): во весь экран
+			if (this.openSheetOf(id, emb.target)) return true;
 			if (this.startLive(id, emb.target)) return true;
 		}
 		if (emb && this.host.onOpenEmbed) {
@@ -1778,6 +1795,14 @@ export class SchemaEditor implements MapEditorLike {
 			}
 		}
 		return false;
+	}
+
+	/** окно с рукописным листом (0.11): лист во весь экран; false — это не лист */
+	private openSheetOf(id: number, target: string): boolean {
+		if (!this.host.onOpenSheet || !this.canvas.elementOf(id)?.classList.contains("is-sheet")) return false;
+		this.flush();
+		this.host.onOpenSheet(target);
+		return true;
 	}
 
 	// ── правка заметки прямо в окне (0.7.2 на карте; на схеме и доске — 0.10) ──
@@ -2022,7 +2047,8 @@ export class SchemaEditor implements MapEditorLike {
 			top: r.y - this.canvas.originY,
 			w0: r.w,
 			h0: r.h,
-			mode: this.canvas.kindOf(id) === "window" ? "wh" : "w",
+			// окно с листом — в своей пропорции, как картинка
+			mode: this.canvas.kindOf(id) === "window" && !this.canvas.elementOf(id)?.classList.contains("is-sheet") ? "wh" : "w",
 			snap: this.doc.clone(),
 			moved: false,
 			last: null,
@@ -2974,7 +3000,7 @@ export class SchemaEditor implements MapEditorLike {
 	/** «Прикрепить»: заметку, новую заметку, картинку — на поля, нитью к этому */
 	private renderAttachRow(box: HTMLElement, owner: MapNode) {
 		const h = this.host;
-		if (!h.pickNote && !h.createNote && !h.pickImage) return;
+		if (!h.pickNote && !h.createNote && !h.pickImage && !h.createSheet) return;
 		this.label(box, "Прикрепить");
 		const row = el(box.ownerDocument, "div", "mappa-sheet-attach");
 		if (h.pickNote) this.button(row, "Заметку…", "mappa-btn mappa-sheet-item", () => void this.attachFrom(owner, h.pickNote!()), "Заметка из хранилища — окном на полях");
@@ -2984,10 +3010,12 @@ export class SchemaEditor implements MapEditorLike {
 				this.openPane("note");
 			}, "Новая заметка сразу прикреплена");
 		if (h.pickImage) this.button(row, "Картинку…", "mappa-btn mappa-sheet-item", () => void this.attachFrom(owner, h.pickImage!()), "Картинка из «Фото» или «Файлов»");
+		if (h.createSheet && h.onOpenSheet)
+			this.button(row, "Рукописный лист", "mappa-btn mappa-sheet-item", () => void this.attachFrom(owner, h.createSheet!(), true), "Новый лист для Apple Pencil — сразу во весь экран");
 		box.appendChild(row);
 	}
 
-	private async attachFrom(owner: MapNode, pick: Promise<string | null>) {
+	private async attachFrom(owner: MapNode, pick: Promise<string | null>, sheet = false) {
 		let link: string | null = null;
 		try {
 			link = await pick;
@@ -3004,6 +3032,13 @@ export class SchemaEditor implements MapEditorLike {
 		this.view.attachments = true;
 		this.canvas.setView({ attachments: true });
 		this.select(id);
+		// новый лист (0.11) — сразу во весь экран
+		if (sheet && this.host.onOpenSheet) {
+			this.closeSheet();
+			this.flush();
+			this.host.onOpenSheet(link);
+			return;
+		}
 		this.openPane("item");
 		const name = link.split("|")[0].split("/").pop()!.replace(/\.md$/i, "");
 		this.flash(`Прикреплено: «${name}»`);
@@ -3094,6 +3129,14 @@ export class SchemaEditor implements MapEditorLike {
 				this.flush();
 				this.host.onOpenDoor!(door, n.node);
 			});
+		} else if (emb && kind === "window" && card?.classList.contains("is-sheet")) {
+			this.note(box, `Рукописный лист «${name.replace(/\.svg$/i, "")}»: Pencil рисует, палец двигает.`);
+			if (this.host.onOpenSheet)
+				act("Рисовать", "Лист во весь экран", () => {
+					this.closeSheet();
+					this.flush();
+					this.host.onOpenSheet!(emb.target);
+				});
 		} else if (emb && kind === "window") {
 			this.note(box, `Окно заметки «${name}»: в нём начало заметки, правка — прямо в окне.`);
 			if (this.host.editEmbed && !card?.classList.contains("is-missing"))
@@ -3107,7 +3150,7 @@ export class SchemaEditor implements MapEditorLike {
 				this.closeSheet();
 				this.startEdit(n.node);
 			});
-		if (emb && this.host.onOpenEmbed)
+		if (emb && this.host.onOpenEmbed && !card?.classList.contains("is-sheet"))
 			act("Открыть отдельно", "Заметка или картинка — отдельно от доски", () => {
 				this.closeSheet();
 				this.flush();

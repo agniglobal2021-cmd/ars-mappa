@@ -49,10 +49,29 @@ export interface EmbedInfo {
 	src?: string;
 	/** заметка — целиком карта, схема или доска (0.10): в окне живая карта, касание — влёт в неё */
 	map?: DocKind;
+	/** рукописный лист (0.11): его размер — окно той же пропорции, касание — лист во весь экран */
+	sheet?: { w: number; h: number };
 }
 
 /** пометка в src окна: в нём живая карта — окно крупнее и высотой не по тексту (0.10) */
 export const MAP_WINDOW = "mappa:map";
+/** пометка в src окна с рукописным листом: `mappa:sheet:1200x800` (0.11) */
+export const SHEET_WINDOW = "mappa:sheet:";
+/** окно с листом: ширина, пока уголком не задали свою; высота — по пропорции листа плюс шапка */
+export const SHEET_WINDOW_W = 360;
+const WIN_HEAD = 30;
+
+/** у окна своя высота, не по тексту: живая карта, рукописный лист */
+export function fixedWindow(src: string | undefined): boolean {
+	return src === MAP_WINDOW || !!src?.startsWith(SHEET_WINDOW);
+}
+
+/** пропорция листа (высота / ширина) из src окна */
+export function sheetRatio(src: string | undefined): number | null {
+	if (!src?.startsWith(SHEET_WINDOW)) return null;
+	const m = /(\d+)x(\d+)$/.exec(src);
+	return m && +m[1] > 0 ? +m[2] / +m[1] : null;
+}
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic)$/i;
 
@@ -75,6 +94,8 @@ export const PICTURE_W = 240;
 const ratios = new Map<string, number>();
 
 const WIN_ICON = ["M3.5 1.5h6l3 3v10h-9z", "M9.5 1.5v3h3", "M5.5 8h5", "M5.5 10.5h5", "M5.5 13h3"];
+/** значок листа: страница с росчерком пера */
+const SHEET_ICON = ["M2.5 1.5h11v13h-11z", "M4.5 10.5c1.5-3 2.5-4 3.5-2.5s1.5 1.5 3.5-2"];
 
 const DOOR_ICON = ["M1.5 4.5h9v8h-9z", "M4.5 4.5v-3h9v8h-3"];
 
@@ -144,7 +165,7 @@ export function fillEmbedEl(
 	svg.setAttribute("height", "13");
 	svg.setAttribute("aria-hidden", "true");
 	svg.classList.add("mappa-win-icon");
-	for (const dd of WIN_ICON) {
+	for (const dd of info?.sheet ? SHEET_ICON : WIN_ICON) {
 		const p = d.createElementNS(SVG_NS, "path");
 		p.setAttribute("d", dd);
 		svg.appendChild(p);
@@ -167,7 +188,7 @@ export function fillEmbedEl(
 		open.className = "mappa-win-btn mappa-win-open";
 		open.textContent = "↗";
 		open.setAttribute("role", "button");
-		open.setAttribute("aria-label", "Открыть заметку отдельно");
+		open.setAttribute("aria-label", info.sheet ? "Лист во весь экран" : "Открыть заметку отдельно");
 		tools.append(fold, open);
 		head.appendChild(tools);
 	}
@@ -188,6 +209,12 @@ export function fillEmbedEl(
 		el.setAttribute("aria-label", `${kindName(info.map)} «${title}»`);
 		return { kind: "window", src: MAP_WINDOW };
 	}
+	// рукописный лист (0.11): окно его пропорции, касание — лист во весь экран
+	if (info?.sheet) {
+		el.classList.add("is-sheet");
+		el.setAttribute("aria-label", `Рукописный лист «${title}»`);
+		return { kind: "window", src: `${SHEET_WINDOW}${Math.round(info.sheet.w)}x${Math.round(info.sheet.h)}` };
+	}
 	el.setAttribute("aria-label", `Заметка «${title}»`);
 	return { kind: "window" };
 }
@@ -195,6 +222,11 @@ export function fillEmbedEl(
 /** размер окна или картинки (в точках карты): заданный уголком или обычный */
 export function embedSize(kind: "window" | "picture", src: string | undefined, box: { w?: number; h?: number } | undefined): { w: number; h: number } {
 	if (kind === "window") {
+		const r = sheetRatio(src);
+		if (r !== null) {
+			const w = box?.w ?? SHEET_WINDOW_W;
+			return { w, h: box?.h ?? Math.max(60, Math.round(w * r) + WIN_HEAD) };
+		}
 		const base = src === MAP_WINDOW ? MAP_WINDOW_SIZE : WINDOW_SIZE;
 		return { w: box?.w ?? base.w, h: box?.h ?? base.h };
 	}
@@ -841,7 +873,7 @@ export class MapCanvas {
 		if (e.kind === "window") {
 			const s = embedSize("window", e.src, box);
 			// окно с картой — своей высоты: у живой карты нет «высоты по тексту»
-			const auto = e.src !== MAP_WINDOW && !box?.h;
+			const auto = !fixedWindow(e.src) && !box?.h;
 			return { w: s.w, h: e.node.deco.win === "folded" || auto ? null : s.h };
 		}
 		if (e.kind) return embedSize(e.kind, e.src, box);

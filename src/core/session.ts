@@ -98,6 +98,8 @@ export interface SessionStore<R> {
 	/** доска (0.10): карта, схема или доска целиком; новое древо */
 	pickMap?(from: R): Promise<string | null>;
 	createMap?(from: R, name: string): Promise<string | null>;
+	/** рукописный лист (0.11): новый пустой лист; текст ссылки для ![[…]] */
+	createSheet?(from: R): Promise<string | null>;
 	// ── схема (0.7.0) ──
 	/** что было видно на схеме в прошлый раз (линза, спрятанные типы…) */
 	schemaView?(ref: R): SchemaViewPrefs | null;
@@ -122,6 +124,8 @@ export interface SessionHost<R> {
 	onError?(message: string): void;
 	/** открыть то, что в окне на карте (заметку или картинку) */
 	onOpenEmbed?(target: string, from: R): void;
+	/** рукописный лист во весь экран (0.11) */
+	onOpenSheet?(target: string, from: R): void;
 	/** «Карты» (⌂): на дашборд со всеми картами (0.6.4) */
 	onHome?(from: R): void;
 }
@@ -380,6 +384,8 @@ export class MapSession<R> {
 			canEditEmbed: store.canEditWindow ? (b) => store.canEditWindow!(b) : undefined,
 			toggleTask: store.toggleTask ? (t, line) => store.toggleTask!(t, line, ref) : undefined,
 			onOpenEmbed: this.host.onOpenEmbed ? (t) => this.host.onOpenEmbed!(t, ref) : undefined,
+			onOpenSheet: this.host.onOpenSheet ? (t) => this.host.onOpenSheet!(t, ref) : undefined,
+			createSheet: store.createSheet ? () => store.createSheet!(ref) : undefined,
 			pickNote: store.pickNote ? () => store.pickNote!(ref) : undefined,
 			createNote: store.createNote ? (name) => store.createNote!(ref, name) : undefined,
 			pickImage: store.pickImage ? () => store.pickImage!(ref) : undefined,

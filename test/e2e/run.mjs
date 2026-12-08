@@ -2205,7 +2205,7 @@ const DAILY = "Дневник.md";
 const MAP_PATH = "03 Resources/Карты/Путь воина.md";
 /** вся карта активной вкладки на экране */
 /** лист узла с 0.6.4: без задач */
-const SHEET_ITEMS = ["✕", "Изменить текст", "В древо", "Заметку…", "Новую заметку…", "Картинку…", "Связать…", "Скопировать ссылку", "Удалить"];
+const SHEET_ITEMS = ["✕", "Изменить текст", "В древо", "Заметку…", "Новую заметку…", "Картинку…", "Рукописный лист", "Связать…", "Скопировать ссылку", "Удалить"];
 const fitTab = async (page) => {
 	await page.evaluate(() => window.app.workspace.activeLeaf.view.mappa?.session?.editor?.fit(false));
 	await page.waitForTimeout(60);
@@ -3704,7 +3704,7 @@ for (const [device, theme] of [
 		buttons: [...document.querySelectorAll(".mappa-sheet-attach .mappa-btn")].map((b) => b.textContent),
 		tall: [...document.querySelectorAll(".mappa-sheet-attach .mappa-btn")].every((b) => b.getBoundingClientRect().height >= 44),
 	}));
-	eq(sheet, { label: "Прикрепить", buttons: ["Заметку…", "Новую заметку…", "Картинку…"], tall: true }, "в листе узла — «Прикрепить»: заметку, новую заметку, картинку");
+	eq(sheet, { label: "Прикрепить", buttons: ["Заметку…", "Новую заметку…", "Картинку…", "Рукописный лист"], tall: true }, "в листе узла — «Прикрепить»: заметку, новую заметку, картинку, рукописный лист");
 	await page.screenshot({ path: path.join(out, "25-sheet-ipad-light.png") });
 	// заметку из хранилища — окно поиска
 	await tapText(page, ".mappa-sheet-attach .mappa-btn", "Заметку…");

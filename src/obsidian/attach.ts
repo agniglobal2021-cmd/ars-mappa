@@ -47,7 +47,7 @@ export class Attacher {
 	private mounted = new Map<HTMLElement, { view: WindowView; path: string; handle: MappaWindowHandle; editing: boolean }>();
 
 	constructor(private readonly plugin: MappaPlugin) {
-		this.windows = new WindowRegistry<TFile, WindowContext>([this.mapView(), this.embedView(), this.markdownView(), this.otherView()]);
+		this.windows = new WindowRegistry<TFile, WindowContext>([this.plugin.sheets.view(), this.mapView(), this.embedView(), this.markdownView(), this.otherView()]);
 	}
 
 	private get app() {
@@ -66,6 +66,9 @@ export class Attacher {
 		const f = this.resolve(target, sourcePath);
 		if (!f) return null;
 		const ext = f.extension.toLowerCase();
+		// рукописный лист (0.11) — окном с рисунком; незнакомый SVG проверяется, а пока — картинкой
+		const sheet = ext === "svg" ? this.plugin.sheets.sizeOf(f) : null;
+		if (sheet) return { kind: "note", title: f.basename, sheet };
 		if (IMAGE_EXT.has(ext)) return { kind: "image", title: f.basename, src: this.app.vault.getResourcePath(f) };
 		// заметка — целиком карта, схема или доска: в окне живая карта (0.10)
 		const map = ext === "md" ? this.mapKindOf(f) : null;

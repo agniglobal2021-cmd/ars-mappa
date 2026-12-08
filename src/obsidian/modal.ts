@@ -215,6 +215,10 @@ export class VaultStore implements SessionStore<MapTarget> {
 		return this.plugin.attacher.pickImage(from.file?.path ?? "");
 	}
 
+	createSheet(from: MapTarget) {
+		return this.plugin.sheets.create(from.file?.path ?? "");
+	}
+
 	unMerge(token: string) {
 		void this.plugin.merger.undo(token);
 	}
@@ -320,6 +324,8 @@ export class MapModal extends Modal {
 				this.close();
 				void saved.then(() => m.plugin.attacher.open(target, ref.file?.path ?? ""));
 			},
+			// рукописный лист — во весь экран поверх этого окна
+			onOpenSheet: (target, ref) => void m.plugin.sheets.openEditor(target, ref.file?.path ?? ""),
 			// «Карты»: правка закрывается, открывается дашборд
 			onHome: () => {
 				m.closedBy = { kind: "link" };

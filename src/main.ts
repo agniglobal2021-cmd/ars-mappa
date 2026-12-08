@@ -26,6 +26,8 @@ import { BoardItem } from "./core/board";
 import { Camera, SchemaViewPrefs } from "./core/editor";
 import { blankTemplate, familyTemplate, sefirotTemplate } from "./core/schemaTemplate";
 import { SchemaChooser } from "./obsidian/schemaChooser";
+import { Sheets } from "./obsidian/sheets";
+import { DEFAULT_SHEET_PREFS, SheetPrefs } from "./core/sheetEditor";
 import { BoardNamer } from "./obsidian/boardNamer";
 import { MapFigure } from "./core/figure";
 import { HELP_VERSION } from "./core/gestures";
@@ -79,6 +81,10 @@ interface MappaSettings {
 	helpSeen: string;
 	/** жесты доски показали на первой открытой доске (0.10) */
 	boardHelpSeen: boolean;
+	/** рукописные листы (0.11): путь SVG → размер листа (окно сразу нужной пропорции) */
+	sheets: Record<string, [number, number]>;
+	/** чем рисовали в последний раз: инструмент, пигмент, толщина, «Пальцем», встречался ли Pencil */
+	sheetPrefs: SheetPrefs;
 }
 
 const DEFAULT_SETTINGS: MappaSettings = {
@@ -92,6 +98,8 @@ const DEFAULT_SETTINGS: MappaSettings = {
 	opened: [],
 	helpSeen: "",
 	boardHelpSeen: false,
+	sheets: {},
+	sheetPrefs: { ...DEFAULT_SHEET_PREFS },
 };
 
 /** сколько карт помнить: где стояли и что открывали */
@@ -149,6 +157,8 @@ export default class MappaPlugin extends Plugin {
 	readonly binder = new Binder(this);
 	/** «Влить» (0.6.2): древо за дверью становится частью карты */
 	readonly merger = new Merger(this);
+	/** рукописные листы (0.11): какие SVG — листы, запись со слиянием, лист во весь экран */
+	readonly sheets = new Sheets(this);
 	/** окна заметок и картинки на карте, «Прикрепить» (0.6.3) */
 	readonly attacher = new Attacher(this);
 	/** открытый вход для других плагинов (0.7.2): `app.plugins.plugins["ars-mappa"].api` */
@@ -380,12 +390,19 @@ export default class MappaPlugin extends Plugin {
 				if (!(f instanceof TFile)) return;
 				this.embedsChanged(f.path, false);
 				this.sessionsChanged(f);
+				if (this.sheets.isSheet(f)) void this.sheets.changed(f);
 			}),
 		);
 		this.registerEvent(this.app.vault.on("create", (f) => f instanceof TFile && this.embedsChanged(f.path, true)));
-		this.registerEvent(this.app.vault.on("delete", (f) => this.embedsChanged(f.path, true)));
+		this.registerEvent(
+			this.app.vault.on("delete", (f) => {
+				this.embedsChanged(f.path, true);
+				this.sheets.moved(f.path, null);
+			}),
+		);
 		this.registerEvent(
 			this.app.vault.on("rename", (f, old) => {
+				this.sheets.moved(old, f.path);
 				this.embedsChanged(old, true);
 				this.memoryMoved(old, f.path);
 			}),
@@ -459,6 +476,8 @@ export default class MappaPlugin extends Plugin {
 		this.settings.opened = Array.isArray(this.settings.opened) ? this.settings.opened.filter((o) => o && typeof o.key === "string") : [];
 		if (typeof this.settings.helpSeen !== "string") this.settings.helpSeen = "";
 		this.settings.boardHelpSeen = this.settings.boardHelpSeen === true;
+		this.settings.sheets = { ...(this.settings.sheets ?? {}) };
+		this.settings.sheetPrefs = { ...DEFAULT_SHEET_PREFS, ...(this.settings.sheetPrefs ?? {}) };
 	}
 
 	// ── где стояла карта и что открывали (0.8) ──
@@ -1145,7 +1164,8 @@ export default class MappaPlugin extends Plugin {
 	}
 
 	/** заметки или картинки для окон на картах поменялись — перерисовать окна (не чаще раза в ~⅓ с) */
-	private embedsChanged(path: string, files: boolean) {
+	/** вставки с этим файлом нарисовать заново; files — файлы появились, пропали или стали другими (лист, 0.11) */
+	embedsChanged(path: string, files: boolean) {
 		this.attacher.forget(path);
 		this.embedFiles ||= files;
 		if (this.embedTimer !== null) return;
