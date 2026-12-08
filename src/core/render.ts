@@ -827,6 +827,13 @@ export class MapCanvas {
 		e.el.classList.toggle("is-auto", e.kind === "window" && f.h === null);
 	}
 
+	/** перемерить одну карточку (в ней печатают) и разложить — остальные не менялись (0.9: на большой карте
+	 *  перемерять все сотни карточек на каждую букву — заметная задержка) */
+	relayoutNode(id: number): boolean {
+		const e = this.entries.get(id);
+		return e ? this.relayout(true, [e]) : this.relayout();
+	}
+
 	/** размер карточки поменяли уголком: перемерить её и разложить */
 	resizeNode(node: MapNode) {
 		const e = this.entries.get(node.id);

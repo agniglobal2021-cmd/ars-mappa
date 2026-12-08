@@ -59,8 +59,9 @@ export class MapView extends TextFileView {
 		const ours = !!file && recentWrites.get(file.path) === data;
 		this.data = data;
 		if (this.mappa.session && !clear) {
-			// своя запись — ничего не делать; чужая (синхронизация с iPhone) — перечитать
-			if (!ours) void this.mappa.session.reload();
+			// своя запись — ничего не делать; чужая (синхронизация с iPhone) — перечитать, когда правку
+			// не перебьёшь (пока печатают — ждать: запись сольётся с тем, что приехало)
+			if (!ours) this.mappa.session.reloadWhenIdle();
 			return;
 		}
 		this.build();

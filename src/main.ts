@@ -28,10 +28,11 @@ import { blankTemplate, familyTemplate, sefirotTemplate } from "./core/schemaTem
 import { SchemaChooser } from "./obsidian/schemaChooser";
 import { MapFigure } from "./core/figure";
 import { HELP_VERSION } from "./core/gestures";
+import { MergeConflict } from "./core/merge3";
 import { ImportError, importMap } from "./core/importer";
 import { plainText, sanitizeFileName } from "./core/inline";
 import { MapDoc, MapNode } from "./core/model";
-import { MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, serializeDoc, splitLines } from "./core/parse";
+import { FORMAT_VERSION, MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, serializeDoc, splitLines } from "./core/parse";
 import { DoorInfo } from "./core/render";
 import { Entrance, MapSession, ParentFrame } from "./core/session";
 import { blockLinksOf, threadLinksOf } from "./core/binding";
@@ -53,7 +54,7 @@ import { MapModal, MapModalOptions, freePath } from "./obsidian/modal";
 import { registerReading } from "./obsidian/reading";
 import { ImportReport } from "./obsidian/importReport";
 import { StyleGuard } from "./obsidian/styleGuard";
-import { MapTarget } from "./obsidian/target";
+import { MapTarget, recentWrites } from "./obsidian/target";
 import STYLES from "../styles.css";
 
 interface MappaSettings {
@@ -102,6 +103,8 @@ const PARENTS_LIMIT = 300;
 const NEW_MAP_TITLE = "Новая карта";
 
 /** куда класть картинки карт, если Obsidian не сказал */
+/** куда Mappa пишет спорные мысли после слияния с правкой с другого устройства (0.9), в папке карт */
+const HISTORY_NOTE = "История слияний";
 const ATTACHMENTS_FALLBACK = "06 Other/Archive/Files";
 
 // значок: картуш центра и три ветки уступом, как на карте
@@ -355,7 +358,13 @@ export default class MappaPlugin extends Plugin {
 
 		this.registerEvent(this.index.on("changed", () => this.onIndexChanged()));
 		// окна заметок на картах: заметку поправили — её начало в окнах рисуется заново (0.6.3)
-		this.registerEvent(this.app.vault.on("modify", (f) => f instanceof TFile && this.embedsChanged(f.path, false)));
+		this.registerEvent(
+			this.app.vault.on("modify", (f) => {
+				if (!(f instanceof TFile)) return;
+				this.embedsChanged(f.path, false);
+				this.sessionsChanged(f);
+			}),
+		);
 		this.registerEvent(this.app.vault.on("create", (f) => f instanceof TFile && this.embedsChanged(f.path, true)));
 		this.registerEvent(this.app.vault.on("delete", (f) => this.embedsChanged(f.path, true)));
 		this.registerEvent(
@@ -643,7 +652,76 @@ export default class MappaPlugin extends Plugin {
 
 	/** карта из текста заметки */
 	parseMap(file: TFile, index: number, text: string): MapDoc | null {
-		return parseMapAt(text, index, { fallbackTitle: file.basename, defaultUseTab: this.useTabs() })?.doc ?? null;
+		const got = parseMapAt(text, index, { fallbackTitle: file.basename, defaultUseTab: this.useTabs() });
+		if (!got) return null;
+		// карта формата новее этой Mappa (0.9): не правим — испортили бы
+		if (got.block.version > FORMAT_VERSION) {
+			this.newerFormat(file, got.block.version);
+			return null;
+		}
+		return got.doc;
+	}
+
+	private newerSeen = new Set<string>();
+
+	/** сказать один раз за запуск: карта новой Mappa, эта её не трогает */
+	private newerFormat(file: TFile, version: number) {
+		if (this.newerSeen.has(file.path)) return;
+		this.newerSeen.add(file.path);
+		new Notice(
+			`Mappa: «${file.basename}» — карта новой Mappa (формат v${version}). Эта Mappa её не правит, чтобы не испортить, — открыта заметкой. Обнови Mappa: палитра команд → «BRAT: Check for updates to all beta plugins».`,
+			15000,
+		);
+	}
+
+	/** заметку открытой поверх карты поменяли снаружи (синхронизация) — правка покажет это, когда её не перебьёшь (0.9).
+	 *  Вкладка-карта узнаёт сама (setViewData) */
+	private sessionsChanged(f: TFile) {
+		for (const s of this.sessions) {
+			if (s.inTab || !s.shows((r) => r.file?.path === f.path)) continue;
+			void this.app.vault.cachedRead(f).then((text) => {
+				if (recentWrites.get(f.path) !== text) s.reloadWhenIdle();
+			});
+		}
+	}
+
+	/** одну и ту же мысль поправили по-разному здесь и на другом устройстве (0.9): на карте осталась
+	 *  последняя правка, другая — сюда, в заметку «История слияний» в папке карт */
+	async recordConflicts(file: TFile, conflicts: MergeConflict[]) {
+		if (!conflicts.length) return;
+		const dir = this.folderPath();
+		const path = normalizePath(dir ? `${dir}/${HISTORY_NOTE}.md` : `${HISTORY_NOTE}.md`);
+		const now = new Date();
+		const when = `${now.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })}, ${now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`;
+		let link = `[[${file.basename}]]`;
+		try {
+			link = this.app.fileManager.generateMarkdownLink(file, path).replace(/^!/, "");
+		} catch {
+			/* ссылка по имени */
+		}
+		const out: string[] = [`## ${when} · ${link}`, ""];
+		const shown = (lines: string[]) => (lines.length ? lines.map((l) => `\t${l.replace(/^\s+/, "")}`) : ["\t- (убрано)"]);
+		for (const c of conflicts) {
+			out.push("- Осталось на карте:", ...shown(c.ours), "- Было на другом устройстве:", ...shown(c.theirs));
+		}
+		out.push("");
+		try {
+			await this.ensureFolder(dir);
+			const existing = this.app.vault.getAbstractFileByPath(path);
+			if (existing instanceof TFile) await this.app.vault.process(existing, (data) => `${data.replace(/\s*$/, "")}\n\n${out.join("\n")}`);
+			else
+				await this.app.vault.create(
+					path,
+					[
+						"Mappa пишет сюда, когда одну и ту же мысль поправили по-разному на двух устройствах, пока они не видели друг друга: на карте остаётся последняя правка, а другая — здесь. Записи можно удалять.",
+						"",
+						...out,
+					].join("\n"),
+				);
+			new Notice(`Mappa: «${file.basename}» — слита с правкой с другого устройства. Спорное (${conflicts.length}) — в «${HISTORY_NOTE}».`, 10000);
+		} catch (err) {
+			console.error("Mappa: история слияний", err);
+		}
 	}
 
 	/** ведёт ли ссылка в отдельное древо и сколько в нём мыслей */

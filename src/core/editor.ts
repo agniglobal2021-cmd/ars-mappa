@@ -119,6 +119,8 @@ export interface Camera {
 	x: number;
 	y: number;
 	sel?: number[] | null;
+	/** где на экране стояла выбранная (карту перечитали — 0.9): она там же, даже если карта вокруг выросла */
+	pin?: { x: number; y: number } | null;
 }
 
 export interface SchemaViewPrefs {
@@ -153,6 +155,10 @@ export interface MapEditorLike {
 	mergeAt(path: number[]): Promise<boolean>;
 	saveImage(): Promise<void>;
 	fit(first: boolean): void;
+	/** правку сейчас не перебьёшь: не печатают, не тянут, лист закрыт (0.9) */
+	isIdle?(): boolean;
+	/** вид сейчас — чтобы перечитанная карта открылась так же (0.9) */
+	viewCamera?(): Camera | null;
 }
 
 /** звено пути над картой: прошлое древо или мысль в нём */
@@ -173,6 +179,8 @@ export interface EditorOptions {
 	inTab?: boolean;
 	/** как появиться: «in» — влетели в дверь, «out» — вылетели из древа за выбранной дверью */
 	arrive?: "in" | "out";
+	/** вид как был (ту же карту перечитали после правки снаружи — 0.9) */
+	camera?: Camera;
 }
 
 /** заметка, которую правят прямо в окне на карте (0.7.2): закончить правку */
@@ -445,8 +453,10 @@ export class MapEditor implements MapEditorLike {
 		this.canvas.setDoc(this.doc);
 		this.markNarrow();
 		this.fit(true);
-		// открыли просто так (не на найденной мысли, не через дверь, не новую) — на том же месте, где ушли (0.8)
-		const cam = !this.opts.selectPath && !this.opts.arrive && !this.opts.editRoot ? (this.host.camera?.() ?? null) : null;
+		// перечитали ту же карту (правка снаружи) — вид как был; открыли просто так (не на найденной мысли,
+		// не через дверь, не новую) — на том же месте, где ушли (0.8)
+		const cam =
+			this.opts.camera ?? (!this.opts.selectPath && !this.opts.arrive && !this.opts.editRoot ? (this.host.camera?.() ?? null) : null);
 		const want = this.opts.selectPath ? this.doc.byPath(this.opts.selectPath) : cam?.sel ? this.doc.byPath(cam.sel) : null;
 		this.select(want ?? this.doc.root);
 		if (cam) this.applyCamera(cam);
@@ -517,6 +527,12 @@ export class MapEditor implements MapEditorLike {
 		this.scale = s;
 		this.tx = vw / 2 - cam.x * s;
 		this.ty = vh / 2 - cam.y * s;
+		// выбранная — на том же месте экрана, где была
+		const c = cam.pin && this.selected ? this.canvas.centerOf(this.selected.id) : null;
+		if (cam.pin && c) {
+			this.tx = cam.pin.x - c.x * s;
+			this.ty = cam.pin.y - c.y * s;
+		}
 		const seen = this.canvas.visibleNodes().some((n) => {
 			const r = this.screenRect(n);
 			return !!r && r.x + r.w > 0 && r.x < vw && r.y + r.h > 0 && r.y < vh;
@@ -531,20 +547,30 @@ export class MapEditor implements MapEditorLike {
 
 	/** где карта сейчас */
 	private cameraNow(): Camera | null {
-		const vw = this.viewport.clientWidth;
-		const vh = this.viewport.clientHeight;
+		const vw = this.viewport.clientWidth || this.lastVp.w;
+		const vh = this.viewport.clientHeight || this.lastVp.h;
 		if (!vw || !vh || !this.scale) return null;
+		this.lastVp = { w: vw, h: vh };
 		const r = (v: number) => Math.round(v * 10) / 10;
 		return { s: Math.round(this.scale * 1000) / 1000, x: r((vw / 2 - this.tx) / this.scale), y: r((vh / 2 - this.ty) / this.scale), sel: this.selectedPath() };
 	}
 
-	/** где карта была в последний раз, когда её было видно: вкладку закрывают — вид уже не на странице (размер 0) */
-	private cameraLast: Camera | null = null;
+	/** вид сейчас и где на экране выбранная — перечитанная карта откроется так же (0.9) */
+	viewCamera(): Camera | null {
+		const cam = this.cameraNow();
+		if (!cam) return null;
+		const c = this.selected ? this.canvas.centerOf(this.selected.id) : null;
+		return { ...cam, pin: c ? { x: c.x * this.scale + this.tx, y: c.y * this.scale + this.ty } : null };
+	}
 
-	/** запомнить, где карта, — не чаще раза в ~0,7 с */
+	/** правку сейчас не перебьёшь: не печатают (и в окне заметки), не тянут, лист закрыт, не летим (0.9) */
+	isIdle(): boolean {
+		return !this.editing && !this.live && this.gesture.kind === "none" && !this.sheetEl && !this.flying && !this.resizing && !this.merging && !this.help.isOpen;
+	}
+
+	/** запомнить, где карта, — не чаще раза в ~0,7 с (сам вид здесь не читаем: на большой карте это лишний пересчёт) */
 	private queueCamera() {
 		if (!this.cameraReady || !this.host.saveCamera || this.destroyed) return;
-		this.cameraLast = this.cameraNow() ?? this.cameraLast;
 		window.clearTimeout(this.cameraTimer);
 		this.cameraTimer = window.setTimeout(() => this.saveCamera(), 700);
 	}
@@ -553,7 +579,7 @@ export class MapEditor implements MapEditorLike {
 		window.clearTimeout(this.cameraTimer);
 		this.cameraTimer = 0;
 		if (!this.cameraReady || !this.host.saveCamera || this.flying) return;
-		const c = this.cameraNow() ?? this.cameraLast;
+		const c = this.cameraNow();
 		if (c) this.host.saveCamera(c);
 	}
 
@@ -646,6 +672,10 @@ export class MapEditor implements MapEditorLike {
 	private markNarrow() {
 		const w = this.el.clientWidth;
 		if (w) this.el.classList.toggle("is-narrow", w < 640);
+		// размер вида — на случай, если при закрытии вкладки его уже не прочесть
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		if (vw && vh) this.lastVp = { w: vw, h: vh };
 	}
 
 	// ── лист узла: прикрепить, ссылка на узел (0.6.0, задачи убраны в 0.6.4) ──
@@ -1984,7 +2014,7 @@ export class MapEditor implements MapEditorLike {
 	private syncEditText() {
 		const node = this.editing;
 		if (!node) return;
-		this.keep(node, () => this.canvas.relayout());
+		this.keep(node, () => this.canvas.relayoutNode(node.id));
 		// карточка доросла до края экрана — подвинуть карту, чтобы печатаемое было видно
 		this.ensureVisible(node);
 	}
@@ -2748,6 +2778,9 @@ export class MapEditor implements MapEditorLike {
 		this.queueThreads();
 		this.queueCamera();
 	}
+
+	/** размер вида, каким он был в последний раз на странице: вкладку закрывают — вид уже не на ней (размер 0) */
+	private lastVp = { w: 0, h: 0 };
 
 	// ── нити (0.6.4) ──
 

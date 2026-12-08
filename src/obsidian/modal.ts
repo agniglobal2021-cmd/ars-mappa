@@ -6,8 +6,9 @@ import { Camera, EditorOptions, SchemaViewPrefs } from "../core/editor";
 import { sanitizeFileName } from "../core/inline";
 import { MapDoc, MapNode } from "../core/model";
 import { GraftResult } from "../core/graft";
-import { serializeDoc } from "../core/parse";
-import { MapSession, ParentFrame, SessionStore } from "../core/session";
+import { MergeConflict, merge3 } from "../core/merge3";
+import { replaceMapBlock, serializeDoc } from "../core/parse";
+import { MapSession, ParentFrame, SaveResult, SessionStore } from "../core/session";
 import { ThreadMode } from "../core/threads";
 import type MappaPlugin from "../main";
 import { MapTarget } from "./target";
@@ -23,6 +24,8 @@ export interface MapModalOptions extends EditorOptions {
 	afterClose?: (result: { changed: boolean; doc: MapDoc; file: TFile | null }) => void | Promise<void>;
 }
 
+const same = (a: string[], b: string[]) => a.length === b.length && a.every((s, i) => s === b[i]);
+
 /** заметки хранилища для сессии: чтение и запись карт, двери, входы */
 export class VaultStore implements SessionStore<MapTarget> {
 	constructor(
@@ -36,12 +39,38 @@ export class VaultStore implements SessionStore<MapTarget> {
 		return this.plugin.parseMap(ref.file, ref.index, text);
 	}
 
-	async save(ref: MapTarget, doc: MapDoc): Promise<boolean> {
+	/** записать карту. base — карта, какой её знала правка (0.9): если заметку за это время поменяли снаружи
+	 *  (синхронизация с другого устройства), правки сливаются, а не затираются */
+	async save(ref: MapTarget, doc: MapDoc, base?: string[] | null): Promise<SaveResult> {
 		if (!ref.file) await this.fileReady;
-		if (!ref.file) return false;
-		const ok = await ref.write(serializeDoc(doc));
+		const file = ref.file;
+		if (!file) return { ok: false };
+		const ours = serializeDoc(doc);
+		let merged = false;
+		let conflicts: MergeConflict[] = [];
+		const ok = await ref.write(
+			ours,
+			base
+				? (cur, text) => {
+						if (same(cur, ours) || same(cur, base)) return ours;
+						const theirsDoc = this.plugin.parseMap(file, ref.index, text);
+						if (!theirsDoc) return ours;
+						const theirs = serializeDoc(theirsDoc);
+						if (same(theirs, base) || same(theirs, ours)) return ours;
+						const m = merge3(base, ours, theirs);
+						// слитые строки — снова через карту: тот же вид, что пишет правка
+						const next = replaceMapBlock(text, ref.index, m.lines);
+						const back = next !== null ? this.plugin.parseMap(file, ref.index, next) : null;
+						const out = back ? serializeDoc(back) : m.lines;
+						merged = !same(out, ours);
+						conflicts = m.conflicts;
+						return out;
+					}
+				: undefined,
+		);
 		if (!ok) new Notice("Mappa: карта в заметке не нашлась — последние изменения не записаны");
-		return ok;
+		else if (conflicts.length) void this.plugin.recordConflicts(file, conflicts);
+		return { ok, merged };
 	}
 
 	same(a: MapTarget, b: MapTarget): boolean {

@@ -382,6 +382,12 @@ class FileManager {
 	async trashFile(f: TAbstractFile) {
 		this.app.vault.remove(f);
 	}
+	/** ссылка на заметку, как её пишет Obsidian с вики-ссылками: по имени, если оно единственное */
+	generateMarkdownLink(f: TFile, _source: string, subpath = "", alias = ""): string {
+		const twins = this.app.vault.getFiles().filter((x) => x.basename === f.basename && x.extension === "md").length;
+		const target = twins > 1 ? f.path.replace(/\.md$/, "") : f.basename;
+		return `[[${target}${subpath}${alias ? `|${alias}` : ""}]]`;
+	}
 	async renameFile(f: TFile, path: string) {
 		this.app.vault.rename(f, path);
 	}

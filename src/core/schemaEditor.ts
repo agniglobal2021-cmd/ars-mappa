@@ -11,7 +11,7 @@
 import { carryIds } from "./binding";
 import { CardInput } from "./cardInput";
 import { LinePattern, LineWidth, PATTERNS, TONES, Tone, WIDTHS, sameName } from "./deco";
-import { EditorHost, EditorOptions, MapEditorLike, SchemaViewPrefs, TrailItem, bindTap, el } from "./editor";
+import { Camera, EditorHost, EditorOptions, MapEditorLike, SchemaViewPrefs, TrailItem, bindTap, el } from "./editor";
 import { mapImage } from "./exportImage";
 import { GestureHelp, SCHEMA_GESTURES, helpButton } from "./gestures";
 import { plainText } from "./inline";
@@ -293,9 +293,11 @@ export class SchemaEditor implements MapEditorLike {
 			const it = this.ownerItemOf(want);
 			if (it) {
 				this.select(it.id);
-				this.centerOn(it.id);
+				if (!this.opts.camera) this.centerOn(it.id);
 			}
 		}
+		// перечитали ту же схему (правка снаружи — 0.9): вид как был
+		if (this.opts.camera) this.applyCamera(this.opts.camera);
 		this.updateChrome();
 		this.viewport.focus({ preventScroll: true });
 		if (this.opts.arrive === "in" && !this.reduceMotion()) this.el.classList.add("is-arriving");
@@ -305,6 +307,34 @@ export class SchemaEditor implements MapEditorLike {
 	committedDoc(): MapDoc {
 		if (this.editing && this.editIsNew && this.editSnapshot) return this.editSnapshot;
 		return this.doc;
+	}
+
+	/** вид сейчас: середина экрана в координатах схемы (они не зависят от того, как лист собран) — 0.9 */
+	viewCamera(): Camera | null {
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		if (!vw || !vh || !this.scale) return null;
+		return {
+			s: this.scale,
+			x: (vw / 2 - this.tx) / this.scale - this.canvas.originX,
+			y: (vh / 2 - this.ty) / this.scale - this.canvas.originY,
+			sel: this.selectedPath(),
+		};
+	}
+
+	private applyCamera(cam: Camera) {
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		if (!vw || !vh || !isFinite(cam.s) || !isFinite(cam.x) || !isFinite(cam.y)) return;
+		this.scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, cam.s));
+		this.tx = vw / 2 - (cam.x + this.canvas.originX) * this.scale;
+		this.ty = vh / 2 - (cam.y + this.canvas.originY) * this.scale;
+		this.applyTransform();
+	}
+
+	/** правку сейчас не перебьёшь: не печатают, не тянут, лист закрыт (0.9) */
+	isIdle(): boolean {
+		return !this.editing && this.gesture.kind === "none" && !this.sheetEl && !this.help.isOpen;
 	}
 
 	selectedPath(): number[] | null {

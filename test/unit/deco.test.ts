@@ -55,7 +55,7 @@ describe("стили карты", () => {
 
 	it("блок стилей под `%% карта %%` входит в карту", () => {
 		const [b] = findMapBlocks(note);
-		expect(b).toEqual({ index: 0, markerLine: 2, startLine: 3, listStart: 7, endLine: 8, kind: "map" });
+		expect(b).toEqual({ index: 0, markerLine: 2, startLine: 3, listStart: 7, endLine: 8, kind: "map", version: 1 });
 	});
 
 	it("стили читаются, свой «Вопрос» заменяет встроенный, мысль берёт стиль без учёта регистра", () => {

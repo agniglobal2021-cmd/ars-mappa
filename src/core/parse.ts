@@ -8,13 +8,26 @@ import { HEADER_CLOSE_RE, HEADER_OPEN_RE, parseRelLines, parseRouteLines, parseT
 export const MARKER_TEXT = "%% карта %%";
 /** схема (0.7.0): узлы на своих местах, связи, области */
 export const SCHEMA_MARKER_TEXT = "%% схема %%";
-export const MARKER_RE = /^[ \t]{0,3}%%[ \t]*(карта|схема)[ \t]*%%[ \t]*$/iu;
+/** метка, необязательно с версией формата (0.9): `%% карта %%` — версия 1, `%% карта · v2 %%` — вторая */
+export const MARKER_RE = /^[ \t]{0,3}%%[ \t]*(карта|схема)(?:[ \t]*·?[ \t]*v(\d{1,3}))?[ \t]*%%[ \t]*$/iu;
+
+/** версия формата, которую понимает эта Mappa. Без пометки в метке — 1: заметки ради версии не правятся.
+ *  Пометка появится, только когда формат поменяется так, что старая Mappa испортила бы заметку, — тогда
+ *  старая (с 0.9) откроет такую карту только для чтения и попросит обновиться */
+export const FORMAT_VERSION = 1;
 
 /** строка-метка: карта или схема; null — не метка */
 export function markerKind(line: string): DocKind | null {
 	const m = MARKER_RE.exec(line);
 	if (!m) return null;
 	return m[1].toLowerCase() === "схема" ? "schema" : "map";
+}
+
+/** версия формата в метке (без пометки — 1); null — не метка */
+export function markerVersion(line: string): number | null {
+	const m = MARKER_RE.exec(line);
+	if (!m) return null;
+	return m[2] ? Number(m[2]) : 1;
 }
 const ITEM_RE = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*))?$/;
 const TASK_RE = /^\[([^\]])\](?:[ \t]+(.*))?$/;
@@ -39,6 +52,8 @@ export interface MapBlock {
 	endLine: number;
 	/** карта или схема */
 	kind: DocKind;
+	/** версия формата из метки (0.9): без пометки — 1 */
+	version: number;
 }
 
 export function splitLines(text: string): string[] {
@@ -150,7 +165,7 @@ export function findMapBlocks(lines: string[]): MapBlock[] {
 		const first = matchItem(lines[s]);
 		if (!first || first.indent > 3) continue;
 		const end = listEnd(lines, s, first.indent);
-		blocks.push({ index: blocks.length, markerLine: i, startLine: body, listStart: s, endLine: end, kind });
+		blocks.push({ index: blocks.length, markerLine: i, startLine: body, listStart: s, endLine: end, kind, version: markerVersion(line) ?? 1 });
 		i = end;
 	}
 	return blocks;

@@ -4842,6 +4842,99 @@ for (const [device, theme] of [
 	await ctx.close();
 }
 
+// ── 32. 0.9: правка с другого устройства сливается, а не затирается; карта новой Mappa не трогается ──
+{
+	console.log("32. 0.9: слияние с правкой с другого устройства, «История слияний», карта формата новее (ipad, тёмная)");
+	const SYNC_MAP = "03 Resources/Карты/Путь воина.md";
+	const SYNC_VAULT = {
+		[SYNC_MAP]: "%% карта %%\n- Путь воина\n\t- Тело\n\t\t- Сила\n\t\t- Бокс\n\t- Дух\n\t\t- Молитва\n\t- Разум\n",
+		"03 Resources/Карты/Новая.md": "%% карта · v2 %%\n- Новая\n\t- Ветка из будущего\n",
+	};
+	const d = devices.ipad;
+	const ctx = await browser.newContext({ viewport: d.viewport, deviceScaleFactor: d.deviceScaleFactor, isMobile: true, hasTouch: true });
+	const page = await ctx.newPage();
+	const errors = [];
+	page.on("pageerror", (e) => errors.push(String(e)));
+	page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+	await page.goto(appUrl);
+	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-dark ${d.body}`]);
+	await page.evaluate((v) => window.boot(v), SYNC_VAULT);
+	await page.evaluate(async (p) => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath(p)), SYNC_MAP);
+	await page.waitForFunction(() => !!window.app.workspace.activeLeaf?.containerEl.querySelector(".mappa-editor .mappa-node"), null, { timeout: 3000 });
+	await page.waitForTimeout(250);
+	const ed = (fn) => page.evaluate(fn);
+	// приехала правка с другого устройства: заметка поменялась, Obsidian отдал её вкладке
+	const remote = (from, to) =>
+		page.evaluate(
+			async ([p, a, b]) => {
+				const f = window.app.vault.getAbstractFileByPath(p);
+				await window.app.vault.modify(f, window.fileText(p).replace(a, b));
+				window.app.workspace.getLeavesOfType("mappa-map")[0].view.setViewData(window.fileText(p), false);
+			},
+			[SYNC_MAP, from, to],
+		);
+	const file = () => page.evaluate((p) => window.fileText(p), SYNC_MAP);
+	const editing = () => ed(() => !!window.app.workspace.activeLeaf.view.mappa.session.editor.editing);
+
+	// печатаю в «Бокс» — в это время приезжает правка в «Дух»: печать не перебивается
+	await tapNode(page, "Бокс");
+	await page.waitForTimeout(400);
+	await tapNode(page, "Бокс");
+	await page.waitForTimeout(100);
+	await page.keyboard.type(" по вторникам");
+	await remote("\t\t- Молитва\n", "\t\t- Молитва утром\n\t\t- Пост\n");
+	await page.waitForTimeout(900);
+	check(await editing(), "правка с другого устройства не перебила печать: всё ещё пишу в «Бокс»");
+	// дописал — запись сливается с приехавшим, карта показывает приехавшее, «Бокс» на том же месте
+	const box0 = await nodeBox(page, "Бокс по вторникам");
+	await tapButton(page, "Готово");
+	await page.waitForTimeout(1200);
+	let t = await file();
+	check(
+		t.includes("\t\t- Бокс по вторникам\n") && t.includes("\t\t- Молитва утром\n") && t.includes("\t\t- Пост\n"),
+		`в заметке — и моя правка, и приехавшая (${JSON.stringify(t)})`,
+	);
+	check(!!(await nodeBox(page, "Пост")) && !!(await nodeBox(page, "Молитва утром")), "дописал — на карте и приехавшее с другого устройства");
+	const box1 = await nodeBox(page, "Бокс по вторникам");
+	check(!!box0 && !!box1 && Math.abs(box0.x - box1.x) < 2 && Math.abs(box0.y - box1.y) < 2, `карта перечиталась, а «Бокс» на том же месте экрана (${JSON.stringify([box0, box1])})`);
+	eq(await ed(() => window.app.workspace.activeLeaf.view.mappa.session.editor.selected?.text), "Бокс по вторникам", "выбор после перечитывания — тот же");
+
+	// приехало, пока ничего не правлю, — видно сразу
+	await remote("\t- Разум\n", "\t- Разум\n\t\t- Языки\n");
+	await page.waitForTimeout(600);
+	check(!!(await nodeBox(page, "Языки")), "правка с другого устройства, пока не печатаю, — сразу на карте");
+
+	// одну и ту же мысль поправили по-разному: остаётся моя, другая — в «Истории слияний»
+	await tapNode(page, "Сила");
+	await page.waitForTimeout(400);
+	await tapNode(page, "Сила");
+	await page.waitForTimeout(100);
+	await page.keyboard.type(" дома");
+	await remote("\t\t- Сила\n", "\t\t- Сила в зале\n");
+	await page.waitForTimeout(300);
+	await tapButton(page, "Готово");
+	await page.waitForTimeout(1200);
+	t = await file();
+	check(t.includes("\t\t- Сила дома\n") && !t.includes("Сила в зале"), `одна и та же мысль по-разному — на карте осталась моя правка (${JSON.stringify(t)})`);
+	const hist = await page.evaluate(() => window.fileText("03 Resources/Карты/История слияний.md") ?? "");
+	check(
+		hist.includes("Сила в зале") && hist.includes("Сила дома") && hist.includes("[[Путь воина]]"),
+		`другая правка — в «История слияний» со ссылкой на карту (${JSON.stringify(hist)})`,
+	);
+	check(await page.evaluate(() => window.notices.some((n) => n.includes("История слияний"))), "сказано, куда ушло спорное");
+	check(!!(await nodeBox(page, "Сила дома")) && !!(await nodeBox(page, "Языки")), "на карте — моя правка и всё приехавшее раньше");
+
+	// карта новой Mappa (формат v2): эта не правит — открыта заметкой, сказано, что обновить
+	const before = await page.evaluate(() => window.fileText("03 Resources/Карты/Новая.md"));
+	await page.evaluate(async () => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath("03 Resources/Карты/Новая.md")));
+	await page.waitForTimeout(500);
+	eq(await page.evaluate(() => window.app.workspace.activeLeaf.view.getViewType()), "markdown", "карта формата v2 открыта заметкой, не правкой");
+	check(await page.evaluate(() => window.notices.some((n) => n.includes("формат v2"))), "сказано: карта новой Mappa, обнови");
+	eq(await page.evaluate(() => window.fileText("03 Resources/Карты/Новая.md")), before, "заметка с картой v2 не тронута");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
 await browser.close();
 console.log(`\nпроверок пройдено: ${passed}, не прошло: ${failures.length}`);
 process.exit(failures.length ? 1 : 0);

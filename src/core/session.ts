@@ -7,6 +7,7 @@ import { Camera, EditorHost, EditorOptions, LiveWindow, MapEditor, MapEditorLike
 import { GraftResult } from "./graft";
 import { plainText } from "./inline";
 import { MapDoc, MapNode } from "./model";
+import { serializeDoc } from "./parse";
 import { DoorInfo, EmbedInfo } from "./render";
 import { SchemaEditor } from "./schemaEditor";
 import { ThreadMode } from "./threads";
@@ -33,10 +34,17 @@ export interface Route<R> {
 const ROUTES_MAX = 5;
 const ROUTE_DEPTH = 8;
 
+/** как прошла запись (0.9): merged — в заметке была правка снаружи, она слита с этой */
+export interface SaveResult {
+	ok: boolean;
+	merged?: boolean;
+}
+
 export interface SessionStore<R> {
 	load(ref: R): Promise<MapDoc | null>;
-	/** false — карта не записалась (молчание, как и void, значит «записалась») */
-	save(ref: R, doc: MapDoc): Promise<boolean | void>;
+	/** false — карта не записалась (молчание, как и void, значит «записалась»).
+	 *  base — строки карты, какой её знала правка: заметку поменяли снаружи — слить, а не затереть (0.9) */
+	save(ref: R, doc: MapDoc, base?: string[] | null): Promise<boolean | void | SaveResult>;
 	same(a: R, b: R): boolean;
 	/** куда ведёт дверь; null — ссылка не на древо */
 	door(target: string, from: R): R | null;
@@ -134,6 +142,8 @@ interface Frame<R> {
 	/** сколько раз древо меняли */
 	changes: number;
 	doc: MapDoc | null;
+	/** карта (строками), какой её знает правка: с чем сливать, если заметку поменяли снаружи (0.9) */
+	base: string[] | null;
 }
 
 const SAVE_DELAY = 350;
@@ -167,7 +177,8 @@ export class MapSession<R> {
 	private busy = false;
 	private closed = false;
 	/** открыто во вкладке: «Готово» не нужно — и после перехода между деревьями тоже */
-	private inTab = false;
+	/** карта во вкладке: правку снаружи вкладка видит сама (setViewData) */
+	inTab = false;
 
 	constructor(
 		private readonly parent: HTMLElement,
@@ -213,6 +224,7 @@ export class MapSession<R> {
 	close(): Promise<void> {
 		if (this.closed) return this.saving;
 		this.closed = true;
+		if (this.reloadTimer !== null) window.clearTimeout(this.reloadTimer);
 		const cur = this.current;
 		const ed = this.editor;
 		if (cur && ed) this.capture(cur, ed);
@@ -221,11 +233,33 @@ export class MapSession<R> {
 		return this.saving;
 	}
 
-	/** заметку древа поменяли снаружи (синхронизация с другого устройства) — перечитать, выбор на месте */
+	/** заметку древа поменяли снаружи (синхронизация с другого устройства) — перечитать: выбор и вид на месте */
 	reload(): Promise<void> | void {
 		const cur = this.current;
 		if (!cur || !this.editor || this.busy || this.closed) return;
-		return this.navigate([...this.frames], this.editor.selectedPath() ?? cur.selectPath);
+		return this.navigate([...this.frames], this.editor.selectedPath() ?? cur.selectPath, undefined, this.editor.viewCamera?.() ?? null);
+	}
+
+	private wantReload = false;
+	private reloadTimer: number | null = null;
+
+	/** перечитать, как только правку не перебьёшь (0.9): пока печатают, тянут или открыт лист — ждём.
+	 *  Ждать не страшно: каждая запись сливается с тем, что в заметке */
+	reloadWhenIdle() {
+		this.wantReload = true;
+		if (this.reloadTimer !== null) return;
+		const step = () => {
+			this.reloadTimer = null;
+			if (this.closed || !this.wantReload) return;
+			const ed = this.editor;
+			if (!ed || this.busy || this.dirty || this.timer !== null || !(ed.isIdle?.() ?? true)) {
+				this.reloadTimer = window.setTimeout(step, 500);
+				return;
+			}
+			this.wantReload = false;
+			void this.reload();
+		};
+		this.reloadTimer = window.setTimeout(step, 0);
 	}
 
 	/** открыть текущее древо на этой мысли (нашлась поиском на дашборде) */
@@ -263,7 +297,7 @@ export class MapSession<R> {
 	// ── переходы ──
 
 	private frame(ref: R, doc: MapDoc | null): Frame<R> {
-		return { ref, label: doc ? labelOf(doc) : "Карта", selectPath: null, via: [], changes: 0, doc };
+		return { ref, label: doc ? labelOf(doc) : "Карта", selectPath: null, via: [], changes: 0, doc, base: null };
 	}
 
 	/** мысль под узлом открытого древа (дверь из «Частью древа…»): в заметку ляжет со своей записью */
@@ -276,6 +310,8 @@ export class MapSession<R> {
 		this.routes = [];
 		frame.doc = doc;
 		frame.label = labelOf(doc);
+		// с этим текстом карты правка и начинается: приедет правка снаружи — сливать с ним
+		frame.base = serializeDoc(doc);
 		const ref = frame.ref;
 		const store = this.store;
 		let ed: MapEditorLike;
@@ -377,7 +413,7 @@ export class MapSession<R> {
 		}
 		if (this.dirty) {
 			this.dirty = false;
-			void this.write(frame.ref, frame.doc);
+			void this.write(frame, frame.doc);
 		}
 	}
 
@@ -444,7 +480,7 @@ export class MapSession<R> {
 		return this.navigate([this.frame(ref, null)], path, "in");
 	}
 
-	private async navigate(next: Frame<R>[], selectPath: number[] | null, arrive?: "in" | "out") {
+	private async navigate(next: Frame<R>[], selectPath: number[] | null, arrive?: "in" | "out", camera: Camera | null = null) {
 		if (this.busy || this.closed) return;
 		const cur = this.current;
 		const ed = this.editor;
@@ -465,7 +501,7 @@ export class MapSession<R> {
 			this.frames = next;
 			ed.destroy();
 			this.editor = null;
-			this.mount(target, doc, { selectPath, arrive, inTab: this.inTab });
+			this.mount(target, doc, { selectPath, arrive, inTab: this.inTab, camera: camera ?? undefined });
 		} catch (err) {
 			console.error("Mappa: переход между деревьями", err);
 			this.host.onError?.("не удалось открыть древо");
@@ -562,15 +598,23 @@ export class MapSession<R> {
 			const cur = this.current;
 			if (!this.dirty || !cur || !this.editor) return;
 			this.dirty = false;
-			void this.write(cur.ref, this.editor.committedDoc());
+			void this.write(cur, this.editor.committedDoc());
 		}, SAVE_DELAY);
 	}
 
 	/** записать сейчас и вернуть, получилось ли; записи идут друг за другом, в том порядке, в каком их попросили */
-	private write(ref: R, doc: MapDoc): Promise<boolean> {
+	private write(frame: Frame<R>, doc: MapDoc): Promise<boolean> {
 		const run = this.saving.then(async () => {
 			try {
-				return (await this.store.save(ref, doc)) !== false;
+				const r = await this.store.save(frame.ref, doc, frame.base);
+				const ok = typeof r === "object" && r !== null ? r.ok : r !== false;
+				if (ok) {
+					// записанное — то, что знает правка: следующая запись сливается от него
+					frame.base = serializeDoc(doc);
+					// в заметке была правка снаружи — показать её, когда правку не перебьёшь
+					if (typeof r === "object" && r?.merged && frame === this.current) this.reloadWhenIdle();
+				}
+				return ok;
 			} catch (err) {
 				console.error("Mappa: запись карты", err);
 				this.host.onError?.("не удалось записать карту");
@@ -592,7 +636,7 @@ export class MapSession<R> {
 			this.timer = null;
 		}
 		this.dirty = false;
-		return this.write(cur.ref, ed.committedDoc());
+		return this.write(cur, ed.committedDoc());
 	}
 
 	/** влить древо за дверью, что на этом пути открытой карты (дверь только что добавили из «Частью древа…») */
