@@ -5,6 +5,7 @@
 import { Notice } from "obsidian";
 import { MapFigure } from "../core/figure";
 import { plainText } from "../core/inline";
+import { isPlaced, kindName } from "../core/model";
 import { parseList } from "../core/parse";
 import type MappaPlugin from "../main";
 
@@ -46,11 +47,11 @@ export class MapEmbed {
 		const { file, map, path } = hit;
 		const full = parseList(map.src, { title: map.heading, defaultUseTab: p.useTabs(), kind: map.kind });
 		// схема целиком: узел из неё не вынуть веткой — видна вся схема (0.7.0)
-		const node = path.length && full.kind !== "schema" ? full.byPath(path) : null;
+		const node = path.length && !isPlaced(full.kind) ? full.byPath(path) : null;
 		const doc = node ? full.extract(node) : full;
 		const at = file.path;
 		const fig = new MapFigure(this.host, doc, {
-			kind: node ? "Ветка" : full.kind === "schema" ? "Схема" : "Карта",
+			kind: node ? "Ветка" : kindName(full.kind),
 			from: file.basename !== plainText(doc.rootLabel()) ? file.basename : undefined,
 			onOpen: () => void p.openEmbedded(file, map.index, path),
 			onOpenLink: (href, internal) => p.openLink(href, internal, at),

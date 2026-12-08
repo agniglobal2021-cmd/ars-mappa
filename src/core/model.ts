@@ -4,8 +4,18 @@
 import { Deco, Dir, StyleDef, cloneDeco } from "./deco";
 import { NodeType, RelType, SchemaRoute, cloneRel } from "./schemaFormat";
 
-/** что под строкой-меткой: карта (`%% карта %%`) или схема (`%% схема %%`, 0.7.0) */
-export type DocKind = "map" | "schema";
+/** что под строкой-меткой: карта (`%% карта %%`), схема (`%% схема %%`, 0.7.0) или доска (`%% доска %%`, 0.10) */
+export type DocKind = "map" | "schema" | "board";
+
+/** узлы стоят на своих местах (схема и доска): движок схемы, а не раскладка древа */
+export function isPlaced(kind: DocKind | null | undefined): boolean {
+	return kind === "schema" || kind === "board";
+}
+
+/** как назвать вид: «Карта», «Схема», «Доска» */
+export function kindName(kind: DocKind | null | undefined): string {
+	return kind === "schema" ? "Схема" : kind === "board" ? "Доска" : "Карта";
+}
 
 export interface ExtraLine {
 	/** текст строки без отступа содержимого пункта; пустая строка — пустая */

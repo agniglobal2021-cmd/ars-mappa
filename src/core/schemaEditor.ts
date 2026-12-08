@@ -10,13 +10,13 @@
 
 import { carryIds } from "./binding";
 import { CardInput } from "./cardInput";
-import { LinePattern, LineWidth, PATTERNS, TONES, Tone, WIDTHS, sameName } from "./deco";
-import { Camera, EditorHost, EditorOptions, MapEditorLike, SchemaViewPrefs, TrailItem, bindTap, el } from "./editor";
+import { BOX_H, BOX_W, LinePattern, LineWidth, PATTERNS, TONES, Tone, WIDTHS, clampBox, sameName } from "./deco";
+import { Camera, EditorHost, EditorOptions, LiveWindow, MapEditorLike, SchemaViewPrefs, TrailItem, bindTap, el } from "./editor";
 import { mapImage } from "./exportImage";
-import { GestureHelp, SCHEMA_GESTURES, helpButton } from "./gestures";
+import { BOARD_GESTURES, GestureHelp, NEWS_BOARD, SCHEMA_GESTURES, helpButton } from "./gestures";
 import { plainText } from "./inline";
-import { MapDoc, MapNode } from "./model";
-import { Rect, doorIcon, soleEmbed, toneVar } from "./render";
+import { MapDoc, MapNode, kindName } from "./model";
+import { MAP_WINDOW_SIZE, PICTURE_W, Rect, WINDOW_SIZE, doorIcon, soleEmbed, toneVar } from "./render";
 import {
 	GRID,
 	SArea,
@@ -93,6 +93,41 @@ export class SchemaEditor implements MapEditorLike {
 	private readonly buttons: Record<string, HTMLButtonElement> = {};
 	private readonly input: CardInput;
 	private readonly help: GestureHelp;
+	/** доска (0.10): тот же движок, свой «＋ Добавить», уголок у текста, мини-карта */
+	private readonly board: boolean;
+	/** уголок выбранного окна, карты, картинки (и текста на доске): тянуть — размер */
+	private readonly resizeEl: HTMLElement;
+	private resizing: {
+		id: number;
+		pid: number;
+		x0: number;
+		y0: number;
+		/** левый верхний угол в точках схемы — стоит на месте */
+		left: number;
+		top: number;
+		w0: number;
+		h0: number;
+		mode: "wh" | "w";
+		snap: MapDoc;
+		moved: boolean;
+		last: { x: number; y: number } | null;
+		frame: number | null;
+	} | null = null;
+	private resizeTapAt = 0;
+	/** открыт лист «Добавить» (доска) */
+	private adding = false;
+	/** мини-карта большой доски */
+	private miniEl: HTMLElement | null = null;
+	private miniSvg: SVGSVGElement | null = null;
+	private miniView: SVGRectElement | null = null;
+	/** узлы переложены — мини-карту нарисовать заново */
+	private miniDirty = true;
+	/** заметку правят прямо в окне (0.7.2 на карте; на схеме и доске — 0.10) */
+	private live: { id: number; card: HTMLElement; body: HTMLElement; h: LiveWindow | null; off: (() => void)[] } | null = null;
+	/** невидимое поле: держит клавиатуру, пока редактор заметки готовится */
+	private keyProxy: HTMLInputElement | null = null;
+	/** пока правили в окне, заметки создавали или переименовывали — узлы догонят после правки */
+	private doorsPending = false;
 	private threads: ThreadLayer | null = null;
 	private threadsBtn: HTMLButtonElement | null = null;
 	private threadsDirty = true;
@@ -145,8 +180,9 @@ export class SchemaEditor implements MapEditorLike {
 		private readonly opts: EditorOptions = {},
 	) {
 		this.doc = doc;
+		this.board = doc.kind === "board";
 		const d = parent.ownerDocument;
-		this.el = el(d, "div", "mappa-editor mappa-sch-editor");
+		this.el = el(d, "div", "mappa-editor mappa-sch-editor" + (this.board ? " is-board" : ""));
 
 		const top = el(d, "div", "mappa-bar mappa-top");
 		if (!opts.inTab) this.buttons.done = this.button(top, "Готово", "mappa-btn mod-cta", () => this.done());
@@ -156,7 +192,7 @@ export class SchemaEditor implements MapEditorLike {
 		heading.append(this.trailEl, this.titleEl);
 		top.appendChild(heading);
 		if (host.onHome) this.buttons.home = this.topButton(top, "Карты", "home", () => this.host.onHome?.(), "Все карты");
-		this.buttons.fit = this.topButton(top, "Целиком", "align", () => this.fit(false), "Вся схема на экране");
+		this.buttons.fit = this.topButton(top, "Целиком", "align", () => this.fit(false), this.board ? "Вся доска на экране" : "Вся схема на экране");
 		if (host.onUp) this.buttons.up = this.topButton(top, "Выше", "up", () => this.goUp(), "На древо выше");
 		this.buttons.undo = this.topButton(top, "Отменить", "undo", () => this.undo(), "Отменить");
 		if (host.onSaveImage) this.buttons.image = this.topButton(top, "Картинкой", "image", () => void this.saveImage(), "Сохранить картинкой (PNG)");
@@ -184,7 +220,10 @@ export class SchemaEditor implements MapEditorLike {
 				this.threadsDirty = true;
 				this.queueThreads();
 			},
-			onLaidOut: () => this.queueThreads(),
+			onLaidOut: () => {
+				this.miniDirty = true;
+				this.queueThreads();
+			},
 		});
 		this.overlay = d.createElementNS("http://www.w3.org/2000/svg", "svg") as SVGSVGElement;
 		this.overlay.classList.add("mappa-sch-overlay");
@@ -217,9 +256,20 @@ export class SchemaEditor implements MapEditorLike {
 		this.viewport.appendChild(this.pickEl);
 		this.hintEl = el(d, "div", "mappa-hint");
 		this.viewport.appendChild(this.hintEl);
-		// «?» в углу — жесты поверх схемы (0.8)
-		this.help = new GestureHelp(this.el, SCHEMA_GESTURES, () => !this.destroyed && this.viewport.focus({ preventScroll: true }));
+		// «?» в углу — жесты поверх схемы (0.8) и доски (0.10)
+		this.help = new GestureHelp(this.el, this.board ? BOARD_GESTURES : SCHEMA_GESTURES, () => !this.destroyed && this.viewport.focus({ preventScroll: true }));
 		helpButton(this.viewport, () => this.showHelp());
+		// уголок только рисуется: касание в его зоне ловит схема (см. inResizeZone)
+		this.resizeEl = el(d, "div", "mappa-resize");
+		this.resizeEl.setAttribute("aria-hidden", "true");
+		this.viewport.appendChild(this.resizeEl);
+		if (this.board) {
+			this.miniEl = el(d, "div", "mappa-mini");
+			this.miniEl.setAttribute("role", "img");
+			this.miniEl.setAttribute("aria-label", "Мини-карта доски");
+			this.viewport.appendChild(this.miniEl);
+			this.bindMini(this.miniEl);
+		}
 		this.entrancesEl = el(d, "div", "mappa-entrances");
 		this.entrancesEl.style.display = "none";
 		this.viewport.appendChild(this.entrancesEl);
@@ -229,7 +279,9 @@ export class SchemaEditor implements MapEditorLike {
 		this.actions = el(d, "div", "mappa-sch-actions");
 		const modes = el(d, "div", "mappa-sch-modes");
 		modes.setAttribute("role", "tablist");
+		// доска: «Смотреть», «Выбор», «Связь» — областей на доске не рисуют
 		for (const m of MODES) {
+			if (this.board && m.id === "area") continue;
 			const b = el(d, "button", "mappa-btn mappa-sch-mode");
 			b.type = "button";
 			b.dataset.mode = m.id;
@@ -244,10 +296,12 @@ export class SchemaEditor implements MapEditorLike {
 		const add = (key: string, label: string, title: string, fn: () => void, cls = "") => {
 			this.buttons[key] = this.button(this.actions, label, `mappa-btn mappa-sch-act ${cls}`.trim(), fn, title);
 		};
-		add("add", "+ Узел", "Новый узел посередине экрана", () => this.addNodeHere());
-		add("edit", "Подпись", "Править подпись", () => this.editPrimary());
-		add("look", "Стиль", "Цвет узла, вид связи, что подписано на узле", () => this.openPane("look"));
-		add("info", "Свойства", "Всё об узле: поля, области, связи, прикреплённое", () => this.openPane("item"));
+		if (this.board) add("add", "＋ Добавить", "Текст, древо или схему, заметку, картинку", () => this.openAddSheet());
+		else add("add", "+ Узел", "Новый узел посередине экрана", () => this.addNodeHere());
+		// на доске текст правят касанием выбранного (и «Свойства» → «Править текст»): внизу места на iPhone мало
+		if (!this.board) add("edit", "Подпись", "Править подпись", () => this.editPrimary());
+		add("look", "Стиль", this.board ? "Цвет; у текста — размер и начертание" : "Цвет узла, вид связи, что подписано на узле", () => this.openPane("look"));
+		add("info", "Свойства", this.board ? "Что это и что с ним сделать: открыть, связи, прикреплённое" : "Всё об узле: поля, области, связи, прикреплённое", () => this.openPane("item"));
 		add("remove", "Удалить", "Удалить выбранное", () => this.removeSelected(), "mod-warning");
 		bottom.append(this.actions, modes);
 		this.el.appendChild(bottom);
@@ -301,6 +355,8 @@ export class SchemaEditor implements MapEditorLike {
 		this.updateChrome();
 		this.viewport.focus({ preventScroll: true });
 		if (this.opts.arrive === "in" && !this.reduceMotion()) this.el.classList.add("is-arriving");
+		// первая открытая доска — жесты доски сами, один раз (0.10)
+		if (this.board && this.host.helpOnce?.("board")) this.help.show(NEWS_BOARD);
 		this.canvas.afterFonts(() => !this.destroyed && this.relayoutKeeping(true));
 	}
 
@@ -334,7 +390,7 @@ export class SchemaEditor implements MapEditorLike {
 
 	/** правку сейчас не перебьёшь: не печатают, не тянут, лист закрыт (0.9) */
 	isIdle(): boolean {
-		return !this.editing && this.gesture.kind === "none" && !this.sheetEl && !this.help.isOpen;
+		return !this.editing && !this.live && !this.resizing && this.gesture.kind === "none" && !this.sheetEl && !this.help.isOpen;
 	}
 
 	selectedPath(): number[] | null {
@@ -348,6 +404,9 @@ export class SchemaEditor implements MapEditorLike {
 	}
 
 	destroy() {
+		this.stopLive();
+		if (this.resizing?.frame) cancelAnimationFrame(this.resizing.frame);
+		this.resizing = null;
 		this.destroyed = true;
 		this.help.close(true);
 		window.clearTimeout(this.pressTimer);
@@ -420,7 +479,12 @@ export class SchemaEditor implements MapEditorLike {
 	}
 
 	refreshDoors() {
-		if (this.destroyed || this.editing || this.gesture.kind !== "none") return;
+		if (this.destroyed || this.editing || this.resizing || this.gesture.kind !== "none") return;
+		// заметку правят прямо в окне — узлы не строим заново, догоним после правки
+		if (this.live) {
+			this.doorsPending = true;
+			return;
+		}
 		this.rebuild();
 	}
 
@@ -526,6 +590,7 @@ export class SchemaEditor implements MapEditorLike {
 
 	setMode(mode: SchemaMode) {
 		if (this.editing) this.stopEditing();
+		this.stopLive();
 		this.hidePick();
 		if (this.mode === mode) return;
 		this.mode = mode;
@@ -542,7 +607,7 @@ export class SchemaEditor implements MapEditorLike {
 	private updateChrome() {
 		if (this.destroyed) return;
 		const m = this.canvas.model;
-		this.titleEl.textContent = plainText(this.doc.rootLabel()) || "Схема";
+		this.titleEl.textContent = plainText(this.doc.rootLabel()) || kindName(this.doc.kind);
 		this.buttons.undo.disabled = this.history.length === 0 && !this.editing;
 		if (this.buttons.up) this.buttons.up.disabled = !this.host.canUp?.();
 		for (const [id, b] of this.modeBtns) {
@@ -560,13 +625,15 @@ export class SchemaEditor implements MapEditorLike {
 			b.style.display = on ? "" : "none";
 			b.disabled = !enabled;
 		};
-		show("add", sel);
+		show("add", sel || (this.board && this.mode === "look"));
 		show("edit", sel, !!it && "kind" in it ? it.kind === "node" : !!att);
 		show("look", sel, !!it);
 		show("info", true, !!it || !!att);
 		show("remove", this.mode !== "look", !!it || !!att || this.multi.size > 0);
 		this.el.classList.toggle("is-typing", !!this.editing);
 		this.hintEl.textContent = this.hint(it, att);
+		this.placeResize();
+		this.drawMini();
 		if (m) {
 			this.renderLenses(m);
 			this.renderLegend(m);
@@ -575,15 +642,27 @@ export class SchemaEditor implements MapEditorLike {
 	}
 
 	private hint(it: SItem | SLink | null, att: MapNode | null): string {
-		if (this.flashText && this.gesture.kind === "none" && !this.editing) return this.flashText;
+		if (this.flashText && this.gesture.kind === "none" && !this.editing && !this.live && !this.resizing) return this.flashText;
 		const g = this.gesture;
-		if (g.kind === "move") return this.multi.size > 1 ? "Тяни — едут все выбранные узлы" : "Тяни — узел встанет туда; линии — к соседям по вертикали и горизонтали";
-		if (g.kind === "wire") return g.to !== null ? "Отпусти — связь к этому узлу" : "Веди к узлу — связь";
+		const what = this.board ? "элемент" : "узел";
+		if (g.kind === "move") return this.multi.size > 1 ? (this.board ? "Тяни — едут все выбранные" : "Тяни — едут все выбранные узлы") : `Тяни — ${what} встанет туда; линии — к соседям по вертикали и горизонтали`;
+		if (g.kind === "wire") return g.to !== null ? (this.board ? "Отпусти — связь сюда" : "Отпусти — связь к этому узлу") : this.board ? "Веди к другому элементу — связь" : "Веди к узлу — связь";
 		if (g.kind === "lasso") return "Обведи узлы и отпусти — область";
 		if (g.kind === "rect") return "Рамка: отпусти — выбраны узлы внутри";
 		if (this.editing) return "Return — готово";
+		if (this.live) return "Правка заметки прямо в окне. Касание мимо окна — готово";
+		if (this.resizing) return this.canvas.kindOf(this.resizing.id) ? "Тяни — размер. Двойное касание уголка — обычный размер" : "Тяни — ширина текста. Двойное касание уголка — ширина сама";
 		if (this.pick) return "Выбери тип связи";
 		const area = it && "kind" in it && it.kind === "area" ? it : null;
+		if (this.board && this.mode === "look") {
+			if (att) return "Прикреплённое: ещё касание — открыть";
+			if (it) return "Ещё касание — открыть: древо — войти, окно заметки — писать в нём. Долгое касание — «Свойства»";
+			return "Смотреть: ничего не сдвинется. Тяни пальцем — двигать доску, двумя — крупнее. «＋ Добавить» — древо, заметку, картинку";
+		}
+		if (this.board && this.mode === "select" && this.multi.size <= 1) {
+			if (it) return "Тяни — переедет. Уголок — размер. Ещё касание — текст или открыть";
+			return "Выбор: тяни — переедет, от пустого места — рамка. Двойное касание — текст прямо там";
+		}
 		switch (this.mode) {
 			case "look":
 				if (att) return "Прикреплённое: ещё касание — открыть";
@@ -594,7 +673,7 @@ export class SchemaEditor implements MapEditorLike {
 				if (it) return "Тяни узел — переедет. Ещё касание — подпись. Двойное касание пустого места — новый узел";
 				return "Выбор: тяни узел — переедет, от пустого места — рамка. Двойное касание — новый узел";
 			case "link":
-				return "Связь: тяни от узла к узлу. Коснись линии — её тип и подпись";
+				return this.board ? "Связь: тяни от одного элемента к другому. Коснись линии — её тип и подпись" : "Связь: тяни от узла к узлу. Коснись линии — её тип и подпись";
 			case "area":
 				if (area) return `«${area.label}»: коснись узла — добавить или убрать. Обведи пальцем — новая область`;
 				return "Область: обведи узлы пальцем. Коснись подписи области — выбрать её";
@@ -624,7 +703,7 @@ export class SchemaEditor implements MapEditorLike {
 			const it = this.itemOf(primary);
 			if (it && "kind" in it && it.kind === "node") this.multi.add(primary);
 		}
-		if (this.sheet && this.sheet.id !== primary) this.closeSheet();
+		if ((this.sheet && this.sheet.id !== primary) || this.adding) this.closeSheet();
 		this.canvas.setSelection([...this.multi], primary);
 		this.updateChrome();
 		this.queueThreads();
@@ -662,13 +741,16 @@ export class SchemaEditor implements MapEditorLike {
 		if (this.canvas.needsCatchUp()) this.catchUp();
 		this.canvas.stage.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.scale})`;
 		this.canvas.setScale(this.scale);
-		this.el.dataset.detail = detailAt(this.scale);
+		const detail = detailAt(this.scale);
+		if (this.el.dataset.detail !== detail) this.el.dataset.detail = detail;
 		// «−» и «+N» у прикреплённого — одного размера на экране при любом масштабе
-		this.canvas.stage.style.setProperty("--mappa-k", (1 / Math.max(this.scale, 0.05)).toFixed(3));
+		this.canvas.setFoldScale((1 / Math.max(this.scale, 0.05)).toFixed(3));
 		this.placeGrid();
 		this.drawOverlay();
 		this.placePick();
 		this.queueThreads();
+		this.placeResize();
+		this.drawMini();
 	}
 
 	/** точки сетки — на кратных шагу местах схемы; издали шаг крупнее, чтобы точки не сливались */
@@ -816,6 +898,8 @@ export class SchemaEditor implements MapEditorLike {
 
 	/** пересобрать схему, не сдвигая её на экране (начало координат листа могло уехать) */
 	private rebuild() {
+		// узлы строятся заново — окно с правкой тоже: правка заканчивается (записав текст)
+		this.stopLive();
 		const ox = this.canvas.originX;
 		const oy = this.canvas.originY;
 		const had = this.canvas.width > 0;
@@ -990,12 +1074,35 @@ export class SchemaEditor implements MapEditorLike {
 
 	// ── новый узел ──
 
-	/** свободное место рядом с точкой (координаты схемы): не на другом узле */
-	private freeSpot(x: number, y: number): { x: number; y: number } {
+	/** свободное место рядом с точкой (координаты схемы): не на другом узле.
+	 *  На доске — по размерам: новое (size) не ляжет на окна и картинки */
+	private freeSpot(x: number, y: number, size?: { w: number; h: number }): { x: number; y: number } {
 		const snap = (v: number) => Math.round(v / GRID) * GRID;
 		let p = { x: snap(x), y: snap(y) };
+		if (this.board) return this.freeBoardSpot(p, size ?? { w: 160, h: 48 });
 		const busy = (q: { x: number; y: number }) => this.model.nodes.some((n) => Math.hypot(n.x - q.x, n.y - q.y) < 70);
 		for (let k = 0; k < 24 && busy(p); k++) p = { x: p.x + 80, y: p.y + (k % 2 ? 40 : 0) };
+		return p;
+	}
+
+	private freeBoardSpot(p: { x: number; y: number }, s: { w: number; h: number }): { x: number; y: number } {
+		const ox = this.canvas.originX;
+		const oy = this.canvas.originY;
+		const gap = 24;
+		const boxes = this.canvas.nodeBoxes().map((b) => ({ x0: b.cx - ox - b.w / 2, y0: b.cy - oy - b.h / 2, x1: b.cx - ox + b.w / 2, y1: b.cy - oy + b.h / 2 }));
+		const free = (q: { x: number; y: number }) => boxes.every((b) => q.x + s.w / 2 + gap <= b.x0 || q.x - s.w / 2 - gap >= b.x1 || q.y + s.h / 2 + gap <= b.y0 || q.y - s.h / 2 - gap >= b.y1);
+		if (free(p)) return p;
+		// кольцами всё дальше — ближайшее свободное место
+		const step = GRID * 2;
+		for (let ring = 1; ring <= 40; ring++) {
+			const cands: { x: number; y: number }[] = [];
+			for (let i = -ring; i <= ring; i++) {
+				cands.push({ x: p.x + i * step, y: p.y - ring * step }, { x: p.x + i * step, y: p.y + ring * step }, { x: p.x - ring * step, y: p.y + i * step }, { x: p.x + ring * step, y: p.y + i * step });
+			}
+			cands.sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y));
+			const hit = cands.find(free);
+			if (hit) return hit;
+		}
 		return p;
 	}
 
@@ -1007,6 +1114,134 @@ export class SchemaEditor implements MapEditorLike {
 		this.rebuild();
 		this.select(n.id);
 		this.startEdit(n, { isNew: true, snapshot: snap });
+	}
+
+	// ── доска (0.10): «＋ Добавить» ──
+
+	/** лист «Добавить»: текст, древо или схема, новое древо, заметка, новая заметка, картинка */
+	private openAddSheet() {
+		if (this.editing) this.commitEdit();
+		this.closeSheet();
+		const d = this.el.ownerDocument;
+		const box = el(d, "div", "mappa-sheet mappa-sch-sheet mappa-add-sheet");
+		box.setAttribute("role", "dialog");
+		box.setAttribute("aria-label", "Добавить");
+		box.addEventListener("pointerdown", (e) => e.stopPropagation());
+		const head = el(d, "div", "mappa-sheet-head");
+		head.appendChild(el(d, "div", "mappa-sheet-title", "Добавить"));
+		const close = el(d, "button", "mappa-btn mappa-sheet-close", "✕");
+		close.type = "button";
+		close.setAttribute("aria-label", "Закрыть");
+		bindTap(close, () => this.closeSheet());
+		head.appendChild(close);
+		box.appendChild(head);
+		const h = this.host;
+		const list = el(d, "div", "mappa-add-list");
+		const item = (label: string, note: string, fn: () => void) => {
+			const b = this.button(list, label, "mappa-btn mappa-sheet-item mappa-add-item", fn);
+			b.setAttribute("aria-label", `${label} — ${note}`);
+			b.appendChild(el(d, "span", "mappa-add-note", note));
+		};
+		// поле имени прямо в листе: «Новое древо…», «Новую заметку…»
+		const ask = (placeholder: string, note: string, make: (name: string) => Promise<string | null>, live: boolean) => {
+			list.replaceChildren();
+			const row = el(d, "div", "mappa-sheet-row");
+			const input = el(d, "input", "mappa-sheet-input");
+			input.type = "text";
+			input.placeholder = placeholder;
+			input.setAttribute("aria-label", placeholder);
+			const go = () => {
+				const name = input.value.replace(/[\\/:*?"<>|#^[\]]/g, " ").replace(/\s+/g, " ").trim();
+				if (!name) return input.focus();
+				// новая заметка сразу правится в окне: клавиатура уже открыта — держим её
+				if (live) this.raiseKeyboard();
+				void this.addEmbed(make(name), live);
+			};
+			input.addEventListener("keydown", (e) => {
+				e.stopPropagation();
+				if (e.key === "Enter" && !e.isComposing) {
+					e.preventDefault();
+					go();
+				} else if (e.key === "Escape") this.closeSheet();
+			});
+			row.appendChild(input);
+			this.button(row, "Создать", "mappa-btn mod-cta mappa-sheet-add", go, "Создать и поставить на доску");
+			list.appendChild(row);
+			list.appendChild(el(d, "div", "mappa-sheet-note", note));
+			window.setTimeout(() => !this.destroyed && input.isConnected && input.focus(), 30);
+		};
+		item("Текст", "Посередине экрана — сразу писать", () => {
+			this.closeSheet();
+			if (this.mode === "look") this.setMode("select");
+			this.addNodeHere();
+		});
+		if (h.pickMap) item("Древо или схему…", "Живая карта окном; касание — войти в неё", () => void this.addEmbed(h.pickMap!()));
+		if (h.createMap) item("Новое древо…", "Новая карта в папке карт — сразу на доске", () => ask("Центр нового древа", "Древо станет своей заметкой в папке карт и встанет на доску окном.", (n) => h.createMap!(n), false));
+		if (h.pickNote) item("Заметку…", "Окном: начало заметки, правка прямо в нём", () => void this.addEmbed(h.pickNote!()));
+		if (h.createNote) item("Новую заметку…", "Новая пустая заметка — окном на доске", () => ask("Имя заметки", "Заметка появится рядом с доской и встанет на неё окном — сразу писать.", (n) => h.createNote!(n), true));
+		if (h.pickImage) item("Картинку…", "Из «Фото» или «Файлов»", () => void this.addEmbed(h.pickImage!()));
+		box.appendChild(list);
+		this.sheetEl = box;
+		this.adding = true;
+		this.el.appendChild(box);
+		this.el.classList.add("has-sheet");
+	}
+
+	/** поставить вставку ![[…]] посередине экрана (рядом, если там занято) и выбрать её.
+	 *  live — новая заметка: сразу курсор в её окне */
+	private async addEmbed(pick: Promise<string | null>, live = false) {
+		let link: string | null = null;
+		try {
+			link = await pick;
+		} catch (err) {
+			console.error("Mappa: добавить на доску", err);
+			this.dropKeyProxy();
+			this.flash("Не вышло добавить");
+			return;
+		}
+		if (!link || this.destroyed) {
+			this.dropKeyProxy();
+			return;
+		}
+		this.closeSheet();
+		if (this.mode === "look") this.setMode("select");
+		const text = `![[${link}]]`;
+		const emb = soleEmbed(text);
+		// место — по будущему размеру: картинка, окно заметки, окно с картой
+		const info = emb && !emb.image ? this.host.embedOf?.(emb.target) : null;
+		const size = emb?.image ? { w: PICTURE_W, h: Math.round(PICTURE_W * 0.66) } : info?.map ? MAP_WINDOW_SIZE : WINDOW_SIZE;
+		const r = this.viewport.getBoundingClientRect();
+		const c = this.toStage(r.left + this.viewport.clientWidth / 2, r.top + this.viewport.clientHeight / 2);
+		const s = this.canvas.toSchema(c.x, c.y);
+		let id = -1;
+		this.edit(() => {
+			const p = this.freeSpot(s.x, s.y, size);
+			id = addNode(this.doc, text, p.x, p.y).id;
+		}, false);
+		if (id < 0 || !this.doc.find(id)) return this.dropKeyProxy();
+		this.select(id);
+		this.ensureVisible(id);
+		const name = link.split("|")[0].split("/").pop()!.replace(/\.md$/i, "");
+		if (live && emb && this.host.editEmbed) {
+			// новая заметка появляется в хранилище не сразу: окно ждёт её (до ~1,5 с), потом курсор в нём
+			let tries = 0;
+			const go = () => {
+				if (this.destroyed || !this.doc.find(id) || this.primary !== id) return this.dropKeyProxy();
+				const card = this.canvas.elementOf(id);
+				if ((!card || card.classList.contains("is-missing")) && tries++ < 15) {
+					window.setTimeout(go, 100);
+					return;
+				}
+				if (!this.startLive(id, emb.target)) {
+					this.dropKeyProxy();
+					this.flash(`На доске: «${name}»`);
+				}
+			};
+			window.requestAnimationFrame(go);
+			return;
+		}
+		this.dropKeyProxy();
+		this.flash(info?.map ? `На доске: «${name}». Ещё касание — войти` : emb?.image ? `На доске: «${name}»` : `На доске: «${name}». Ещё касание — правка в окне`);
 	}
 
 	private addNodeHere() {
@@ -1060,7 +1295,8 @@ export class SchemaEditor implements MapEditorLike {
 			"touchstart",
 			(e) => {
 				e.stopPropagation();
-				if (!this.input.contains(e.target) && !(e.target as Element).closest?.(".mappa-sch-pick, .mappa-sch-lenses, .mappa-sch-legend, .mappa-sch-player")) e.preventDefault();
+				// в окне, где правят заметку, касание ставит курсор и листает — его не трогаем
+				if (!this.input.contains(e.target) && !this.inLive(e.target) && !(e.target as Element).closest?.(".mappa-sch-pick, .mappa-sch-lenses, .mappa-sch-legend, .mappa-sch-player")) e.preventDefault();
 			},
 			{ passive: false },
 		);
@@ -1070,6 +1306,8 @@ export class SchemaEditor implements MapEditorLike {
 			v,
 			"wheel",
 			(e) => {
+				// заметку в окне листает колесо, как обычно
+				if (!(e.ctrlKey || e.metaKey) && this.inLive(e.target)) return;
 				e.preventDefault();
 				const p = this.local(e.clientX, e.clientY);
 				if (e.ctrlKey || e.metaKey) this.zoomAt(p.x, p.y, this.scale * Math.exp(-e.deltaY * 0.01));
@@ -1109,7 +1347,8 @@ export class SchemaEditor implements MapEditorLike {
 	}
 
 	private onKey(e: KeyboardEvent) {
-		if (this.editing) return;
+		// клавиши из правящейся подписи и из заметки в окне сюда только всплывают
+		if (this.editing || this.live || e.defaultPrevented || (e.target as Element | null)?.closest?.(".mappa-node")) return;
 		if ((e.key === "z" || e.key === "я") && (e.metaKey || e.ctrlKey)) {
 			e.preventDefault();
 			this.undo();
@@ -1156,11 +1395,23 @@ export class SchemaEditor implements MapEditorLike {
 
 	private onDown(e: PointerEvent) {
 		if (this.input.contains(e.target)) return;
+		// в окне, где правят заметку, палец ставит курсор и листает (это забота редактора); второй палец — щипок
+		if (this.inLive(e.target)) {
+			this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+			if (this.pointers.size === 2 && !this.resizing) {
+				const [a, b] = [...this.pointers.values()];
+				const mid = this.local((a.x + b.x) / 2, (a.y + b.y) / 2);
+				this.gesture = { kind: "pinch", d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: this.scale, mx0: mid.x, my0: mid.y, tx0: this.tx, ty0: this.ty };
+			}
+			return;
+		}
 		if (e.pointerType === "mouse" && e.button !== 0) return;
 		// палец на схеме — плавный сдвиг (клавиатура) не спорит с рукой
 		this.glideId++;
 		const t = e.target as Element;
-		if (t.closest?.(".mappa-thread-plaque, .mappa-threads-btn, .mappa-entrances, .mappa-sch-pick")) return;
+		if (t.closest?.(".mappa-thread-plaque, .mappa-threads-btn, .mappa-entrances, .mappa-sch-pick, .mappa-mini")) return;
+		// второй палец, пока тянут уголок, — не щипок
+		if (this.resizing) return;
 		e.preventDefault();
 		try {
 			this.viewport.setPointerCapture(e.pointerId);
@@ -1177,6 +1428,13 @@ export class SchemaEditor implements MapEditorLike {
 			return;
 		}
 		if (this.pointers.size > 1) return;
+		// уголок выбранного — растянуть
+		if (this.inResizeZone(e.clientX, e.clientY)) {
+			this.gesture = { kind: "none" };
+			window.clearTimeout(this.pressTimer);
+			this.resizeStart(e);
+			return;
+		}
 		const hit = this.hitAt(e.clientX, e.clientY, t, e.pointerType !== "mouse");
 		this.gesture = { kind: "pending", id: e.pointerId, x0: e.clientX, y0: e.clientY, tx0: this.tx, ty0: this.ty, hit, target: t };
 		window.clearTimeout(this.pressTimer);
@@ -1198,6 +1456,7 @@ export class SchemaEditor implements MapEditorLike {
 		if (!pt) return;
 		pt.x = e.clientX;
 		pt.y = e.clientY;
+		if (this.resizing?.pid === e.pointerId) return this.resizeMove(e);
 		const g = this.gesture;
 		if (g.kind === "pinch" && this.pointers.size >= 2) {
 			const [a, b] = [...this.pointers.values()];
@@ -1316,6 +1575,8 @@ export class SchemaEditor implements MapEditorLike {
 		} catch {
 			/* нечего отпускать */
 		}
+		if (this.resizing?.pid === e.pointerId) return this.resizeEnd(false);
+		if (this.resizing) return;
 		if (g.kind === "pinch") {
 			if (this.pointers.size === 1) {
 				const [id, p] = [...this.pointers.entries()][0];
@@ -1350,6 +1611,7 @@ export class SchemaEditor implements MapEditorLike {
 	private onCancel(e: PointerEvent) {
 		window.clearTimeout(this.pressTimer);
 		this.pointers.delete(e.pointerId);
+		if (this.resizing?.pid === e.pointerId) return this.resizeEnd(true);
 		this.abortGesture();
 		if (!this.pointers.size) this.gesture = { kind: "none" };
 	}
@@ -1377,6 +1639,43 @@ export class SchemaEditor implements MapEditorLike {
 	private tap(e: PointerEvent, hit: Hit, target: Element | null) {
 		const now = Date.now();
 		if (this.pick) this.hidePick();
+		// окна заметок (0.7.2 — и на схеме, и на доске): кнопки шапки, пункт чек-листа, касание мимо окна с правкой
+		const wid = hit.kind === "node" || hit.kind === "att" ? hit.id : null;
+		const wnode = wid !== null && this.canvas.kindOf(wid) === "window" ? this.doc.find(wid) : null;
+		const winEmb = wnode ? soleEmbed(wnode.text) : null;
+		if (wnode && winEmb && target?.closest?.(".mappa-win-fold")) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			if (this.mode === "look") {
+				this.select(wnode.id);
+				return this.flash("Свернуть окно — в «Выборе»");
+			}
+			return this.setWindowFolded(wnode.id, wnode.deco.win !== "folded");
+		}
+		if (wnode && winEmb && target?.closest?.(".mappa-win-open")) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			if (this.live?.id === wnode.id) this.stopLive();
+			this.select(wnode.id);
+			this.flush();
+			this.host.onOpenEmbed?.(winEmb.target);
+			return;
+		}
+		const mark = winEmb ? (target?.closest?.(".mappa-pv-mark[data-line]") as HTMLElement | null) : null;
+		if (mark && winEmb && this.host.toggleTask && !this.editing) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			const line = Number(mark.dataset.line);
+			if (isFinite(line)) {
+				// сразу видно — запись в заметку догонит
+				const done = mark.textContent !== "☑";
+				mark.textContent = done ? "☑" : "☐";
+				mark.parentElement?.classList.toggle("is-done", done);
+				this.host.toggleTask(winEmb.target, line);
+			}
+			return;
+		}
+		if (this.live) {
+			if (wid !== null && this.live.id === wid && target && this.live.card.contains(target)) return;
+			this.stopLive();
+		}
 		if (hit.kind === "none") {
 			const dbl = now - this.lastTap.t < 350 && Math.hypot(e.clientX - this.lastTap.x, e.clientY - this.lastTap.y) < 30;
 			this.lastTap = { t: now, x: e.clientX, y: e.clientY };
@@ -1434,8 +1733,8 @@ export class SchemaEditor implements MapEditorLike {
 			if (hit.kind !== "att") return this.openPane("item");
 		}
 		this.select(hit.id);
-		// в «Смотреть» касание — сразу сводка (у прикреплённого — нет: его открывают)
-		if (this.mode === "look" && hit.kind !== "att") this.openPane("item");
+		// в «Смотреть» касание — сразу сводка (у прикреплённого — нет: его открывают; на доске — только выбрать)
+		if (this.mode === "look" && hit.kind !== "att" && !this.board) this.openPane("item");
 		if (hit.kind === "link" && this.mode !== "look") this.openPane("item");
 	}
 
@@ -1443,17 +1742,26 @@ export class SchemaEditor implements MapEditorLike {
 	private openThing(id: number): boolean {
 		const n = this.doc.find(id);
 		if (!n) return false;
-		const emb = soleEmbed(n.text);
-		if (emb && this.host.onOpenEmbed) {
-			this.flush();
-			this.host.onOpenEmbed(emb.target);
-			return true;
-		}
+		// дверь — и окно с картой (0.10): влёт в неё
 		const elx = this.canvas.elementOf(id);
 		const door = elx?.dataset.door;
 		if (door && this.host.onOpenDoor) {
 			this.flush();
 			this.host.onOpenDoor(door, n);
+			return true;
+		}
+		const emb = soleEmbed(n.text);
+		// окно заметки: свёрнутое — развернуть (в «Выборе»), иначе правка прямо в нём (0.7.2); не вышло — открыть отдельно
+		if (emb && this.canvas.kindOf(id) === "window") {
+			if (n.deco.win === "folded" && this.mode !== "look") {
+				this.setWindowFolded(id, false);
+				return true;
+			}
+			if (this.startLive(id, emb.target)) return true;
+		}
+		if (emb && this.host.onOpenEmbed) {
+			this.flush();
+			this.host.onOpenEmbed(emb.target);
 			return true;
 		}
 		if (elx?.dataset.echo) {
@@ -1465,6 +1773,429 @@ export class SchemaEditor implements MapEditorLike {
 			}
 		}
 		return false;
+	}
+
+	// ── правка заметки прямо в окне (0.7.2 на карте; на схеме и доске — 0.10) ──
+
+	private inLive(t: EventTarget | null): boolean {
+		return !!this.live && t instanceof Node && this.live.body.contains(t);
+	}
+
+	/** клавиатура поднимается только в том же касании — поле-заглушка держит её, пока готовится редактор */
+	private raiseKeyboard() {
+		if (this.keyProxy?.isConnected) return this.keyProxy.focus({ preventScroll: true });
+		const i = el(this.viewport.ownerDocument, "input", "mappa-key-proxy");
+		i.type = "text";
+		i.setAttribute("aria-hidden", "true");
+		i.tabIndex = -1;
+		this.el.appendChild(i);
+		this.keyProxy = i;
+		i.focus({ preventScroll: true });
+	}
+
+	private dropKeyProxy() {
+		this.keyProxy?.remove();
+		this.keyProxy = null;
+	}
+
+	/** править заметку окна прямо в нём; false — некому или нельзя (тогда открыть отдельно) */
+	private startLive(id: number, target: string): boolean {
+		if (!this.host.editEmbed) return false;
+		if (this.live?.id === id) return true;
+		this.stopLive();
+		if (this.editing) this.stopEditing();
+		const card = this.canvas.elementOf(id);
+		const body = card?.querySelector<HTMLElement>(":scope > .mappa-win-body");
+		if (!card || !body || card.classList.contains("is-missing") || card.classList.contains("is-mapwin")) return false;
+		if (this.host.canEditEmbed && !this.host.canEditEmbed(body)) return false;
+		this.raiseKeyboard();
+		const live: NonNullable<typeof this.live> = { id, card, body, h: null, off: [] };
+		this.live = live;
+		card.classList.add("is-live");
+		this.select(id);
+		void this.host
+			.editEmbed(body, target)
+			.catch((err) => {
+				console.warn("Mappa: правка в окне", err);
+				return null;
+			})
+			.then((h) => {
+				if (this.live !== live || this.destroyed) {
+					void h?.stop();
+					return;
+				}
+				if (!h) {
+					// не вышло (Obsidian устроен иначе) — заметка открывается отдельно
+					this.live = null;
+					card.classList.remove("is-live");
+					this.dropKeyProxy();
+					this.updateChrome();
+					this.host.onOpenEmbed?.(target);
+					return;
+				}
+				live.h = h;
+				const cm = body.querySelector<HTMLElement>(".cm-content, [contenteditable='true']");
+				cm?.focus({ preventScroll: true });
+				this.dropKeyProxy();
+				this.watchCaret(live);
+				this.updateChrome();
+			});
+		this.updateChrome();
+		return true;
+	}
+
+	/** закончить правку в окне: редактор записывает заметку, в окне снова её начало */
+	private stopLive() {
+		const l = this.live;
+		if (!l) return;
+		this.live = null;
+		for (const off of l.off) off();
+		l.card.classList.remove("is-live");
+		const a = l.body.ownerDocument.activeElement as HTMLElement | null;
+		if (a && l.body.contains(a)) a.blur();
+		this.dropKeyProxy();
+		if (l.h) void Promise.resolve(l.h.stop()).catch((err) => console.warn("Mappa: правка в окне", err));
+		if (this.destroyed) return;
+		this.updateChrome();
+		if (this.doorsPending) {
+			this.doorsPending = false;
+			window.setTimeout(() => this.refreshDoors(), 0);
+		}
+	}
+
+	/** строка с курсором не уходит под клавиатуру и за край экрана: доска сдвигается */
+	private watchCaret(live: NonNullable<typeof this.live>) {
+		const d = this.viewport.ownerDocument;
+		const w = d.defaultView;
+		let raf = 0;
+		const check = () => {
+			raf = 0;
+			if (this.live !== live || this.gesture.kind === "pinch") return;
+			const sel = d.getSelection();
+			const at = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+			if (!at || !live.body.contains(at.startContainer)) return;
+			let r = at.getBoundingClientRect();
+			if (!r.height) {
+				const host = at.startContainer instanceof Element ? at.startContainer : at.startContainer.parentElement;
+				if (!host) return;
+				r = host.getBoundingClientRect();
+			}
+			const vr = this.viewport.getBoundingClientRect();
+			const vv = w?.visualViewport;
+			const top = Math.max(vr.top, vv ? vv.offsetTop : vr.top) + 24;
+			const bottom = Math.min(vr.bottom, vv ? vv.offsetTop + vv.height : vr.bottom) - 24;
+			let dy = 0;
+			if (r.bottom > bottom) dy = bottom - r.bottom;
+			else if (r.top < top) dy = top - r.top;
+			if (Math.abs(dy) > 1) {
+				this.ty += dy;
+				this.applyTransform();
+			}
+		};
+		const queue = () => {
+			if (!raf) raf = w?.requestAnimationFrame(check) ?? 0;
+		};
+		d.addEventListener("selectionchange", queue);
+		live.off.push(() => d.removeEventListener("selectionchange", queue));
+		const vv = w?.visualViewport;
+		if (vv) {
+			vv.addEventListener("resize", queue);
+			live.off.push(() => vv.removeEventListener("resize", queue));
+		}
+		// фокус в редакторе мог прокрутить сам вид — вернуть
+		const v = this.viewport;
+		const unscroll = () => {
+			if (v.scrollTop || v.scrollLeft) {
+				v.scrollTop = 0;
+				v.scrollLeft = 0;
+			}
+		};
+		v.addEventListener("scroll", unscroll);
+		live.off.push(() => v.removeEventListener("scroll", unscroll));
+		live.off.push(() => raf && w?.cancelAnimationFrame(raf));
+		unscroll();
+		queue();
+	}
+
+	/** «▾» в шапке окна — свернуть до шапки, «▸» — развернуть (пометка окно:свёрнуто); левый верхний угол стоит */
+	private setWindowFolded(id: number, folded: boolean) {
+		const n = this.doc.find(id);
+		if (!n || (n.deco.win === "folded") === folded) return;
+		if (this.live?.id === id) this.stopLive();
+		if (this.editing) this.commitEdit();
+		const snap = this.doc.clone();
+		if (folded) n.deco.win = "folded";
+		else delete n.deco.win;
+		this.pushHistory(snap);
+		if (this.itemOf(id)) this.resizeKeepingCorner(id);
+		else this.relayoutKeeping(true);
+		this.select(id);
+		this.changed();
+		this.flash(folded ? "Окно свёрнуто до шапки" : "Окно развёрнуто");
+	}
+
+	/** у узла новый размер: перемерить его, левый верхний угол — на прежнем месте схемы */
+	private resizeKeepingCorner(id: number, corner?: { left: number; top: number }) {
+		const n = this.doc.find(id);
+		const r0 = this.canvas.rectOf(id);
+		if (!n || !r0) return;
+		const left = corner?.left ?? r0.x - this.canvas.originX;
+		const top = corner?.top ?? r0.y - this.canvas.originY;
+		const hold = !corner;
+		if (hold) this.canvas.beginMove();
+		this.canvas.resizeNode(id);
+		const r1 = this.canvas.rectOf(id);
+		if (r1) {
+			n.pos = { x: Math.round(left + r1.w / 2), y: Math.round(top + r1.h / 2) };
+			this.canvas.moved();
+		}
+		if (hold) {
+			const ox = this.canvas.originX;
+			const oy = this.canvas.originY;
+			this.canvas.endMove();
+			this.tx += (ox - this.canvas.originX) * this.scale;
+			this.ty += (oy - this.canvas.originY) * this.scale;
+		}
+		this.applyTransform();
+	}
+
+	// ── уголок: размер окна, карты, картинки, текста доски (0.10) ──
+
+	/** у какого узла уголок: выбран один, в «Выборе», ничего не правится и не тянется */
+	private resizableId(): number | null {
+		if (this.mode !== "select" || this.editing || this.live || this.pick || this.multi.size > 1 || this.primary === null) return null;
+		const g = this.gesture.kind;
+		if (g !== "none" && g !== "pending" && g !== "pan") return null;
+		const it = this.itemOf(this.primary);
+		if (!it || !("kind" in it) || it.kind !== "node") return null;
+		const kind = this.canvas.kindOf(it.id);
+		if (kind === "window" && it.node.deco.win === "folded") return null;
+		return kind || this.board ? it.id : null;
+	}
+
+	private placeResize() {
+		const r = this.resizing;
+		const id = r ? r.id : this.resizableId();
+		const rect = id !== null ? this.screenRectOf(id) : null;
+		this.resizeEl.classList.toggle("is-shown", !!rect);
+		this.resizeEl.classList.toggle("is-active", !!r);
+		if (!rect) return;
+		// уголок — снаружи, за правым нижним углом: внутрь узла заходит лишь на 6 точек
+		this.resizeEl.style.left = `${Math.round(rect.x + rect.w - 6)}px`;
+		this.resizeEl.style.top = `${Math.round(rect.y + rect.h - 6)}px`;
+	}
+
+	/** касание в зоне уголка: за правым нижним углом (и 8 точек внутрь) */
+	private inResizeZone(x: number, y: number): boolean {
+		if (this.resizing) return false;
+		const id = this.resizableId();
+		const rect = id !== null ? this.screenRectOf(id) : null;
+		if (!rect) return false;
+		const vr = this.viewport.getBoundingClientRect();
+		const cx = rect.x + rect.w + vr.left;
+		const cy = rect.y + rect.h + vr.top;
+		return x >= cx - 8 && x <= cx + 30 && y >= cy - 8 && y <= cy + 30;
+	}
+
+	private resizeStart(e: PointerEvent) {
+		const id = this.resizableId();
+		const r = id !== null ? this.canvas.rectOf(id) : null;
+		if (id === null || !r) return;
+		try {
+			this.viewport.setPointerCapture(e.pointerId);
+		} catch {
+			/* нет захвата */
+		}
+		this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+		this.canvas.beginMove();
+		this.resizing = {
+			id,
+			pid: e.pointerId,
+			x0: e.clientX,
+			y0: e.clientY,
+			left: r.x - this.canvas.originX,
+			top: r.y - this.canvas.originY,
+			w0: r.w,
+			h0: r.h,
+			mode: this.canvas.kindOf(id) === "window" ? "wh" : "w",
+			snap: this.doc.clone(),
+			moved: false,
+			last: null,
+			frame: null,
+		};
+		this.updateChrome();
+	}
+
+	private resizeMove(e: PointerEvent) {
+		const r = this.resizing!;
+		if (!r.moved && Math.hypot(e.clientX - r.x0, e.clientY - r.y0) < 4) return;
+		r.moved = true;
+		r.last = { x: e.clientX, y: e.clientY };
+		if (r.frame === null) r.frame = window.requestAnimationFrame(() => this.resizeStep());
+	}
+
+	/** шаг растягивания: новый размер, левый верхний угол стоит на месте */
+	private resizeStep() {
+		const r = this.resizing;
+		if (!r) return;
+		r.frame = null;
+		const n = this.doc.find(r.id);
+		if (!r.last || !n) return;
+		const dx = (r.last.x - r.x0) / this.scale;
+		const dy = (r.last.y - r.y0) / this.scale;
+		const box: { w?: number; h?: number } = { w: clampBox(r.w0 + dx, BOX_W) };
+		if (r.mode === "wh") box.h = clampBox(r.h0 + dy, BOX_H);
+		n.deco.box = box;
+		this.resizeKeepingCorner(r.id, { left: r.left, top: r.top });
+	}
+
+	private resizeEnd(cancel: boolean) {
+		const r = this.resizing;
+		if (!r) return;
+		if (r.frame !== null) window.cancelAnimationFrame(r.frame);
+		r.frame = null;
+		this.pointers.delete(r.pid);
+		if (r.moved && r.last && !cancel) this.resizeStep();
+		this.resizing = null;
+		const ox = this.canvas.originX;
+		const oy = this.canvas.originY;
+		this.canvas.endMove();
+		this.tx += (ox - this.canvas.originX) * this.scale;
+		this.ty += (oy - this.canvas.originY) * this.scale;
+		if (r.moved) {
+			this.resizeTapAt = 0;
+			const was = r.snap.find(r.id);
+			const now = this.doc.find(r.id);
+			const same = JSON.stringify(was?.deco.box ?? null) === JSON.stringify(now?.deco.box ?? null) && JSON.stringify(was?.pos ?? null) === JSON.stringify(now?.pos ?? null);
+			if (cancel) {
+				carryIds(this.doc, r.snap);
+				this.doc = r.snap;
+				this.canvas.doc = r.snap;
+				this.rebuild();
+			} else if (!same) {
+				this.pushHistory(r.snap);
+				this.changed();
+			}
+		} else if (!cancel) {
+			// двойное касание уголка — размер снова сам
+			const now = Date.now();
+			if (now - this.resizeTapAt < 400) {
+				this.resizeTapAt = 0;
+				this.resetSize(r.id);
+			} else this.resizeTapAt = now;
+		}
+		this.applyTransform();
+		this.updateChrome();
+	}
+
+	/** размер снова обычный (окно, картинка) или по тексту */
+	private resetSize(id: number) {
+		const n = this.doc.find(id);
+		if (!n) return;
+		if (!n.deco.box) return this.flash("Размер и так сам");
+		const snap = this.doc.clone();
+		delete n.deco.box;
+		this.resizeKeepingCorner(id);
+		this.pushHistory(snap);
+		this.changed();
+		this.flash(this.canvas.kindOf(id) ? "Размер снова обычный" : "Ширина снова сама");
+	}
+
+	// ── мини-карта доски (0.10): где ты на большой доске, касание — туда ──
+
+	private bindMini(box: HTMLElement) {
+		const svg = box.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "svg") as SVGSVGElement;
+		svg.setAttribute("preserveAspectRatio", "none");
+		box.appendChild(svg);
+		this.miniSvg = svg;
+		let pid: number | null = null;
+		const go = (e: PointerEvent) => {
+			const r = box.getBoundingClientRect();
+			const w = this.canvas.width;
+			const h = this.canvas.height;
+			if (!r.width || !r.height || !w || !h) return;
+			const x = ((e.clientX - r.left) / r.width) * w;
+			const y = ((e.clientY - r.top) / r.height) * h;
+			this.tx = this.viewport.clientWidth / 2 - x * this.scale;
+			this.ty = this.viewport.clientHeight / 2 - y * this.scale;
+			this.applyTransform();
+		};
+		box.addEventListener("pointerdown", (e) => {
+			e.stopPropagation();
+			e.preventDefault();
+			if (this.editing) this.stopEditing();
+			this.stopLive();
+			pid = e.pointerId;
+			try {
+				box.setPointerCapture(e.pointerId);
+			} catch {
+				/* нет захвата */
+			}
+			box.classList.add("is-active");
+			go(e);
+		});
+		box.addEventListener("pointermove", (e) => {
+			if (e.pointerId !== pid) return;
+			e.stopPropagation();
+			go(e);
+		});
+		const end = (e: PointerEvent) => {
+			if (e.pointerId !== pid) return;
+			e.stopPropagation();
+			pid = null;
+			box.classList.remove("is-active");
+		};
+		box.addEventListener("pointerup", end);
+		box.addEventListener("pointercancel", end);
+	}
+
+	/** мини-карта: только на большой доске (целиком не видна) и пока не печатают */
+	private drawMini() {
+		const box = this.miniEl;
+		const svg = this.miniSvg;
+		if (!box || !svg || this.destroyed) return;
+		const w = this.canvas.width;
+		const h = this.canvas.height;
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		const many = (this.canvas.model?.nodes.length ?? 0) > 1;
+		const big = many && w > 0 && h > 0 && vw > 0 && (w * this.scale > vw * 1.15 || h * this.scale > vh * 1.15);
+		const show = big && !this.editing && !this.live && !this.sheetEl && !this.resizing;
+		box.classList.toggle("is-shown", show);
+		if (!show) return;
+		const narrow = this.el.classList.contains("is-narrow");
+		const mw = narrow ? 104 : 136;
+		const mh = narrow ? 80 : 100;
+		const k = Math.min(mw / w, mh / h);
+		const bw = Math.max(28, Math.round(w * k));
+		const bh = Math.max(28, Math.round(h * k));
+		box.style.width = `${bw}px`;
+		box.style.height = `${bh}px`;
+		const S = "http://www.w3.org/2000/svg";
+		if (this.miniDirty || !this.miniView) {
+			this.miniDirty = false;
+			svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+			svg.replaceChildren();
+			const d = svg.ownerDocument;
+			for (const b of this.canvas.nodeBoxes()) {
+				const r = d.createElementNS(S, "rect");
+				const kind = this.canvas.kindOf(b.id);
+				r.setAttribute("class", `mappa-mini-item${kind ? ` is-${kind}` : ""}`);
+				r.setAttribute("x", (b.cx - b.w / 2).toFixed(0));
+				r.setAttribute("y", (b.cy - b.h / 2).toFixed(0));
+				r.setAttribute("width", Math.max(b.w, 6 / k).toFixed(0));
+				r.setAttribute("height", Math.max(b.h, 6 / k).toFixed(0));
+				svg.appendChild(r);
+			}
+			this.miniView = d.createElementNS(S, "rect") as SVGRectElement;
+			this.miniView.setAttribute("class", "mappa-mini-view");
+			svg.appendChild(this.miniView);
+		}
+		const v = this.miniView!;
+		v.setAttribute("x", (-this.tx / this.scale).toFixed(1));
+		v.setAttribute("y", (-this.ty / this.scale).toFixed(1));
+		v.setAttribute("width", (vw / this.scale).toFixed(1));
+		v.setAttribute("height", (vh / this.scale).toFixed(1));
 	}
 
 	// ── тянуть узлы: сетка, направляющие, зеркало ──
@@ -2059,6 +2790,7 @@ export class SchemaEditor implements MapEditorLike {
 
 	closeSheet() {
 		this.sheet = null;
+		this.adding = false;
 		this.sheetEl?.remove();
 		this.sheetEl = null;
 		this.el.classList.remove("has-sheet");
@@ -2341,7 +3073,50 @@ export class SchemaEditor implements MapEditorLike {
 		this.note(box, "Поле пишется строкой «Имя:: значение» под узлом — так его понимает и Dataview.");
 	}
 
+	/** «Свойства» элемента доски (0.10): что это и что с ним сделать; без типов и полей схемы */
+	private renderBoardItem(box: HTMLElement, n: SNode) {
+		const emb = soleEmbed(n.node.text);
+		const kind = this.canvas.kindOf(n.id);
+		const card = this.canvas.elementOf(n.id);
+		const name = emb ? emb.target.split("/").pop()!.replace(/\.md$/i, "") : "";
+		const row = el(box.ownerDocument, "div", "mappa-sheet-attach");
+		const act = (label: string, title: string, fn: () => void) => this.button(row, label, "mappa-btn mappa-sheet-item", fn, title);
+		if (card?.dataset.door && this.host.onOpenDoor) {
+			const door = card.dataset.door;
+			this.note(box, `${card.classList.contains("is-mapwin") ? kindName((card.dataset.map as "map" | "schema" | "board") || "map") : "Древо"} «${name || plainText(n.node.text)}» — живым окном на доске.`);
+			act("Войти", "На весь экран; «Выше» — назад на доску", () => {
+				this.closeSheet();
+				this.flush();
+				this.host.onOpenDoor!(door, n.node);
+			});
+		} else if (emb && kind === "window") {
+			this.note(box, `Окно заметки «${name}»: в нём начало заметки, правка — прямо в окне.`);
+			if (this.host.editEmbed && !card?.classList.contains("is-missing"))
+				act("Править в окне", "Курсор в окне — пиши прямо на доске", () => {
+					this.closeSheet();
+					if (!this.startLive(n.id, emb.target)) this.host.onOpenEmbed?.(emb.target);
+				});
+		} else if (emb && kind === "picture") this.note(box, `Картинка «${name}».`);
+		else
+			act("Править текст", "Печать прямо на доске", () => {
+				this.closeSheet();
+				this.startEdit(n.node);
+			});
+		if (emb && this.host.onOpenEmbed)
+			act("Открыть отдельно", "Заметка или картинка — отдельно от доски", () => {
+				this.closeSheet();
+				this.flush();
+				this.host.onOpenEmbed!(emb.target);
+			});
+		if (row.childElementCount) box.appendChild(row);
+		this.renderLinksList(box, n);
+		this.renderAttList(box, n.attachments);
+		this.renderAttachRow(box, n.node);
+		this.renderCommon(box, n);
+	}
+
 	private renderNodeItem(box: HTMLElement, n: SNode) {
+		if (this.board) return this.renderBoardItem(box, n);
 		const d = box.ownerDocument;
 		const m = this.model;
 		// тип
@@ -2598,6 +3373,7 @@ export class SchemaEditor implements MapEditorLike {
 			this.openPane("item");
 			return;
 		}
+		if (this.board) return this.renderBoardLook(box, it);
 		this.label(box, "Цвет узла");
 		const sw = this.chips(box);
 		this.chip(sw, "без цвета", !it.tone, () => this.edit(() => void delete it.node.deco.color));
@@ -2618,6 +3394,48 @@ export class SchemaEditor implements MapEditorLike {
 		this.chip(fr, "нет", !this.view.field, () => this.setView({ field: null }));
 		for (const f of names) this.chip(fr, f, !!this.view.field && sameName(this.view.field, f), () => this.setView({ field: f }));
 		this.note(box, "Издали на узле — первая буква или значение поля (до трёх знаков: номер, буква). Ближе — имена, вплотную — значение поля под узлом.");
+	}
+
+	/** «Стиль» элемента доски (0.10): цвет; у текста — размер и начертание */
+	private renderBoardLook(box: HTMLElement, it: SNode) {
+		const n = it.node;
+		const text = !this.canvas.kindOf(it.id);
+		this.label(box, text ? "Цвет листка" : "Цвет рамки");
+		const sw = this.chips(box);
+		this.chip(sw, "без цвета", !it.tone, () => this.edit(() => void delete n.deco.color));
+		for (const t of TONES) {
+			const b = this.chip(sw, "", it.tone === t.id, () => this.edit(() => void (n.deco.color = t.id)), t.name);
+			b.classList.add("mappa-sch-swatch");
+			b.style.setProperty("--mappa-tone", toneVar(t.id));
+		}
+		if (!text) return this.note(box, "Размер — уголком выбранного: тяни за правый нижний угол. Двойное касание уголка — обычный размер.");
+		this.label(box, "Размер текста");
+		const sz = this.chips(box);
+		const cur = n.deco.size && n.deco.size !== "normal" ? n.deco.size : "normal";
+		const setSize = (v: "small" | "normal" | "big" | "title") => () =>
+			this.edit(() => {
+				if (v === "normal") delete n.deco.size;
+				else n.deco.size = v;
+			});
+		this.chip(sz, "мелко", cur === "small", setSize("small"));
+		this.chip(sz, "обычно", cur === "normal", setSize("normal"));
+		this.chip(sz, "крупно", cur === "big", setSize("big"));
+		this.chip(sz, "заголовок", cur === "title", setSize("title"));
+		this.label(box, "Начертание");
+		const st = this.chips(box);
+		this.chip(st, "жирно", !!n.deco.bold, () =>
+			this.edit(() => {
+				if (n.deco.bold) delete n.deco.bold;
+				else n.deco.bold = true;
+			}),
+		);
+		this.chip(st, "курсив", !!n.deco.italic, () =>
+			this.edit(() => {
+				if (n.deco.italic) delete n.deco.italic;
+				else n.deco.italic = true;
+			}),
+		);
+		this.note(box, "С цветом текст становится листком-наклейкой. Ширину задаёт уголок выбранного.");
 	}
 
 	private renderRelLook(box: HTMLElement, l: SLink) {

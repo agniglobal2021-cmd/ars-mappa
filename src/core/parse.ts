@@ -2,14 +2,16 @@
 // Здесь: поиск таких блоков в тексте, разбор списка в дерево и запись дерева обратно в строки.
 
 import { Dir, decoTokens, parseMarks, parseStyleLines, styleLines } from "./deco";
-import { DocKind, ExtraLine, MapDoc, MapNode, MapStyle } from "./model";
+import { DocKind, ExtraLine, MapDoc, MapNode, MapStyle, kindName } from "./model";
 import { HEADER_CLOSE_RE, HEADER_OPEN_RE, parseRelLines, parseRouteLines, parseTypeLines, relLines, routeLines, typeLines } from "./schemaFormat";
 
 export const MARKER_TEXT = "%% карта %%";
 /** схема (0.7.0): узлы на своих местах, связи, области */
 export const SCHEMA_MARKER_TEXT = "%% схема %%";
+/** строка-метка доски (0.10) */
+export const BOARD_MARKER_TEXT = "%% доска %%";
 /** метка, необязательно с версией формата (0.9): `%% карта %%` — версия 1, `%% карта · v2 %%` — вторая */
-export const MARKER_RE = /^[ \t]{0,3}%%[ \t]*(карта|схема)(?:[ \t]*·?[ \t]*v(\d{1,3}))?[ \t]*%%[ \t]*$/iu;
+export const MARKER_RE = /^[ \t]{0,3}%%[ \t]*(карта|схема|доска)(?:[ \t]*·?[ \t]*v(\d{1,3}))?[ \t]*%%[ \t]*$/iu;
 
 /** версия формата, которую понимает эта Mappa. Без пометки в метке — 1: заметки ради версии не правятся.
  *  Пометка появится, только когда формат поменяется так, что старая Mappa испортила бы заметку, — тогда
@@ -20,7 +22,8 @@ export const FORMAT_VERSION = 1;
 export function markerKind(line: string): DocKind | null {
 	const m = MARKER_RE.exec(line);
 	if (!m) return null;
-	return m[1].toLowerCase() === "схема" ? "schema" : "map";
+	const k = m[1].toLowerCase();
+	return k === "схема" ? "schema" : k === "доска" ? "board" : "map";
 }
 
 /** версия формата в метке (без пометки — 1); null — не метка */
@@ -344,9 +347,9 @@ function parseItems(listLines: string[], opts: ParseOptions & { title?: string }
 		spaceUnit: spaceUnit || 4,
 		baseIndent,
 	};
-	// схема: центра нет — узлы и области пункты первого уровня, у каждого своё место
-	if (opts.kind === "schema") {
-		const root = new MapNode(opts.title || opts.fallbackTitle || "Схема");
+	// схема и доска: центра нет — узлы и области пункты первого уровня, у каждого своё место
+	if (opts.kind === "schema" || opts.kind === "board") {
+		const root = new MapNode(opts.title || opts.fallbackTitle || kindName(opts.kind));
 		for (const t of tops) {
 			t.free = false;
 			t.side = null;
@@ -354,7 +357,7 @@ function parseItems(listLines: string[], opts: ParseOptions & { title?: string }
 			root.children.push(t);
 		}
 		const doc = new MapDoc(root, true, root.text, style);
-		doc.kind = "schema";
+		doc.kind = opts.kind;
 		return doc;
 	}
 	// свободные блоки — пункты первого уровня с пометкой «свободно»: на карте они дети центра без линии

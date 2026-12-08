@@ -24,6 +24,8 @@ export interface ImageOptions {
 	maxSide?: number;
 	/** сколько готово: 0…1 */
 	onProgress?: (done: number) => void;
+	/** глубина: карта в окне доски рисуется своей картинкой (0.10), глубже — нет */
+	depth?: number;
 }
 
 export interface MapImage {
@@ -90,7 +92,7 @@ export async function mapImage(canvas: ImageSource, o: ImageOptions = {}): Promi
 	if (!W0 || !H0) throw new Error("карта ещё не на экране");
 
 	const ops: Op[] = [];
-	const scene = new Scene(stage, W0, win);
+	const scene = new Scene(stage, W0, win, o.depth ?? 0);
 	scene.collect(canvas.links, ops);
 	await scene.ready();
 
@@ -161,6 +163,7 @@ class Scene {
 		private readonly stage: HTMLElement,
 		w0: number,
 		private readonly win: Window,
+		private readonly depth = 0,
 	) {
 		this.sr = stage.getBoundingClientRect();
 		this.k = this.sr.width / w0 || 1;
@@ -256,6 +259,11 @@ class Scene {
 			return;
 		}
 		if (el.tagName === "BR") return;
+		// живая карта в окне доски (0.10): своя картинка — в место её листа
+		if (el.classList.contains("mappa-figure") && el.classList.contains("is-bare")) {
+			if (this.depth < 1) this.nested(el as HTMLElement, ops, clip);
+			return;
+		}
 		// картинка на карте (0.6.3): рисуется как есть; если WebKit из-за неё запретит читать холст — без неё
 		if (el.tagName === "IMG") {
 			const img = el as HTMLImageElement;
@@ -523,6 +531,55 @@ class Scene {
 				if (clip) {
 					ctx.beginPath();
 					ctx.rect(clip.x, clip.y, clip.w, clip.h);
+					ctx.clip();
+				}
+				ctx.drawImage(img, b.x, b.y, b.w, b.h);
+			},
+		});
+	}
+
+	/** карта, схема или доска внутри окна (0.10): своя сцена со своим масштабом — картинкой той же чёткости.
+	 *  Текст и линии внутри уменьшены ещё раз (окно вписывает карту), поэтому одной сценой их не нарисовать */
+	private nested(fig: HTMLElement, ops: Op[], clip: Box | null) {
+		const stage = fig.querySelector<HTMLElement>(".mappa-stage");
+		const links = stage?.querySelector<SVGSVGElement>(":scope > svg.mappa-links, :scope > svg.mappa-sch-svg") ?? null;
+		const w = stage?.offsetWidth ?? 0;
+		const h = stage?.offsetHeight ?? 0;
+		if (!stage || !links || !w || !h) return;
+		const b = this.box(stage.getBoundingClientRect());
+		if (b.w <= 0 || b.h <= 0) return;
+		let img: HTMLImageElement | null = null;
+		// пикселей — как у всей картинки (она крупнее карты втрое)
+		const scale = Math.min(4, (b.w * 3) / w);
+		this.loading.push(
+			mapImage({ stage, links, width: w, height: h }, { scale, maxPixels: 8_000_000, depth: this.depth + 1 })
+				.then(
+					(m) =>
+						new Promise<void>((res) => {
+							const url = URL.createObjectURL(new Blob([m.png as Uint8Array<ArrayBuffer>], { type: "image/png" }));
+							const i = new Image();
+							i.onload = () => {
+								img = i;
+								res();
+							};
+							i.onerror = () => {
+								URL.revokeObjectURL(url);
+								res();
+							};
+							i.src = url;
+						}),
+				)
+				.catch(() => undefined),
+		);
+		const cut = clip;
+		ops.push({
+			y0: b.y,
+			y1: b.y + b.h,
+			draw: (ctx) => {
+				if (!img) return;
+				if (cut) {
+					ctx.beginPath();
+					ctx.rect(cut.x, cut.y, cut.w, cut.h);
 					ctx.clip();
 				}
 				ctx.drawImage(img, b.x, b.y, b.w, b.h);

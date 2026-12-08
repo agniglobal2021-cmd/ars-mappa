@@ -7,7 +7,10 @@
 import { EditorView } from "@codemirror/view";
 import { App, Component, MarkdownPreviewRenderer, MarkdownRenderer, Platform, SuggestModal, TFile, WorkspaceLeaf, getLinkpath, normalizePath } from "obsidian";
 import type { LiveWindow } from "../core/editor";
+import { MapFigure } from "../core/figure";
 import { sanitizeFileName } from "../core/inline";
+import { DocKind, kindName } from "../core/model";
+import { MARKER_TEXT, parseList } from "../core/parse";
 import { keepFrontmatter, renderPreview, setChecklist, toggleTaskLine } from "../core/preview";
 import type { EmbedInfo } from "../core/render";
 import { MappaWindowHandle, MappaWindowView, WindowRegistry } from "../core/windows";
@@ -44,7 +47,7 @@ export class Attacher {
 	private mounted = new Map<HTMLElement, { view: WindowView; path: string; handle: MappaWindowHandle; editing: boolean }>();
 
 	constructor(private readonly plugin: MappaPlugin) {
-		this.windows = new WindowRegistry<TFile, WindowContext>([this.embedView(), this.markdownView(), this.otherView()]);
+		this.windows = new WindowRegistry<TFile, WindowContext>([this.mapView(), this.embedView(), this.markdownView(), this.otherView()]);
 	}
 
 	private get app() {
@@ -64,7 +67,17 @@ export class Attacher {
 		if (!f) return null;
 		const ext = f.extension.toLowerCase();
 		if (IMAGE_EXT.has(ext)) return { kind: "image", title: f.basename, src: this.app.vault.getResourcePath(f) };
-		return { kind: "note", title: ext === "md" ? f.basename : f.name };
+		// заметка — целиком карта, схема или доска: в окне живая карта (0.10)
+		const map = ext === "md" ? this.mapKindOf(f) : null;
+		return map ? { kind: "note", title: f.basename, map } : { kind: "note", title: ext === "md" ? f.basename : f.name };
+	}
+
+	/** заметка — только карта (схема, доска) и ничего больше: её вид; иначе null */
+	private mapKindOf(f: TFile): DocKind | null {
+		const p = this.plugin;
+		if (p.isDashboardPath(f.path) || !p.index.knows(f.path)) return null;
+		const maps = p.index.mapsOf(f.path);
+		return maps.length === 1 && maps[0].standalone ? maps[0].kind : null;
 	}
 
 	/** обстановка для вида окна */
@@ -175,6 +188,56 @@ export class Attacher {
 	}
 
 	// ── встроенные виды окон ──
+
+	/** заметка — целиком карта, схема или доска (0.10): в окне живая карта; касание выбранного окна — влёт в неё (дверь) */
+	private mapView(): WindowView {
+		return {
+			id: "mappa",
+			accepts: (f) => f.extension.toLowerCase() === "md" && this.mapKindOf(f) !== null,
+			mount: (el, f) => {
+				const p = this.plugin;
+				let fig: MapFigure | null = null;
+				let sig = "";
+				const draw = () => {
+					const m = p.index.mapsOf(f.path)[0];
+					if (!m || !el.isConnected) return;
+					const next = `${m.kind}\n${m.heading}\n${m.src.join("\n")}`;
+					if (fig && next === sig) return;
+					sig = next;
+					const doc = parseList(m.src, { title: m.heading, defaultUseTab: p.useTabs(), kind: m.kind });
+					if (fig) return fig.setDoc(doc);
+					fig = new MapFigure(el, doc, {
+						bare: true,
+						onOpen: () => undefined,
+						onOpenLink: () => undefined,
+						linkExists: (t) => p.linkExists(t, f.path),
+						doorOf: (t) => p.doorInfo(t, f.path),
+						// окна внутри окна — только шапкой: карта в карте в карте не рисуется
+						embedOf: (t) => p.attacher.info(t, f.path),
+						echoOf: (t, id) => p.echoText(t, id, f.path),
+						schemaView: () => p.schemaViewAt(f.path, m.index),
+					});
+					p.figures.add(fig);
+				};
+				el.classList.add("mappa-win-map");
+				draw();
+				// карту правят — окно рисует её заново (после того как указатель её перечитал)
+				p.mapWindows.add(draw);
+				return {
+					refresh: draw,
+					destroy: () => {
+						p.mapWindows.delete(draw);
+						if (fig) {
+							p.figures.delete(fig);
+							fig.destroy();
+							fig.el.remove();
+						}
+						fig = null;
+					},
+				};
+			},
+		};
+	}
 
 	/** свой тип файла, у которого есть встраивание в Obsidian (как у Excalidraw): показывает само встраивание */
 	private embedView(): WindowView {
@@ -324,6 +387,31 @@ export class Attacher {
 		});
 	}
 
+	/** доска (0.10): «Добавить → Древо или схему…» — карта, схема или доска целиком; текст ссылки для ![[…]] или null */
+	pickMap(sourcePath: string): Promise<string | null> {
+		return new Promise((resolve) => {
+			let done = false;
+			const finish = (v: string | null) => {
+				if (done) return;
+				done = true;
+				resolve(v);
+			};
+			new MapPicker(this.plugin, sourcePath, (f) => finish(this.linktext(f, sourcePath)), () => finish(null)).open();
+		});
+	}
+
+	/** доска (0.10): «Добавить → Новое древо…» — заметка-карта в папке карт с этим центром; занято — «Имя 2» */
+	async createMap(name: string, sourcePath: string): Promise<string | null> {
+		const clean = sanitizeFileName(name).trim() || "Новое древо";
+		const folder = this.plugin.folderPath();
+		await this.plugin.ensureFolder(folder);
+		let path = normalizePath(folder ? `${folder}/${clean}.md` : `${clean}.md`);
+		for (let i = 2; this.app.vault.getAbstractFileByPath(path); i++) path = normalizePath(folder ? `${folder}/${clean} ${i}.md` : `${clean} ${i}.md`);
+		const f = await this.app.vault.create(path, `${MARKER_TEXT}\n- ${name.replace(/\s+/g, " ").trim() || clean}\n`);
+		await this.plugin.index.update(f);
+		return this.linktext(f, sourcePath);
+	}
+
 	/** «Прикрепить → Новую заметку…»: рядом с картой (по правилу Obsidian «Новые заметки»); занято — «Имя 2» */
 	async createNote(name: string, sourcePath: string): Promise<string | null> {
 		const clean = sanitizeFileName(name).trim() || "Без названия";
@@ -447,6 +535,54 @@ export async function shrinkImage(file: Blob & { name?: string }, maxSide: numbe
 }
 
 /** окно с поиском по заметкам хранилища: свежие сверху */
+/** выбор карты, схемы или доски целиком (0.10) — свежие сверху */
+class MapPicker extends SuggestModal<TFile> {
+	private readonly mappa: { plugin: MappaPlugin; sourcePath: string; onPick: (f: TFile) => void; onCancel: () => void; picked: boolean };
+
+	constructor(plugin: MappaPlugin, sourcePath: string, onPick: (f: TFile) => void, onCancel: () => void) {
+		super(plugin.app);
+		this.mappa = { plugin, sourcePath, onPick, onCancel, picked: false };
+		this.setPlaceholder("Древо, схема или доска — найди по имени");
+		this.modalEl.addClass("mappa-picker");
+		this.limit = 60;
+	}
+
+	getSuggestions(query: string): TFile[] {
+		const p = this.mappa.plugin;
+		const norm = (s: string) => s.toLowerCase().replace(/ё/g, "е");
+		const q = norm(query.trim());
+		const files: TFile[] = [];
+		const seen = new Set<string>();
+		for (const m of p.index.all()) {
+			if (seen.has(m.path) || m.path === this.mappa.sourcePath || p.isDashboardPath(m.path) || !m.standalone || p.index.mapsOf(m.path).length !== 1) continue;
+			seen.add(m.path);
+			const f = this.app.vault.getAbstractFileByPath(m.path);
+			if (f instanceof TFile) files.push(f);
+		}
+		const by = (f: TFile) => norm(f.basename);
+		const hits = q ? files.filter((f) => by(f).includes(q) || q.split(/\s+/).every((w) => norm(f.path).includes(w))) : files;
+		return hits.sort((a, b) => (q ? Number(!by(a).startsWith(q)) - Number(!by(b).startsWith(q)) : 0) || b.stat.mtime - a.stat.mtime);
+	}
+
+	renderSuggestion(f: TFile, el: HTMLElement) {
+		const m = this.mappa.plugin.index.mapsOf(f.path)[0];
+		el.addClass("mappa-picker-item");
+		el.createSpan({ cls: "mappa-picker-name", text: f.basename });
+		if (m) el.createSpan({ cls: "mappa-picker-rest", text: ` · ${kindName(m.kind).toLowerCase()}, ${m.count}` });
+	}
+
+	onClose() {
+		window.setTimeout(() => {
+			if (!this.mappa.picked) this.mappa.onCancel();
+		}, 0);
+	}
+
+	onChooseSuggestion(f: TFile) {
+		this.mappa.picked = true;
+		this.mappa.onPick(f);
+	}
+}
+
 class NotePicker extends SuggestModal<TFile> {
 	private readonly mappa: { plugin: MappaPlugin; sourcePath: string; onPick: (f: TFile) => void; onCancel: () => void; picked: boolean };
 

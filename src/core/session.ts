@@ -6,7 +6,7 @@
 import { Camera, EditorHost, EditorOptions, LiveWindow, MapEditor, MapEditorLike, SchemaViewPrefs, TrailItem } from "./editor";
 import { GraftResult } from "./graft";
 import { plainText } from "./inline";
-import { MapDoc, MapNode } from "./model";
+import { MapDoc, MapNode, isPlaced } from "./model";
 import { serializeDoc } from "./parse";
 import { DoorInfo, EmbedInfo } from "./render";
 import { SchemaEditor } from "./schemaEditor";
@@ -95,6 +95,9 @@ export interface SessionStore<R> {
 	pickNote?(from: R): Promise<string | null>;
 	createNote?(from: R, name: string): Promise<string | null>;
 	pickImage?(from: R): Promise<string | null>;
+	/** доска (0.10): карта, схема или доска целиком; новое древо */
+	pickMap?(from: R): Promise<string | null>;
+	createMap?(from: R, name: string): Promise<string | null>;
 	// ── схема (0.7.0) ──
 	/** что было видно на схеме в прошлый раз (линза, спрятанные типы…) */
 	schemaView?(ref: R): SchemaViewPrefs | null;
@@ -105,7 +108,7 @@ export interface SessionStore<R> {
 	/** древо показали на экране — для «Продолжить» и «Недавних» на дашборде (0.8) */
 	opened?(ref: R): void;
 	/** жесты (0.8): показать самой один раз после обновления */
-	helpOnce?(): boolean;
+	helpOnce?(topic?: "board"): boolean;
 }
 
 export interface SessionHost<R> {
@@ -144,6 +147,8 @@ interface Frame<R> {
 	doc: MapDoc | null;
 	/** карта (строками), какой её знает правка: с чем сливать, если заметку поменяли снаружи (0.9) */
 	base: string[] | null;
+	/** вид, каким его оставили, уходя в дверь: вернулись «Выше» — доска и схема на том же месте (0.10) */
+	camera?: Camera | null;
 }
 
 const SAVE_DELAY = 350;
@@ -378,6 +383,8 @@ export class MapSession<R> {
 			pickNote: store.pickNote ? () => store.pickNote!(ref) : undefined,
 			createNote: store.createNote ? (name) => store.createNote!(ref, name) : undefined,
 			pickImage: store.pickImage ? () => store.pickImage!(ref) : undefined,
+			pickMap: store.pickMap ? () => store.pickMap!(ref) : undefined,
+			createMap: store.createMap ? (name) => store.createMap!(ref, name) : undefined,
 			linkOf: store.nodeLink
 				? (node) => {
 						const l = store.nodeLink!(ref, node);
@@ -388,11 +395,11 @@ export class MapSession<R> {
 			saveSchemaView: store.saveSchemaView ? (v) => store.saveSchemaView!(ref, v) : undefined,
 			camera: store.camera ? () => store.camera!(ref) : undefined,
 			saveCamera: store.saveCamera ? (c) => store.saveCamera!(ref, c) : undefined,
-			helpOnce: store.helpOnce ? () => store.helpOnce!() : undefined,
+			helpOnce: store.helpOnce ? (topic) => store.helpOnce!(topic) : undefined,
 		};
 		store.opened?.(ref);
 		// схема (0.7.0) — свой вид правки над тем же списком
-		ed = doc.kind === "schema" ? new SchemaEditor(this.parent, doc, host, opts) : new MapEditor(this.parent, doc, host, opts);
+		ed = isPlaced(doc.kind) ? new SchemaEditor(this.parent, doc, host, opts) : new MapEditor(this.parent, doc, host, opts);
 		this.editor = ed;
 		ed.start();
 		this.renderTrail();
@@ -407,6 +414,7 @@ export class MapSession<R> {
 		ed.changes = 0;
 		frame.doc = ed.committedDoc();
 		frame.selectPath = ed.selectedPath();
+		frame.camera = ed.viewCamera?.() ?? null;
 		if (this.timer !== null) {
 			window.clearTimeout(this.timer);
 			this.timer = null;
@@ -426,7 +434,7 @@ export class MapSession<R> {
 	up() {
 		if (this.frames.length > 1) {
 			const prev = this.frames[this.frames.length - 2];
-			return this.navigate(this.frames.slice(0, -1), prev.selectPath, "out");
+			return this.navigate(this.frames.slice(0, -1), prev.selectPath, "out", prev.camera ?? null);
 		}
 		return undefined;
 	}
@@ -523,7 +531,7 @@ export class MapSession<R> {
 		const doorPath = ed.map.pathOf(node);
 		// это древо уже на пути — вернуться к нему, а не ходить по кругу
 		const j = this.frames.findIndex((f) => this.store.same(f.ref, ref));
-		if (j >= 0) return this.navigate(this.frames.slice(0, j + 1), this.frames[j].selectPath, "out");
+		if (j >= 0) return this.navigate(this.frames.slice(0, j + 1), this.frames[j].selectPath, "out", this.frames[j].camera ?? null);
 		cur.via = viaOf(ed.map, doorPath);
 		await this.navigate([...this.frames, this.frame(ref, null)], null, "in");
 	}
@@ -534,7 +542,7 @@ export class MapSession<R> {
 		if (!t) return;
 		const frames = this.frames.slice(0, t.frame + 1);
 		// назад к древу — вылетом из двери, через которую ушли
-		return this.navigate(frames, t.path ?? frames[t.frame].selectPath, t.path ? undefined : "out");
+		return this.navigate(frames, t.path ?? frames[t.frame].selectPath, t.path ? undefined : "out", t.path ? null : (frames[t.frame].camera ?? null));
 	}
 
 	/** другой путь из «+N»: подняться по нему в древо, из которого дверь ведёт сюда (выбрана дверь) */

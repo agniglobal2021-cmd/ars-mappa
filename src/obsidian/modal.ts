@@ -203,6 +203,14 @@ export class VaultStore implements SessionStore<MapTarget> {
 		return this.plugin.attacher.createNote(name, from.file?.path ?? "");
 	}
 
+	pickMap(from: MapTarget) {
+		return this.plugin.attacher.pickMap(from.file?.path ?? "");
+	}
+
+	createMap(from: MapTarget, name: string) {
+		return this.plugin.attacher.createMap(name, from.file?.path ?? "");
+	}
+
 	pickImage(from: MapTarget) {
 		return this.plugin.attacher.pickImage(from.file?.path ?? "");
 	}
@@ -229,8 +237,8 @@ export class VaultStore implements SessionStore<MapTarget> {
 		if (from.file) this.plugin.noteOpened(from.file.path, from.index);
 	}
 
-	helpOnce() {
-		return this.plugin.helpOnce();
+	helpOnce(topic?: "board") {
+		return this.plugin.helpOnce(topic);
 	}
 
 	saveSchemaView(from: MapTarget, v: SchemaViewPrefs) {

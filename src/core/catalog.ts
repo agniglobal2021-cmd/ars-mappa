@@ -2,7 +2,7 @@
 
 import { chainOf, threadLinksOf } from "./binding";
 import { plainText, wikilinksOf } from "./inline";
-import { DocKind, MapDoc, MapNode } from "./model";
+import { DocKind, MapDoc, MapNode, isPlaced, kindName } from "./model";
 import { MapBlock, findMapBlocks, headingAbove, parseList, splitLines } from "./parse";
 import { MapProps, mapProps } from "./props";
 import { readSchema } from "./schema";
@@ -74,9 +74,9 @@ export function indexText(path: string, basename: string, text: string, useTab: 
 	const props = mapProps(text);
 	return blocks.map((b) => {
 		const src = lines.slice(b.startLine, b.endLine + 1);
-		const heading = headingAbove(lines, b.markerLine) || basename || (b.kind === "schema" ? "Схема" : "Карта");
+		const heading = headingAbove(lines, b.markerLine) || basename || kindName(b.kind);
 		const doc = parseList(src, { title: heading, defaultUseTab: useTab, kind: b.kind });
-		if (b.kind === "schema") return indexSchema(path, b, doc, src, heading, standalone, props);
+		if (isPlaced(b.kind)) return indexSchema(path, b, doc, src, heading, standalone, props);
 		const links: IndexedMap["links"] = [];
 		const texts: IndexedMap["texts"] = [];
 		const nodes: IndexedNode[] = [];
@@ -120,6 +120,6 @@ function indexSchema(path: string, b: MapBlock, doc: MapDoc, src: string[], head
 		for (const l of wikilinksOf(n.text)) links.push({ target: l.target, path: p });
 		for (const t of threadLinksOf(n.text)) threads.push({ target: t.target, id: t.id, path: p });
 	}
-	return { path, index: b.index, title, heading, count: m.nodes.length, links, threads, texts, src, standalone, nodes, props, kind: "schema" };
+	return { path, index: b.index, title, heading, count: m.nodes.length, links, threads, texts, src, standalone, nodes, props, kind: b.kind };
 }
 

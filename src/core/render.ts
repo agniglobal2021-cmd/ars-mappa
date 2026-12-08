@@ -6,7 +6,7 @@ import { Dir, Fork, Look, StyleDef, Tone, effectiveStyles, resolveLook } from ".
 import { glyph } from "./icons";
 import { InlineContext, renderInline, wikilinksOf } from "./inline";
 import { BACK, LNode, LayoutResult, colIndent, layoutMap } from "./layout";
-import { MapDoc, MapNode } from "./model";
+import { DocKind, MapDoc, MapNode, kindName } from "./model";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const BRANCH_COLORS = 6;
@@ -47,7 +47,12 @@ export interface EmbedInfo {
 	title: string;
 	/** адрес картинки для <img> */
 	src?: string;
+	/** заметка — целиком карта, схема или доска (0.10): в окне живая карта, касание — влёт в неё */
+	map?: DocKind;
 }
+
+/** пометка в src окна: в нём живая карта — окно крупнее и высотой не по тексту (0.10) */
+export const MAP_WINDOW = "mappa:map";
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic)$/i;
 
@@ -62,6 +67,8 @@ export function soleEmbed(text: string): { target: string; alias: string | null;
 
 /** размеры окон и картинок, пока уголком не задали свои (в точках карты) */
 export const WINDOW_SIZE = { w: 280, h: 180 };
+/** окно с живой картой (0.10) — крупнее: карту в нём видно */
+export const MAP_WINDOW_SIZE = { w: 440, h: 300 };
 export const PICTURE_W = 240;
 
 /** пропорции картинок (высота / ширина) — чтобы пересборка не прыгала, пока картинка грузится */
@@ -174,16 +181,37 @@ export function fillEmbedEl(
 		el.classList.add("is-missing");
 		body.textContent = "Такой заметки нет";
 	} else if (opts.fillWindow) opts.fillWindow(body, emb.target);
+	// целиком карта, схема или доска: в окне живая карта (0.10)
+	if (info?.map) {
+		el.classList.add("is-mapwin");
+		el.dataset.map = info.map;
+		el.setAttribute("aria-label", `${kindName(info.map)} «${title}»`);
+		return { kind: "window", src: MAP_WINDOW };
+	}
 	el.setAttribute("aria-label", `Заметка «${title}»`);
 	return { kind: "window" };
 }
 
 /** размер окна или картинки (в точках карты): заданный уголком или обычный */
 export function embedSize(kind: "window" | "picture", src: string | undefined, box: { w?: number; h?: number } | undefined): { w: number; h: number } {
-	if (kind === "window") return { w: box?.w ?? WINDOW_SIZE.w, h: box?.h ?? WINDOW_SIZE.h };
+	if (kind === "window") {
+		const base = src === MAP_WINDOW ? MAP_WINDOW_SIZE : WINDOW_SIZE;
+		return { w: box?.w ?? base.w, h: box?.h ?? base.h };
+	}
 	const w = box?.w ?? PICTURE_W;
 	const r = (src && ratios.get(src)) || 0.66;
 	return { w, h: Math.max(24, Math.round(w * r)) };
+}
+
+/** куда ведёт мысль-дверь: первая ссылка на древо или вставка карты целиком — окно с картой (0.10) */
+export function doorOfNode(text: string, doorOf: CanvasOptions["doorOf"]): { target: string; info: DoorInfo } | null {
+	const emb = soleEmbed(text);
+	if (emb) {
+		if (emb.image || !doorOf || emb.target.includes("#")) return null;
+		const info = doorOf(emb.target);
+		return info ? { target: emb.target, info } : null;
+	}
+	return doorOfText(text, doorOf);
 }
 
 /** первая ссылка мысли, которая ведёт в отдельное древо */
@@ -266,7 +294,7 @@ export function toneVar(t: Tone): string {
 	return `var(--mappa-t-${t})`;
 }
 
-const SIZE_SCALE: Record<string, number> = { small: 0.85, big: 1.25, title: 1.6 };
+export const SIZE_SCALE: Record<string, number> = { small: 0.85, big: 1.25, title: 1.6 };
 
 export interface Rect {
 	x: number;
@@ -742,7 +770,7 @@ export class MapCanvas {
 			el.appendChild(b);
 		}
 		delete el.dataset.door;
-		const door = depth > 0 && !node.isNote ? doorOfText(node.text, this.opts.doorOf) : null;
+		const door = depth > 0 && !node.isNote ? doorOfNode(node.text, this.opts.doorOf) : null;
 		if (door) {
 			el.classList.add("is-door");
 			el.dataset.door = door.target;
@@ -812,7 +840,9 @@ export class MapCanvas {
 		// окно заметки: высота по тексту (до предела в стилях), пока уголком не задали свою; свёрнутое — одна шапка (0.7.2)
 		if (e.kind === "window") {
 			const s = embedSize("window", e.src, box);
-			return { w: s.w, h: e.node.deco.win === "folded" || !box?.h ? null : s.h };
+			// окно с картой — своей высоты: у живой карты нет «высоты по тексту»
+			const auto = e.src !== MAP_WINDOW && !box?.h;
+			return { w: s.w, h: e.node.deco.win === "folded" || auto ? null : s.h };
 		}
 		if (e.kind) return embedSize(e.kind, e.src, box);
 		return { w: e.node.isRoot ? null : (box?.w ?? null), h: null };

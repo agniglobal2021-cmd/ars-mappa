@@ -2,7 +2,7 @@
 // «Новая карта». Деревья, ветви (деревья, в которые ведут двери) и карты внутри заметок.
 // Модуль не знает про Obsidian: карты приходят списком BoardItem, действия — через BoardHost.
 
-import { DocKind, MapDoc } from "./model";
+import { DocKind, MapDoc, isPlaced, kindName } from "./model";
 import { parseList } from "./parse";
 import { DoorInfo, MapCanvas, doorIcon } from "./render";
 import { collectionKey } from "./props";
@@ -45,6 +45,8 @@ export interface BoardHost {
 	onNew(): void;
 	/** «Новая схема» (0.7.0) */
 	onNewSchema?(): void;
+	/** «＋ Создать → Новая доска» (0.10) */
+	onNewBoard?(): void;
 	/** «Импорт карты»: XMind, OPML, FreeMind из «Файлов» */
 	onImport?(): void;
 	/** долгое касание миниатюры; collection — открытая коллекция (имя) или null */
@@ -77,15 +79,17 @@ export function openedAt(t: number, now = Date.now()): string {
 /** сколько карт в ряду «Недавние» */
 const RECENT_MAX = 8;
 
-type Filter = "all" | "trees" | "branches" | "schemas" | "notes";
+type Filter = "all" | "boards" | "trees" | "branches" | "schemas" | "notes";
 
-const isSchema = (i: BoardItem) => i.kind === "schema";
+/** узлы на своих местах — схема или доска (у древа — ветки) */
+const isSchema = (i: BoardItem) => isPlaced(i.kind);
 
 const FILTERS: { id: Filter; label: string; test: (i: BoardItem) => boolean }[] = [
 	{ id: "all", label: "Все", test: () => true },
+	{ id: "boards", label: "Доски", test: (i) => i.kind === "board" },
 	{ id: "trees", label: "Деревья", test: (i) => !isSchema(i) && i.standalone && i.entrances.length === 0 },
 	{ id: "branches", label: "Ветви", test: (i) => !isSchema(i) && i.standalone && i.entrances.length > 0 },
-	{ id: "schemas", label: "Схемы", test: (i) => isSchema(i) },
+	{ id: "schemas", label: "Схемы", test: (i) => i.kind === "schema" },
 	{ id: "notes", label: "В заметках", test: (i) => !isSchema(i) && !i.standalone },
 ];
 
@@ -437,6 +441,7 @@ export class MapsBoard {
 			m.appendChild(b);
 		};
 		item("Новая карта", "Древо мыслей из списка", "mappa-board-new-map", () => this.host.onNew());
+		if (this.host.onNewBoard) item("Новая доска", "Один холст для всего: деревья, схемы, заметки, картинки, текст", "mappa-board-board", () => this.host.onNewBoard?.());
 		if (this.host.onNewSchema) item("Новая схема", "Узлы на своих местах, связи и области", "mappa-board-schema", () => this.host.onNewSchema?.());
 		if (this.host.onImport) item("Импорт карты", "Из XMind, OPML или FreeMind", "mappa-board-import", () => this.host.onImport?.());
 		const tools = anchor.parentElement!;
@@ -706,7 +711,7 @@ export class MapsBoard {
 	private fillTile(t: Tile, found: string) {
 		const i = t.item;
 		t.title.textContent = i.title;
-		t.el.setAttribute("aria-label", `${isSchema(i) ? "Схема" : "Карта"} «${i.title}»`);
+		t.el.setAttribute("aria-label", `${kindName(i.kind)} «${i.title}»`);
 		t.el.classList.toggle("is-schema", isSchema(i));
 		t.from.replaceChildren();
 		t.from.style.display = "";
@@ -722,7 +727,12 @@ export class MapsBoard {
 		t.found.style.display = found ? "" : "none";
 		t.el.classList.toggle("is-pinned", !!i.pinned);
 		t.pin.style.display = i.pinned ? "" : "none";
-		const parts = isSchema(i) ? ["схема", `${i.count} ${plural(i.count, ["узел", "узла", "узлов"])}`] : [`${i.count} ${plural(i.count, ["мысль", "мысли", "мыслей"])}`];
+		const parts =
+			i.kind === "board"
+				? ["доска", `${i.count} ${plural(i.count, ["элемент", "элемента", "элементов"])}`]
+				: isSchema(i)
+					? ["схема", `${i.count} ${plural(i.count, ["узел", "узла", "узлов"])}`]
+					: [`${i.count} ${plural(i.count, ["мысль", "мысли", "мыслей"])}`];
 		if (i.doors) parts.push(`${i.doors} ${plural(i.doors, ["дверь", "двери", "дверей"])}`);
 		parts.push(shortDate(i.mtime));
 		t.meta.textContent = parts.join(" · ");
@@ -732,7 +742,7 @@ export class MapsBoard {
 
 	private sigOf(i: BoardItem): string {
 		// у схемы и запомненный вид: сменил линзу в правке — миниатюра перерисуется
-		const view = i.kind === "schema" ? JSON.stringify(this.host.schemaView?.(i) ?? null) : "";
+		const view = isSchema(i) ? JSON.stringify(this.host.schemaView?.(i) ?? null) : "";
 		return `${i.kind ?? "map"}\n${i.cover ?? ""}\n${i.heading}\n${view}\n${i.src.join("\n")}`;
 	}
 
@@ -774,7 +784,7 @@ export class MapsBoard {
 		}
 		const doc: MapDoc = parseList(item.src, { title: item.heading, defaultUseTab: this.host.useTab ?? true, kind: item.kind });
 		// карта стала схемой или наоборот — холст другой
-		if (t.canvas && (t.canvas instanceof SchemaCanvas) !== (doc.kind === "schema")) {
+		if (t.canvas && (t.canvas instanceof SchemaCanvas) !== isPlaced(doc.kind)) {
 			t.canvas.destroy();
 			t.canvas.stage.remove();
 			t.canvas = null;
@@ -786,7 +796,7 @@ export class MapsBoard {
 				doorOf: this.host.doorOf ? (x: string) => this.host.doorOf!(t.item, x) : undefined,
 				prefs: this.host.schemaView ? () => this.host.schemaView!(t.item) : undefined,
 			};
-			t.canvas = doc.kind === "schema" ? new SchemaCanvas(t.thumb, opts) : new MapCanvas(t.thumb, opts);
+			t.canvas = isPlaced(doc.kind) ? new SchemaCanvas(t.thumb, opts) : new MapCanvas(t.thumb, opts);
 		}
 		if (!t.canvas.setDoc(doc)) return;
 		t.drawn = sig;

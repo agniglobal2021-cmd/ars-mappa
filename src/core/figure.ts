@@ -3,7 +3,7 @@
 
 import { mapImage } from "./exportImage";
 import { plainText } from "./inline";
-import { MapDoc } from "./model";
+import { MapDoc, isPlaced, kindName } from "./model";
 import { SchemaViewPrefs } from "./editor";
 import { DoorInfo, EmbedInfo, MapCanvas } from "./render";
 import { SchemaCanvas } from "./schemaCanvas";
@@ -34,6 +34,8 @@ export interface FigureHost {
 	from?: string;
 	/** схема (0.7.0): что видно — как запомнила её правка */
 	schemaView?(): SchemaViewPrefs | null;
+	/** карта в окне на доске или карте (0.10): без рамки, подписи и кнопок, вписана целиком; касания ловит то, что вокруг */
+	bare?: boolean;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -67,7 +69,9 @@ export class MapFigure {
 	private observer: ResizeObserver | null = null;
 	private rendered = false;
 	private lastWidth = 0;
+	private lastHeight = 0;
 	private destroyed = false;
+	private readonly bare: boolean;
 
 	constructor(
 		parent: HTMLElement | null,
@@ -75,8 +79,9 @@ export class MapFigure {
 		host: FigureHost,
 	) {
 		const d = (parent?.ownerDocument ?? document) as Document;
+		this.bare = !!host.bare;
 		this.el = d.createElement("div");
-		this.el.className = "mappa-figure";
+		this.el.className = this.bare ? "mappa-figure is-bare" : "mappa-figure";
 		const frame = d.createElement("div");
 		frame.className = "mappa-frame";
 		this.box = d.createElement("div");
@@ -92,7 +97,7 @@ export class MapFigure {
 			prefs: host.schemaView ? () => host.schemaView!() : undefined,
 		};
 		// схема (0.7.0) — свой холст: узлы на своих местах
-		this.canvas = doc.kind === "schema" ? new SchemaCanvas(this.box, this.canvasOpts) : new MapCanvas(this.box, this.canvasOpts);
+		this.canvas = isPlaced(doc.kind) ? new SchemaCanvas(this.box, this.canvasOpts) : new MapCanvas(this.box, this.canvasOpts);
 
 		// касание ловим сами и гасим touchend: иначе iPad ставит курсор в заметку рядом с вклейкой,
 		// выскакивает клавиатура, а вместо правки открывается текст списка
@@ -135,6 +140,15 @@ export class MapFigure {
 			});
 		};
 
+		if (this.bare) {
+			// окно на доске: только сама карта — выбрать, тянуть и войти даёт доска
+			this.el.appendChild(frame);
+			this.titleEl = d.createElement("span");
+			if (parent) parent.appendChild(this.el);
+			this.watch();
+			return;
+		}
+
 		const actions = d.createElement("div");
 		actions.className = "mappa-actions";
 		const add = (name: string, label: string, fn: () => void) => {
@@ -172,7 +186,7 @@ export class MapFigure {
 		cap.className = "mappa-caption";
 		const kind = d.createElement("span");
 		kind.className = "mappa-caption-kind";
-		kind.textContent = host.kind ?? (doc.kind === "schema" ? "Схема" : "Карта");
+		kind.textContent = host.kind ?? kindName(doc.kind);
 		this.titleEl = d.createElement("span");
 		this.titleEl.className = "mappa-caption-title";
 		cap.append(kind, this.titleEl);
@@ -250,10 +264,10 @@ export class MapFigure {
 
 	setDoc(doc: MapDoc) {
 		// карта стала схемой или наоборот — холст другой
-		if ((this.canvas instanceof SchemaCanvas) !== (doc.kind === "schema")) {
+		if ((this.canvas instanceof SchemaCanvas) !== isPlaced(doc.kind)) {
 			this.canvas.destroy();
 			this.canvas.stage.remove();
-			this.canvas = doc.kind === "schema" ? new SchemaCanvas(this.box, this.canvasOpts) : new MapCanvas(this.box, this.canvasOpts);
+			this.canvas = isPlaced(doc.kind) ? new SchemaCanvas(this.box, this.canvasOpts) : new MapCanvas(this.box, this.canvasOpts);
 		}
 		this.doc = doc;
 		this.updateTitle();
@@ -261,26 +275,37 @@ export class MapFigure {
 		this.fit();
 	}
 
-	/** вписать карту в ширину вклейки */
+	/** вписать карту в ширину вклейки (в окне — целиком) */
 	fit() {
 		if (this.destroyed) return;
 		const w = this.box.clientWidth;
-		if (!w) return;
+		const h = this.box.clientHeight;
+		if (!w || (this.bare && !h)) return;
 		if (!this.rendered) {
 			this.rendered = this.canvas.setDoc(this.doc);
 			if (!this.rendered) return;
 			this.canvas.afterFonts(() => !this.destroyed && this.refit(true));
-		} else if (w === this.lastWidth) return;
+		} else if (w === this.lastWidth && (!this.bare || h === this.lastHeight)) return;
 		this.refit(false);
 	}
 
 	private refit(remeasure: boolean) {
 		if (remeasure) this.canvas.relayout();
 		const w = this.box.clientWidth;
+		const h = this.box.clientHeight;
 		this.lastWidth = w;
+		this.lastHeight = h;
 		const cw = this.canvas.width;
 		const ch = this.canvas.height;
 		if (!cw || !ch) return;
+		if (this.bare) {
+			// окно: вся карта целиком, посередине; крупнее, чем есть, не делаем
+			const s = Math.min(1, w / cw, h / ch);
+			const left = (w - cw * s) / 2;
+			const top = (h - ch * s) / 2;
+			this.canvas.stage.style.transform = `translate(${left}px, ${top}px) scale(${s})`;
+			return;
+		}
 		const s = Math.min(1, w / cw);
 		const left = Math.max(0, (w - cw * s) / 2);
 		this.canvas.stage.style.transform = `translate(${left}px, 0) scale(${s})`;

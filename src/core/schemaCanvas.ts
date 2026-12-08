@@ -7,8 +7,8 @@ import { THREAD_MARK, echoLinkOf, threadLinksOf, withoutThreads } from "./bindin
 import { LinePattern, LineWidth, Tone, sameName } from "./deco";
 import { glyph } from "./icons";
 import { InlineContext, renderInline } from "./inline";
-import { MapDoc, MapNode } from "./model";
-import { CanvasOptions, DoorInfo, EmbedInfo, Rect, doorIcon, doorOfText, embedSize, fillEmbedEl, soleEmbed, toneVar } from "./render";
+import { MapDoc, MapNode, isPlaced } from "./model";
+import { CanvasOptions, DoorInfo, EmbedInfo, Rect, SIZE_SCALE, doorIcon, doorOfNode, embedSize, fillEmbedEl, soleEmbed, toneVar } from "./render";
 import { SArea, SItem, SLink, SNode, SchemaModel, abbrOf, commonType, fieldValue, lensesOf, membersOf, readSchema, relOf } from "./schema";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -216,6 +216,8 @@ export class SchemaCanvas {
 	private folded = new Set<number>();
 	/** «−» и «+N» у прикреплённого (только в правке) */
 	private foldEls = new Map<number, HTMLElement>();
+	/** множитель размера «−» и «+N» (1 / масштаб вида): только им, а не всему листу (см. setFoldScale) */
+	private foldK = "1";
 	/** середина фигуры по x (в точках схемы): прикреплённое правее — справа, левее — слева */
 	private midX = 0;
 	/** место сверху под стопку подписей областей */
@@ -312,6 +314,8 @@ export class SchemaCanvas {
 		}
 		const m = readSchema(doc);
 		this.model = m;
+		// доска (0.10): текст без рамки, окна и картинки — как есть
+		this.stage.classList.toggle("is-board", doc.kind === "board");
 		// вклейка и миниатюра показывают то же, что правка: запомненную или первую линзу
 		if (!this.opts.interactive) this.view = viewFor(m, doc, this.opts.prefs?.() ?? null);
 		const d = this.stage.ownerDocument;
@@ -375,6 +379,17 @@ export class SchemaCanvas {
 			el.classList.add("has-tone");
 			el.style.setProperty("--mappa-tone", toneVar(n.tone));
 		} else el.style.removeProperty("--mappa-tone");
+		// размер и начертание текста: `размер:крупно`, `жирно`, `курсив` (на доске — из «Стиля», 0.10)
+		const size = node.deco.size;
+		if (size && size !== "normal") {
+			el.dataset.size = size;
+			el.style.setProperty("--mappa-scale", String(SIZE_SCALE[size] ?? 1));
+		} else {
+			delete el.dataset.size;
+			el.style.removeProperty("--mappa-scale");
+		}
+		if (node.deco.bold) el.classList.add("is-bold");
+		if (node.deco.italic) el.classList.add("is-italic");
 		if (node.deco.icon) {
 			const g = glyph(d, node.deco.icon, 16);
 			if (g) {
@@ -415,7 +430,7 @@ export class SchemaCanvas {
 			t.textContent = " ";
 		}
 		el.appendChild(t);
-		if (!emb) {
+		if (!emb && !this.isBoard) {
 			const ab = d.createElement("span");
 			ab.className = "mappa-sch-abbr";
 			ab.setAttribute("aria-hidden", "true");
@@ -439,7 +454,7 @@ export class SchemaCanvas {
 			el.appendChild(mk);
 		}
 		delete el.dataset.door;
-		const door = !emb ? doorOfText(node.text, this.opts.doorOf) : null;
+		const door = doorOfNode(node.text, this.opts.doorOf);
 		if (door) {
 			el.classList.add("is-door");
 			el.dataset.door = door.target;
@@ -452,6 +467,45 @@ export class SchemaCanvas {
 		}
 		if (n.attachments.length) el.classList.add("has-attachments");
 		el.setAttribute("aria-label", n.label || "Узел");
+	}
+
+	private get isBoard(): boolean {
+		return this.doc?.kind === "board";
+	}
+
+	/** размер узла: окно и картинка — заданный уголком или обычный (свёрнутое окно — по шапке);
+	 *  текст — ширина уголком (доска, 0.10), иначе сам */
+	private sizeNode(e: NodeEntry) {
+		const deco = e.it.node.deco;
+		const s = e.el.style;
+		if (e.kind) {
+			const z = embedSize(e.kind, e.src, deco.box);
+			s.width = `${z.w}px`;
+			s.height = e.kind === "window" && deco.win === "folded" ? "" : `${z.h}px`;
+			e.el.classList.toggle("is-folded", e.kind === "window" && deco.win === "folded");
+		} else if (deco.box?.w) {
+			s.width = `${deco.box.w}px`;
+			s.maxWidth = "none";
+		} else {
+			s.width = "";
+			s.maxWidth = "";
+		}
+	}
+
+	private measureNode(e: NodeEntry) {
+		e.w = e.el.offsetWidth;
+		e.h = e.el.offsetHeight;
+		// медальон: круг, пока подпись короткая; длинная — пилюля. На доске текст — прямоугольник
+		e.round = !e.kind && !this.isBoard && !e.it.node.deco.box?.w && Math.abs(e.w - e.h) < e.h * 0.9;
+	}
+
+	/** у узла новый размер (уголок, свернули окно): перемерить его одного и разложить заново */
+	resizeNode(id: number): boolean {
+		const e = this.nodes.get(id);
+		if (!e) return false;
+		this.sizeNode(e);
+		this.measureNode(e);
+		return this.relayout(false);
 	}
 
 	/** прикреплённое: окно, картинка, двойник, дверь или просто мысль — карточкой на полях */
@@ -497,7 +551,7 @@ export class SchemaCanvas {
 			el.appendChild(mk);
 		}
 		delete el.dataset.door;
-		const door = !emb ? doorOfText(node.text, this.opts.doorOf) : null;
+		const door = doorOfNode(node.text, this.opts.doorOf);
 		if (door) {
 			el.classList.add("is-door");
 			el.dataset.door = door.target;
@@ -534,17 +588,11 @@ export class SchemaCanvas {
 			const fs = parseFloat(getComputedStyle(this.stage).fontSize);
 			this.unit = isFinite(fs) && fs > 0 ? fs : 16;
 			let visible = false;
+			// сначала все размеры, потом все замеры: одна раскладка браузера, а не по одной на узел
+			for (const e of this.nodes.values()) this.sizeNode(e);
 			for (const e of this.nodes.values()) {
-				if (e.kind) {
-					const s = embedSize(e.kind, e.src, e.it.node.deco.box);
-					e.el.style.width = `${s.w}px`;
-					e.el.style.height = `${s.h}px`;
-				}
-				e.w = e.el.offsetWidth;
-				e.h = e.el.offsetHeight;
+				this.measureNode(e);
 				if (e.w > 0) visible = true;
-				// медальон: круг, пока подпись короткая; длинная — пилюля
-				e.round = !e.kind && Math.abs(e.w - e.h) < e.h * 0.9;
 			}
 			for (const e of this.atts.values()) {
 				if (e.kind) {
@@ -955,6 +1003,7 @@ export class SchemaCanvas {
 					el = this.stage.ownerDocument.createElement("div");
 					el.className = "mappa-sch-fold";
 					el.dataset.owner = String(o.id);
+					el.style.setProperty("--mappa-k", this.foldK);
 					this.stage.appendChild(el);
 					this.foldEls.set(o.id, el);
 				}
@@ -1137,6 +1186,14 @@ export class SchemaCanvas {
 		this.applyView();
 	}
 
+	/** «−» и «+N» у прикреплённого — одного размера на экране при любом масштабе. Множитель ставится им самим:
+	 *  на весь лист он заставлял бы каждый кадр щипка пересчитывать стиль всех карточек — и карт в окнах доски */
+	setFoldScale(k: string) {
+		if (k === this.foldK) return;
+		this.foldK = k;
+		for (const f of this.foldEls.values()) f.style.setProperty("--mappa-k", k);
+	}
+
 	get detailNow(): Detail {
 		return this.detail;
 	}
@@ -1304,6 +1361,8 @@ export class SchemaCanvas {
 		const refill = (el: HTMLElement, text: string) => {
 			const body = el.querySelector<HTMLElement>(":scope > .mappa-win-body");
 			const emb = soleEmbed(text);
+			// окно, которое правят прямо на доске, не перерисовывать: там курсор (0.7.2, 0.10)
+			if (body?.classList.contains("is-live")) return;
 			if (body && emb && !el.classList.contains("is-missing")) this.opts.fillWindow!(body, emb.target);
 		};
 		for (const e of this.nodes.values()) if (e.kind === "window") refill(e.el, e.it.node.text);
@@ -1328,7 +1387,7 @@ function toneOfOwner(o: SItem | SLink): Tone | null {
 
 /** холст карты или схемы — то, что нужно вклейке, дашборду и «Картинкой» */
 export function isSchemaDoc(doc: MapDoc | null | undefined): boolean {
-	return doc?.kind === "schema";
+	return isPlaced(doc?.kind);
 }
 
 export type { CanvasOptions };

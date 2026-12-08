@@ -63,6 +63,10 @@ export interface EditorHost {
 	pickNote?(): Promise<string | null>;
 	/** «Прикрепить → Новую заметку…»: создать заметку с этим именем; текст ссылки или null */
 	createNote?(name: string): Promise<string | null>;
+	/** доска (0.10): «Добавить → Древо или схему…» — текст ссылки для ![[…]] или null */
+	pickMap?(): Promise<string | null>;
+	/** доска (0.10): «Добавить → Новое древо…» — новая заметка-карта с этим центром */
+	createMap?(name: string): Promise<string | null>;
 	/** «Прикрепить → Картинку…»: из «Фото» или «Файлов» в папку вложений; текст ссылки или null.
 	 *  Выбор файла открывается только в том же касании — вызывать сразу */
 	pickImage?(): Promise<string | null>;
@@ -109,7 +113,8 @@ export interface EditorHost {
 	camera?(): Camera | null;
 	saveCamera?(c: Camera): void;
 	/** жесты (0.8): true — показать самой, один раз после обновления (и запомнить, что показали) */
-	helpOnce?(): boolean;
+	/** жесты: показать самим один раз (topic «board» — на первой доске, 0.10) */
+	helpOnce?(topic?: "board"): boolean;
 }
 
 /** что схема помнит о виде (в настройках плагина, не в заметке: правка заметки ради вида — лишний конфликт синхронизации) */
@@ -455,8 +460,10 @@ export class MapEditor implements MapEditorLike {
 		this.fit(true);
 		// перечитали ту же карту (правка снаружи) — вид как был; открыли просто так (не на найденной мысли,
 		// не через дверь, не новую) — на том же месте, где ушли (0.8)
+		// вылет из двери (0.6.1) показывает себя сам — вид «как оставили» ему не нужен
 		const cam =
-			this.opts.camera ?? (!this.opts.selectPath && !this.opts.arrive && !this.opts.editRoot ? (this.host.camera?.() ?? null) : null);
+			(this.opts.arrive !== "out" ? this.opts.camera : null) ??
+			(!this.opts.selectPath && !this.opts.arrive && !this.opts.editRoot ? (this.host.camera?.() ?? null) : null);
 		const want = this.opts.selectPath ? this.doc.byPath(this.opts.selectPath) : cam?.sel ? this.doc.byPath(cam.sel) : null;
 		this.select(want ?? this.doc.root);
 		if (cam) this.applyCamera(cam);
@@ -3336,6 +3343,8 @@ export class MapEditor implements MapEditorLike {
 			// окно заметки: ещё касание — правка прямо в окне (0.7.2), свёрнутое — развернуть; картинка — открыть.
 			// строку вставки правит «Изменить»
 			const emb = !node.isNote && !node.isRoot ? soleEmbed(node.text) : null;
+			// окно с картой (0.10): ещё касание — влёт в неё, как в дверь
+			if (emb && this.doorTarget(node)) return this.openDoor(node);
 			if (emb && this.canvas.kindOf(node.id) === "window") {
 				if (node.deco.win === "folded") return this.setWindowFolded(node, false);
 				if (this.startLive(node, emb.target)) return;

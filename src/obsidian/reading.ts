@@ -5,6 +5,7 @@ import { MarkdownPostProcessorContext, MarkdownRenderChild, Notice, TFile } from
 import { MapFigure } from "../core/figure";
 import { MapBlock, findMapBlocks, headingAbove, parseList, splitLines } from "../core/parse";
 import { embedSrc } from "../core/binding";
+import { kindName } from "../core/model";
 import { MapEmbed } from "./mapEmbed";
 import type MappaPlugin from "../main";
 
@@ -69,7 +70,7 @@ export function registerReading(plugin: MappaPlugin) {
 		const file = plugin.app.vault.getAbstractFileByPath(ctx.sourcePath);
 		const basename = file instanceof TFile ? file.basename : "";
 		const doc = parseList(lines.slice(block.startLine, block.endLine + 1), {
-			title: headingAbove(lines, block.markerLine) || basename || (block.kind === "schema" ? "Схема" : "Карта"),
+			title: headingAbove(lines, block.markerLine) || basename || kindName(block.kind),
 			defaultUseTab: plugin.useTabs(),
 			kind: block.kind,
 		});

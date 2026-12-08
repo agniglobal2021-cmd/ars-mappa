@@ -2345,6 +2345,8 @@ body {
 }
 .mappa-stage .mappa-node.mappa-sch-node.is-window,
 .mappa-stage .mappa-node.mappa-sch-node.is-picture { border-radius: 0; padding: 0; min-width: 0; min-height: 0; max-width: none; }
+/* окно на схеме и доске — как на карте: шапка и тело во всю ширину, текст слева, обычный */
+.mappa-stage .mappa-node.mappa-sch-node.is-window { align-items: stretch; justify-content: flex-start; text-align: left; font-weight: 400; line-height: 1.35; }
 .mappa-stage .mappa-node.mappa-sch-node.has-tone {
 	background-color: color-mix(in srgb, var(--mappa-tone) var(--mappa-tint), var(--mappa-card));
 	border-color: color-mix(in srgb, var(--mappa-tone) 72%, var(--mappa-frame));
@@ -2977,3 +2979,100 @@ body {
 .mappa-help-does { color: var(--mappa-ink); }
 .mappa-help-ok { align-self: flex-end; min-width: 120px; }
 .is-phone .mappa-help-row { grid-template-columns: 1fr; gap: 1px; font-size: 13px; }
+
+/* ── доска (0.10) ── */
+
+/* текст — без рамки, как запись на листе; с цветом — листок-наклейка */
+.mappa-stage.is-board .mappa-node.mappa-sch-node:not(.is-window):not(.is-picture) {
+	min-width: 1.4em;
+	min-height: 0;
+	max-width: 17em;
+	padding: .3em .45em;
+	border-radius: 2px;
+	text-align: left;
+	align-items: flex-start;
+	font-size: calc(1em * var(--mappa-scale, 1));
+	font-weight: 400;
+	line-height: 1.35;
+	background-color: transparent;
+	border-color: transparent;
+	box-shadow: none;
+}
+.mappa-stage.is-board .mappa-node.mappa-sch-node.has-tone:not(.is-window):not(.is-picture) {
+	padding: .6em .75em;
+	background-color: color-mix(in srgb, var(--mappa-tone) var(--mappa-tint), var(--mappa-card));
+	box-shadow: 2px 2px 0 var(--mappa-shadow);
+}
+.mappa-stage.is-board .mappa-node.mappa-sch-node:not(.is-window):not(.is-picture):is(.is-bold, [data-size="title"]) { font-weight: 700; }
+.mappa-stage.is-board .mappa-node.mappa-sch-node:not(.is-window):not(.is-picture)[data-size="title"] { line-height: 1.15; }
+.mappa-viewport .mappa-stage.is-board .mappa-node.mappa-sch-node.is-selected:not(.is-window):not(.is-picture):not(.has-tone) { background-color: var(--mappa-well); }
+/* издали на доске — тот же текст, мельче (букв вместо имён, как у схемы, нет) */
+.mappa-schema.is-board.lod-far .mappa-sch-node > :is(.mappa-text, .mappa-icon) { visibility: visible; }
+
+/* у схемы и доски своей ветки нет: шапка окна — цветом узла или рамки; правка в окне — заметной рамкой */
+.mappa-stage.mappa-schema .mappa-node.is-window { --mappa-branch: var(--mappa-tone, var(--mappa-frame)); }
+.mappa-stage.mappa-schema .mappa-node.is-window.is-live { box-shadow: 0 0 0 3px var(--mappa-accent); }
+
+/* окно с картой, схемой или доской: живая карта целиком, вход — касанием; колода-дверь снизу видна целиком */
+.mappa-stage .mappa-node.is-window.is-mapwin { overflow: visible; }
+.mappa-node.is-window.is-mapwin > .mappa-win-body {
+	position: relative;
+	padding: 0;
+	-webkit-mask-image: none;
+	mask-image: none;
+	background-color: var(--mappa-page);
+}
+.mappa-figure.is-bare { position: absolute; inset: 0; margin: 0; }
+.mappa-figure.is-bare > .mappa-frame {
+	height: 100%;
+	box-sizing: border-box;
+	padding: 0;
+	border: 0;
+	background: none;
+	box-shadow: none;
+}
+.mappa-figure.is-bare .mappa-static { height: 100%; min-height: 0; }
+
+/* «＋ Добавить» */
+.mappa-add-list { display: flex; flex-direction: column; gap: 6px; }
+.mappa-btn.mappa-add-item {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	justify-content: center;
+	gap: 3px;
+	height: auto;
+	min-height: 48px;
+	padding: 6px 12px;
+	font-weight: 700;
+	line-height: 1.2;
+	white-space: normal;
+}
+.mappa-add-note { font-size: 12px; font-weight: 400; color: var(--mappa-muted); }
+
+/* мини-карта большой доски: правый нижний угол, над «?»; касание и ведение — туда */
+.mappa-mini {
+	position: absolute;
+	right: 10px;
+	bottom: 54px;
+	z-index: 3;
+	display: none;
+	border: 1px solid var(--mappa-frame);
+	background-color: color-mix(in srgb, var(--mappa-page) 90%, transparent);
+	box-shadow: 2px 2px 0 var(--mappa-shadow);
+	touch-action: none;
+	cursor: pointer;
+}
+.mappa-mini.is-shown { display: block; }
+.mappa-mini.is-active { border-color: var(--mappa-accent); }
+.mappa-mini > svg { display: block; width: 100%; height: 100%; overflow: hidden; }
+.mappa-mini-item { fill: color-mix(in srgb, var(--mappa-ink) 30%, transparent); }
+.mappa-mini-item.is-window { fill: color-mix(in srgb, var(--mappa-frame) 70%, transparent); }
+.mappa-mini-item.is-picture { fill: color-mix(in srgb, var(--mappa-accent) 40%, transparent); }
+.mappa-mini-view {
+	fill: color-mix(in srgb, var(--mappa-accent) 14%, transparent);
+	stroke: var(--mappa-accent);
+	stroke-width: 1.5;
+	vector-effect: non-scaling-stroke;
+}
+.mappa-sch-editor:is(.is-typing, .has-sheet) .mappa-mini { display: none; }

@@ -981,7 +981,7 @@ for (const [device, theme] of [
 	await page.goto(appUrl);
 	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
 	await page.evaluate((v) => window.boot(v), VAULT);
-	eq(await page.evaluate(() => window.ownFields()), { MapModal: ["mappa"], ImportReport: ["mappa"], MapView: ["mappa"], MapsView: ["mappa"], SchemaChooser: ["mappa"] }, "у окон и вкладок Mappa нет своих полей с именами, как у Obsidian");
+	eq(await page.evaluate(() => window.ownFields()), { MapModal: ["mappa"], ImportReport: ["mappa"], MapView: ["mappa"], MapsView: ["mappa"], SchemaChooser: ["mappa"], BoardNamer: ["mappa"] }, "у окон и вкладок Mappa нет своих полей с именами, как у Obsidian");
 
 	// дашборд с левой панели
 	await page.evaluate(() => window.ribbon("Карты"));
@@ -4782,8 +4782,8 @@ for (const [device, theme] of [
 	await page.waitForTimeout(80);
 	eq(
 		await page.evaluate(() => [...document.querySelectorAll(".mappa-board-menu .mappa-board-menu-label")].map((x) => x.textContent)),
-		["Новая карта", "Новая схема", "Импорт карты"],
-		"«＋ Создать» — карта, схема, импорт",
+		["Новая карта", "Новая доска", "Новая схема", "Импорт карты"],
+		"«＋ Создать» — карта, доска, схема, импорт",
 	);
 	// касание мимо меню (по заголовку «Карты») — меню закрылось, ничего не открылось
 	await tapText(page, ".mappa-board-title", "Карты");

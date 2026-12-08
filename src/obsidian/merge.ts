@@ -11,7 +11,7 @@ import { nodeLink, rewriteBlockRefs } from "../core/binding";
 import { indexText } from "../core/catalog";
 import { GraftResult } from "../core/graft";
 import { linkDisplay, rewriteWikilinks, wikilinksOf } from "../core/inline";
-import { MapDoc, MapNode } from "../core/model";
+import { MapDoc, MapNode, isPlaced, kindName } from "../core/model";
 import { parseMapAt } from "../core/parse";
 import type MappaPlugin from "../main";
 import { MapView } from "./mapView";
@@ -45,8 +45,10 @@ export class Merger {
 	/** заметка — только карта (и свойства), и древо не ведёт обратно сюда */
 	private checkTree(nested: TFile, parentPath: string): string | null {
 		const maps = this.plugin.index.mapsOf(nested.path);
-		if (maps.some((m) => m.kind === "schema")) return `«${nested.basename}» — схема: её узлы стоят на своих местах, ветками древа они не станут. Влить нельзя`;
-		if (this.plugin.index.mapsOf(parentPath).some((m) => m.kind === "schema")) return "Это схема: древо в неё не вливается — оно остаётся за дверью";
+		const placed = maps.find((m) => isPlaced(m.kind));
+		if (placed) return `«${nested.basename}» — ${kindName(placed.kind).toLowerCase()}: её узлы стоят на своих местах, ветками древа они не станут. Влить нельзя`;
+		const host = this.plugin.index.mapsOf(parentPath).find((m) => isPlaced(m.kind));
+		if (host) return `Это ${kindName(host.kind).toLowerCase()}: древо в неё не вливается — оно остаётся за дверью`;
 		if (maps.length !== 1 || !maps[0].standalone) return `В заметке «${nested.basename}» кроме карты есть другой текст — влить нельзя, чтобы его не потерять`;
 		if (this.plugin.treesBelow(nested.path).has(parentPath)) return `Древо «${nested.basename}» само ведёт дверью в эту карту — влить нельзя: вышел бы круг`;
 		return null;

@@ -9,6 +9,7 @@ import { ImportReport } from "../../../src/obsidian/importReport";
 import { MapView } from "../../../src/obsidian/mapView";
 import { MapModal } from "../../../src/obsidian/modal";
 import { SchemaChooser } from "../../../src/obsidian/schemaChooser";
+import { BoardNamer } from "../../../src/obsidian/boardNamer";
 import { MapTarget } from "../../../src/obsidian/target";
 import { App, Modal, TextFileView, WorkspaceLeaf, editorInfoField, editorLivePreviewField } from "./obsidian";
 
@@ -112,6 +113,7 @@ window.ownFields = () => {
 		MapView: extra(new MapView(leaf as never, plugin), new BareText(leaf)),
 		MapsView: extra(new MapsView(leaf as never, plugin), new BareText(leaf)),
 		SchemaChooser: extra(new SchemaChooser(app as never, () => {}), new Modal(app)),
+		BoardNamer: extra(new BoardNamer(app as never, () => {}), new Modal(app)),
 	};
 };
 
@@ -125,7 +127,7 @@ window.boot = async (files, data) => {
 	const plugin = new MappaPlugin(app as never, { id: "ars-mappa", name: "Mappa", version: "test" } as never);
 	window.plugin = plugin;
 	(plugin as unknown as { _loaded: boolean })._loaded = true;
-	await plugin.saveData(data ?? { helpSeen: HELP_VERSION });
+	await plugin.saveData(data ?? { helpSeen: HELP_VERSION, boardHelpSeen: true });
 	await plugin.onload();
 	plugin.index.start();
 	await plugin.index.ready;

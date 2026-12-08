@@ -26,13 +26,14 @@ import { BoardItem } from "./core/board";
 import { Camera, SchemaViewPrefs } from "./core/editor";
 import { blankTemplate, familyTemplate, sefirotTemplate } from "./core/schemaTemplate";
 import { SchemaChooser } from "./obsidian/schemaChooser";
+import { BoardNamer } from "./obsidian/boardNamer";
 import { MapFigure } from "./core/figure";
 import { HELP_VERSION } from "./core/gestures";
 import { MergeConflict } from "./core/merge3";
 import { ImportError, importMap } from "./core/importer";
 import { plainText, sanitizeFileName } from "./core/inline";
-import { MapDoc, MapNode } from "./core/model";
-import { FORMAT_VERSION, MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, serializeDoc, splitLines } from "./core/parse";
+import { MapDoc, MapNode, isPlaced, kindName } from "./core/model";
+import { BOARD_MARKER_TEXT, FORMAT_VERSION, MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, serializeDoc, splitLines } from "./core/parse";
 import { DoorInfo } from "./core/render";
 import { Entrance, MapSession, ParentFrame } from "./core/session";
 import { blockLinksOf, threadLinksOf } from "./core/binding";
@@ -76,6 +77,8 @@ interface MappaSettings {
 	opened: { key: string; at: number }[];
 	/** подсказку жестов показали для этой версии (0.8) */
 	helpSeen: string;
+	/** жесты доски показали на первой открытой доске (0.10) */
+	boardHelpSeen: boolean;
 }
 
 const DEFAULT_SETTINGS: MappaSettings = {
@@ -88,6 +91,7 @@ const DEFAULT_SETTINGS: MappaSettings = {
 	cameras: {},
 	opened: [],
 	helpSeen: "",
+	boardHelpSeen: false,
 };
 
 /** сколько карт помнить: где стояли и что открывали */
@@ -120,6 +124,14 @@ const ICON_SCHEMA = `<g fill="none" stroke="currentColor" stroke-width="8" strok
 <circle cx="84" cy="44" r="10"/>
 <circle cx="50" cy="86" r="10"/>
 <path d="M42 21L23 37M58 21L77 37M26 44H74M23 52L43 79M77 52L57 79M50 24V76"/>
+</g>`;
+
+// значок доски (0.10): холст, на нём окно, листок и строки текста
+const ICON_BOARD = `<g fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="square" stroke-linejoin="miter">
+<rect x="6" y="6" width="88" height="88"/>
+<rect x="20" y="20" width="36" height="28"/>
+<rect x="64" y="54" width="18" height="26"/>
+<path d="M20 64H48M20 78H40"/>
 </g>`;
 
 // значок дашборда: четыре миниатюры карт
@@ -162,6 +174,8 @@ export default class MappaPlugin extends Plugin {
 	readonly figures = new Set<MapFigure>();
 	/** вклейки чужих карт ![[Карта]] — перерисовать, когда карту в источнике поправили (0.6.4) */
 	readonly mapEmbeds = new Set<MapEmbed>();
+	/** окна с живой картой (0.10): перерисовать, когда указатель перечитал карты */
+	readonly mapWindows = new Set<() => void>();
 	/** выращенные деревья: путь заметки → что в неё записано, откуда и какие id уехали (для отмены) */
 	private readonly grown = new Map<string, { content: string; source: string | null; ids: Set<string> }>();
 	/** вкладки, где заметку-дашборд попросили открыть заметкой */
@@ -179,6 +193,7 @@ export default class MappaPlugin extends Plugin {
 		addIcon("mappa", ICON);
 		addIcon("mappa-maps", ICON_MAPS);
 		addIcon("mappa-schema", ICON_SCHEMA);
+		addIcon("mappa-board", ICON_BOARD);
 
 		this.registerView(MAPS_VIEW, (leaf) => new MapsView(leaf, this));
 		this.registerView(MAP_VIEW, (leaf) => new MapView(leaf, this));
@@ -188,9 +203,11 @@ export default class MappaPlugin extends Plugin {
 		this.addRibbonIcon("mappa", "Новая карта", () => this.newMap());
 		this.addRibbonIcon("mappa-maps", "Карты", () => void this.openDashboard());
 		this.addRibbonIcon("mappa-schema", "Новая схема", () => this.newSchema());
+		this.addRibbonIcon("mappa-board", "Новая доска", () => this.newBoard());
 
 		this.addCommand({ id: "new-map", name: "Новая карта", icon: "mappa", callback: () => this.newMap() });
 		this.addCommand({ id: "new-schema", name: "Новая схема", icon: "mappa-schema", callback: () => this.newSchema() });
+		this.addCommand({ id: "new-board", name: "Новая доска", icon: "mappa-board", callback: () => this.newBoard() });
 		this.addCommand({ id: "open-maps", name: "Открыть карты", icon: "mappa-maps", callback: () => void this.openDashboard() });
 		this.addCommand({ id: "check-dashboard", name: "Проверить дашборд карт", icon: "mappa-maps", callback: () => this.checkDashboard() });
 		this.addCommand({ id: "import-map", name: "Импорт карты", icon: "mappa", callback: () => this.pickImportFile() });
@@ -441,6 +458,7 @@ export default class MappaPlugin extends Plugin {
 		this.settings.cameras = { ...(this.settings.cameras ?? {}) };
 		this.settings.opened = Array.isArray(this.settings.opened) ? this.settings.opened.filter((o) => o && typeof o.key === "string") : [];
 		if (typeof this.settings.helpSeen !== "string") this.settings.helpSeen = "";
+		this.settings.boardHelpSeen = this.settings.boardHelpSeen === true;
 	}
 
 	// ── где стояла карта и что открывали (0.8) ──
@@ -476,8 +494,15 @@ export default class MappaPlugin extends Plugin {
 		return this.settings.opened ?? [];
 	}
 
-	/** жесты поверх карты: показать самой один раз после обновления — и запомнить */
-	helpOnce(): boolean {
+	/** жесты поверх карты: показать самой один раз после обновления — и запомнить.
+	 *  topic «board» — жесты доски на первой открытой доске (0.10) */
+	helpOnce(topic?: "board"): boolean {
+		if (topic === "board") {
+			if (this.settings.boardHelpSeen) return false;
+			this.settings.boardHelpSeen = true;
+			this.saveSettingsSoon();
+			return true;
+		}
 		if (this.settings.helpSeen === HELP_VERSION) return false;
 		this.settings.helpSeen = HELP_VERSION;
 		this.saveSettingsSoon();
@@ -557,6 +582,23 @@ export default class MappaPlugin extends Plugin {
 				await this.openMapTab(file);
 			} catch (err) {
 				this.reportError(`не удалось создать схему в «${folder || "/"}»`, err);
+			}
+		}).open();
+	}
+
+	/** «Новая доска» (0.10): имя — и новая заметка `%% доска %%` в папке карт, сразу во вкладке.
+	 *  Первый элемент — имя доски заголовком посередине; дальше «＋ Добавить» */
+	newBoard() {
+		new BoardNamer(this.app, async (name) => {
+			const folder = this.folderPath();
+			try {
+				await this.ensureFolder(folder);
+				const title = name.replace(/%%/g, "").replace(/\s+/g, " ").trim() || "Новая доска";
+				const file = await this.app.vault.create(freePath(this, folder, title), `${BOARD_MARKER_TEXT}\n- ${title} %%@0,0 размер:заголовок%%\n`);
+				await this.index.update(file);
+				await this.openMapTab(file);
+			} catch (err) {
+				this.reportError(`не удалось создать доску в «${folder || "/"}»`, err);
 			}
 		}).open();
 	}
@@ -802,8 +844,8 @@ export default class MappaPlugin extends Plugin {
 	doorDoc(target: string, sourcePath: string): MapDoc | null {
 		const file = this.index.resolveMapFile(target, sourcePath);
 		const m = file ? this.index.mapsOf(file.path)[0] : null;
-		// за дверью схема: древом её не приоткрыть — откроется сразу схемой
-		if (!m || m.kind === "schema") return null;
+		// за дверью схема или доска: древом её не приоткрыть — откроется сразу ею
+		if (!m || isPlaced(m.kind)) return null;
 		return parseList(m.src, { title: m.heading, defaultUseTab: this.useTabs() });
 	}
 
@@ -1123,6 +1165,7 @@ export default class MappaPlugin extends Plugin {
 		this.doorSig = sig;
 		for (const s of this.sessions) s.refresh(doors);
 		for (const e of this.mapEmbeds) e.render();
+		for (const w of [...this.mapWindows]) w();
 		recheckLiveEmbeds(this);
 		if (doors) for (const f of this.figures) if (f.hasLinks) f.refresh();
 		// плашки пути у привязанных строк: узлы появились, переехали или переименовались
@@ -1273,8 +1316,9 @@ export default class MappaPlugin extends Plugin {
 		// схема или древо — по указателю: сама заметка, а для вклейки — схема с таким названием
 		const all = this.index.all();
 		const own = all.find((m) => m.path === sourcePath && m.title === title);
-		const schema = own ? own.kind === "schema" : all.some((m) => m.kind === "schema" && m.title === title) && !all.some((m) => m.kind !== "schema" && m.title === title);
-		const name = schema ? `${sanitizeFileName(title) || "Схема"} (схема).png` : `${sanitizeFileName(title) || "Карта"} (карта).png`;
+		const kind = own ? own.kind : (all.find((m) => m.title === title)?.kind ?? "map");
+		const word = kindName(kind);
+		const name = `${sanitizeFileName(title) || word} (${word.toLowerCase()}).png`;
 		let dir = ATTACHMENTS_FALLBACK;
 		try {
 			const p = await this.app.fileManager.getAvailablePathForAttachment(name, sourcePath);
