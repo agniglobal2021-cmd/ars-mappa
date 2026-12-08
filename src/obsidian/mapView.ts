@@ -83,6 +83,16 @@ export class MapView extends TextFileView {
 		void this.mappa.session?.editor?.saveImage();
 	}
 
+	/** «Выгрузить…» (1.0) из меню вкладки и палитры команд: лист с форматами */
+	mappaExport() {
+		this.mappa.session?.editor?.openExport();
+	}
+
+	/** «Показ» (1.0) из меню вкладки и палитры команд: по шагам во весь экран (на iPhone кнопки вверху нет) */
+	mappaShow() {
+		this.mappa.session?.editor?.startShow();
+	}
+
 	onPaneMenu(menu: Menu, source: string): void {
 		const file = this.file;
 		if (file && this.mappa.session?.editor) {
@@ -92,6 +102,20 @@ export class MapView extends TextFileView {
 					.setIcon("image")
 					.setSection("pane")
 					.onClick(() => this.mappaSaveImage()),
+			);
+			menu.addItem((i) =>
+				i
+					.setTitle("Выгрузить…")
+					.setIcon("mappa-export")
+					.setSection("pane")
+					.onClick(() => this.mappaExport()),
+			);
+			menu.addItem((i) =>
+				i
+					.setTitle("Показ")
+					.setIcon("mappa-show")
+					.setSection("pane")
+					.onClick(() => this.mappaShow()),
 			);
 		}
 		if (file) {
@@ -133,6 +157,7 @@ export class MapView extends TextFileView {
 				onOpenLink: (href, internal, ref) => this.mappa.plugin.openLink(href, internal, ref.file?.path ?? ""),
 				onEditor: () => this.mappa.updateKeyboard?.(),
 				onSaveImage: (png, title, ref) => this.mappa.plugin.saveMapImage(png, title, ref.file?.path ?? file.path),
+				onSaveFile: (out, ref) => this.mappa.plugin.saveExport(out, ref.file?.path ?? file.path),
 				onError: (m) => new Notice(`Mappa: ${m}`),
 				// окно заметки: на iPad — справа рядом с картой
 				onOpenEmbed: (target, ref) => void this.mappa.plugin.attacher.open(target, ref.file?.path ?? file.path),

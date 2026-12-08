@@ -12,7 +12,10 @@ import { carryIds } from "./binding";
 import { CardInput } from "./cardInput";
 import { BOX_H, BOX_W, LinePattern, LineWidth, PATTERNS, TONES, Tone, WIDTHS, clampBox, sameName } from "./deco";
 import { Camera, EditorHost, EditorOptions, LiveWindow, MapEditorLike, SchemaViewPrefs, TrailItem, bindTap, el } from "./editor";
+import { ExportKind, exportsFor, pngToPdf } from "./exportDoc";
 import { mapImage } from "./exportImage";
+import { ExportSheet } from "./exportMenu";
+import { ShowControls, View, flyView, frameView, readingOrder } from "./show";
 import { BOARD_GESTURES, GestureHelp, NEWS_BOARD, SCHEMA_GESTURES, helpButton } from "./gestures";
 import { plainText } from "./inline";
 import { MapDoc, MapNode, kindName } from "./model";
@@ -143,6 +146,10 @@ export class SchemaEditor implements MapEditorLike {
 	private editSnapshot: MapDoc | null = null;
 	private committing = false;
 	private history: MapDoc[] = [];
+	/** отменённое — для «Вернуть» (⇧⌘Z, 1.0); новая правка его сбрасывает */
+	private future: MapDoc[] = [];
+	/** когда последний раз сдвигали стрелками: подряд — одна отмена на всё */
+	private nudgedAt = 0;
 	private tx = 0;
 	private ty = 0;
 	private scale = 1;
@@ -196,7 +203,12 @@ export class SchemaEditor implements MapEditorLike {
 		this.buttons.fit = this.topButton(top, "Целиком", "align", () => this.fit(false), this.board ? "Вся доска на экране" : "Вся схема на экране");
 		if (host.onUp) this.buttons.up = this.topButton(top, "Выше", "up", () => this.goUp(), "На древо выше");
 		this.buttons.undo = this.topButton(top, "Отменить", "undo", () => this.undo(), "Отменить");
-		if (host.onSaveImage) this.buttons.image = this.topButton(top, "Картинкой", "image", () => void this.saveImage(), "Сохранить картинкой (PNG)");
+		// «Показ» (1.0): по шагам во весь экран; на iPhone — в меню вкладки
+		this.buttons.show = this.topButton(top, "Показ", "show", () => this.startShow(), this.board ? "Показ: доска по шагам во весь экран" : "Показ: схема по шагам во весь экран");
+		this.buttons.show.classList.add("mappa-show-open");
+		// «Выгрузить» (1.0): картинка и PDF; где сохраняют только картинку — «Картинкой», как было
+		if (host.onSaveFile) this.buttons.image = this.topButton(top, "Выгрузить", "export", () => this.openExport(), "Выгрузить: картинка, PDF");
+		else if (host.onSaveImage) this.buttons.image = this.topButton(top, "Картинкой", "image", () => void this.saveImage(), "Сохранить картинкой (PNG)");
 		if (host.onShowText) this.buttons.text = this.topButton(top, "Списком", "text", () => this.showText(), "Показать списком в заметке");
 		this.el.appendChild(top);
 
@@ -392,7 +404,8 @@ export class SchemaEditor implements MapEditorLike {
 
 	/** правку сейчас не перебьёшь: не печатают, не тянут, лист закрыт (0.9) */
 	isIdle(): boolean {
-		return !this.editing && !this.live && !this.resizing && this.gesture.kind === "none" && !this.sheetEl && !this.help.isOpen;
+		// идёт показ — приехавшее с другого устройства подождёт его конца
+		return !this.editing && !this.live && !this.resizing && this.gesture.kind === "none" && !this.sheetEl && !this.help.isOpen && !this.showing;
 	}
 
 	selectedPath(): number[] | null {
@@ -406,11 +419,14 @@ export class SchemaEditor implements MapEditorLike {
 	}
 
 	destroy() {
+		// закрыли посреди показа — сначала вернуть вид, как был
+		this.showing?.controls.close();
 		this.stopLive();
 		if (this.resizing?.frame) cancelAnimationFrame(this.resizing.frame);
 		this.resizing = null;
 		this.destroyed = true;
 		this.help.close(true);
+		this.exportSheet?.close(true);
 		window.clearTimeout(this.pressTimer);
 		window.clearTimeout(this.flashTimer);
 		if (this.threadsRaf !== null) cancelAnimationFrame(this.threadsRaf);
@@ -426,6 +442,107 @@ export class SchemaEditor implements MapEditorLike {
 		this.markNarrow();
 		this.applyTransform();
 		if (this.editing) this.ensureVisible(this.editing.id, true);
+		// идёт показ — тот же шаг в новом размере
+		if (this.showing) this.showStep(this.showing.controls.index, 0);
+	}
+
+	// ── «Показ» (1.0): по шагам во весь экран. Схема с маршрутом — по маршруту, иначе — как читают страницу;
+	//    в конце — всё целиком ──
+
+	private showing: {
+		controls: ShowControls;
+		ids: number[];
+		route: number | null;
+		keep: { view: View; primary: number | null; multi: number[]; mode: SchemaMode };
+		stop: () => void;
+		offResize: () => void;
+	} | null = null;
+
+	startShow() {
+		if (this.showing || this.destroyed || this.exporting) return;
+		if (this.editing) this.stopEditing();
+		if (this.live) this.stopLive();
+		if (this.sheet || this.sheetEl) this.closeSheet();
+		this.hidePick();
+		this.exportSheet?.close(true);
+		this.help.close(true);
+		// маршрут схемы: идущий сейчас или первый
+		const routeAt = !this.board && this.doc.routes.length ? (this.routePlay?.index ?? 0) : null;
+		const routeIds = routeAt !== null ? routeNodes(this.model, this.doc.routes[routeAt]).map((n) => n.id) : [];
+		const route = routeIds.length >= 2 ? routeAt : null;
+		const ids = route !== null ? routeIds : readingOrder(this.model.nodes.map((n) => ({ id: n.id, r: this.canvas.rectOf(n.id) })).filter((x): x is { id: number; r: Rect } => !!x.r)).map((x) => x.id);
+		if (!ids.length) return;
+		this.routePlay = null;
+		const keep = { view: { tx: this.tx, ty: this.ty, scale: this.scale }, primary: this.primary, multi: [...this.multi], mode: this.mode };
+		this.select(null);
+		this.el.classList.add("is-showing");
+		const win = this.el.ownerDocument.defaultView;
+		const resize = () => this.onResize();
+		win?.addEventListener("resize", resize);
+		const label = (i: number) => {
+			if (i >= ids.length) return this.board ? "Вся доска" : "Вся схема";
+			const it = this.model.byId.get(ids[i]);
+			const n = this.doc.find(ids[i]);
+			return (it && "label" in it && it.label) || (n ? plainText(n.text) : "") || "…";
+		};
+		const controls = new ShowControls(this.el, ids.length + 1, { step: (i) => this.showStep(i), label, end: () => this.endShow() });
+		this.showing = { controls, ids, route, keep, stop: () => {}, offResize: () => win?.removeEventListener("resize", resize) };
+		this.markNarrow();
+		controls.go(0);
+	}
+
+	private showStep(i: number, ms = 550) {
+		const s = this.showing;
+		if (!s) return;
+		s.stop();
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		let to: View | null;
+		if (i >= s.ids.length) {
+			this.canvas.setSelection([], null);
+			if (s.route !== null) this.setView({ route: { ids: s.ids, step: s.ids.length - 1 } }, false);
+			to = frameView([{ x: 0, y: 0, w: this.canvas.width, h: this.canvas.height }], vw, vh, { min: MIN_SCALE, max: 1 });
+		} else {
+			const id = s.ids[i];
+			// маршрут — пройденный путь виден линией; иначе текущее — выбранным
+			if (s.route !== null) this.setView({ route: { ids: s.ids, step: i } }, false);
+			else this.canvas.setSelection([id], id);
+			const r = this.canvas.rectOf(id);
+			to = r ? frameView([r], vw, vh, { min: MIN_SCALE, max: this.board ? 1.5 : 1.6 }) : null;
+		}
+		if (!to) return;
+		s.stop = flyView(
+			{ tx: this.tx, ty: this.ty, scale: this.scale },
+			to,
+			this.reduceMotion() ? 0 : ms,
+			vw,
+			vh,
+			(v) => {
+				this.tx = v.tx;
+				this.ty = v.ty;
+				this.scale = v.scale;
+				this.applyTransform();
+			},
+			() => !this.destroyed && this.showing === s,
+		);
+	}
+
+	private endShow() {
+		const s = this.showing;
+		if (!s) return;
+		s.stop();
+		s.offResize();
+		this.showing = null;
+		if (s.route !== null) this.setView({ route: null }, false);
+		this.el.classList.remove("is-showing");
+		this.markNarrow();
+		this.tx = s.keep.view.tx;
+		this.ty = s.keep.view.ty;
+		this.scale = s.keep.view.scale;
+		this.applyTransform();
+		this.select(s.keep.primary !== null && this.doc.find(s.keep.primary) ? s.keep.primary : null, s.keep.multi.filter((id) => !!this.doc.find(id)));
+		this.updateChrome();
+		this.viewport.focus({ preventScroll: true });
 	}
 
 	/** «?»: жесты поверх схемы */
@@ -938,6 +1055,25 @@ export class SchemaEditor implements MapEditorLike {
 	private pushHistory(snap: MapDoc) {
 		this.history.push(snap);
 		if (this.history.length > HISTORY_LIMIT) this.history.shift();
+		this.future = [];
+		this.nudgedAt = 0;
+	}
+
+	/** «Вернуть» отменённое (⇧⌘Z) */
+	private redo() {
+		if (this.editing) return;
+		const next = this.future.pop();
+		if (!next) return this.flash("Возвращать нечего");
+		this.history.push(this.doc.clone());
+		if (this.history.length > HISTORY_LIMIT) this.history.shift();
+		this.nudgedAt = 0;
+		carryIds(this.doc, next);
+		const sel = this.primary;
+		this.doc = next;
+		this.canvas.doc = next;
+		this.rebuild();
+		this.select(sel !== null && this.doc.find(sel) ? sel : null);
+		this.changed();
 	}
 
 	private changed() {
@@ -982,6 +1118,8 @@ export class SchemaEditor implements MapEditorLike {
 		}
 		const prev = this.history.pop();
 		if (!prev) return this.updateChrome();
+		this.future.push(this.doc.clone());
+		this.nudgedAt = 0;
 		carryIds(this.doc, prev);
 		const sel = this.primary;
 		this.doc = prev;
@@ -1444,10 +1582,36 @@ export class SchemaEditor implements MapEditorLike {
 
 	private onKey(e: KeyboardEvent) {
 		// клавиши из правящейся подписи и из заметки в окне сюда только всплывают
-		if (this.editing || this.live || e.defaultPrevented || (e.target as Element | null)?.closest?.(".mappa-node")) return;
-		if ((e.key === "z" || e.key === "я") && (e.metaKey || e.ctrlKey)) {
+		if (this.editing || this.live || this.showing || e.defaultPrevented || (e.target as Element | null)?.closest?.(".mappa-node")) return;
+		const mod = e.metaKey || e.ctrlKey;
+		const key = e.key.toLowerCase();
+		if (mod && (key === "z" || key === "я")) {
+			// ⌘Z — отменить, ⇧⌘Z — вернуть
 			e.preventDefault();
-			this.undo();
+			if (e.shiftKey) this.redo();
+			else this.undo();
+		} else if (mod && (key === "y" || key === "н")) {
+			e.preventDefault();
+			this.redo();
+		} else if (e.key.startsWith("Arrow") && !mod && !e.altKey) {
+			// стрелки — к соседнему в ту сторону; ⇧ и стрелки — сдвинуть выбранное (в «Выборе»)
+			e.preventDefault();
+			const dx = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+			const dy = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+			if (e.shiftKey) this.nudge(dx * GRID, dy * GRID);
+			else this.stepTo(dx, dy);
+		} else if (e.key === "Enter" && this.primary !== null && !this.pick && !this.sheet) {
+			// Return — открыть: окно, древо, источник; нечего открывать — свойства
+			e.preventDefault();
+			if (!this.openThing(this.primary)) this.openPane("item");
+		} else if ((e.key === " " || e.key === "F2") && this.primary !== null && !this.pick && !this.sheet) {
+			// пробел — подпись (в «Смотреть» — сперва «Выбор»)
+			e.preventDefault();
+			const n = this.doc.find(this.primary);
+			if (n && !soleEmbed(n.text) && !this.canvas.sourceOf(this.primary)) {
+				if (this.mode === "look") this.setMode("select");
+				this.editPrimary();
+			}
 		} else if ((e.key === "Delete" || e.key === "Backspace") && this.mode !== "look") {
 			e.preventDefault();
 			this.removeSelected();
@@ -1456,6 +1620,97 @@ export class SchemaEditor implements MapEditorLike {
 			else if (this.sheet) this.closeSheet();
 			else this.select(null);
 		}
+	}
+
+	/** стрелка: выбрать ближайшее в ту сторону; ничего не выбрано — ближайшее к середине экрана */
+	private stepTo(dx: number, dy: number) {
+		const all = this.canvas.reachable();
+		if (!all.length) return;
+		const cur = this.primary !== null ? all.find((a) => a.id === this.primary) : undefined;
+		let best: number | null = null;
+		if (!cur) {
+			const mid = this.toStage(this.viewport.getBoundingClientRect().left + this.viewport.clientWidth / 2, this.viewport.getBoundingClientRect().top + this.viewport.clientHeight / 2);
+			let bd = Infinity;
+			for (const a of all) {
+				const d = Math.hypot(a.r.x + a.r.w / 2 - mid.x, a.r.y + a.r.h / 2 - mid.y);
+				if (d < bd) {
+					bd = d;
+					best = a.id;
+				}
+			}
+		} else {
+			const cx = cur.r.x + cur.r.w / 2;
+			const cy = cur.r.y + cur.r.h / 2;
+			let bs = Infinity;
+			for (const a of all) {
+				if (a.id === cur.id) continue;
+				const vx = a.r.x + a.r.w / 2 - cx;
+				const vy = a.r.y + a.r.h / 2 - cy;
+				const along = vx * dx + vy * dy;
+				const across = Math.abs(vx * dy - vy * dx);
+				// в ту сторону, не дальше ~55° от стрелки
+				if (along <= 1 || across > along * 1.45) continue;
+				const sc = along + across * 2;
+				if (sc < bs) {
+					bs = sc;
+					best = a.id;
+				}
+			}
+		}
+		if (best === null) return;
+		this.select(best);
+		this.revealItem(best);
+	}
+
+	/** выбранное — в видимую часть экрана (если ушло за край) */
+	private revealItem(id: number) {
+		const r = this.screenRectOf(id);
+		if (!r) return;
+		const vw = this.viewport.clientWidth;
+		const vh = this.viewport.clientHeight;
+		const pad = 40;
+		let sx = 0;
+		let sy = 0;
+		if (r.x < pad) sx = pad - r.x;
+		else if (r.x + r.w > vw - pad) sx = Math.max(vw - pad - (r.x + r.w), pad - r.x);
+		if (r.y < pad) sy = pad - r.y;
+		else if (r.y + r.h > vh - pad) sy = Math.max(vh - pad - (r.y + r.h), pad - r.y);
+		if (!sx && !sy) return;
+		this.tx += sx;
+		this.ty += sy;
+		this.applyTransform();
+		this.updateChrome();
+	}
+
+	/** ⇧ и стрелки: сдвинуть выбранные узлы на шаг сетки (в «Выборе»). Подряд — одна отмена на весь сдвиг */
+	private nudge(dx: number, dy: number) {
+		const ids = [...this.multi].filter((id) => {
+			const it = this.model.byId.get(id);
+			return !!it && "kind" in it && it.kind === "node";
+		});
+		if (!ids.length) return;
+		if (this.mode !== "select") return this.flash("Сдвигать — в «Выборе»");
+		const now = Date.now();
+		const snap = now - this.nudgedAt > 1200 ? this.doc.clone() : null;
+		for (const id of ids) {
+			const it = this.model.byId.get(id) as SNode;
+			const n = this.doc.find(id);
+			if (n) n.pos = { x: Math.round(it.x + dx), y: Math.round(it.y + dy) };
+		}
+		// зеркало: пара встаёт симметрично относительно середины
+		for (const id of ids) {
+			const it = this.model.byId.get(id) as SNode;
+			if (!it.pair) continue;
+			const partner = this.model.byBid.get(it.pair);
+			if (!partner || partner.kind !== "node" || ids.includes(partner.id)) continue;
+			const me = this.doc.find(id)?.pos;
+			if (me) partner.node.pos = { x: -me.x, y: me.y };
+		}
+		if (snap) this.pushHistory(snap);
+		this.nudgedAt = now;
+		this.rebuild();
+		this.changed();
+		if (this.primary !== null) this.revealItem(this.primary);
 	}
 
 	/** что под пальцем: узел, прикреплённое, подпись связи или области, линия */
@@ -3752,8 +4007,25 @@ export class SchemaEditor implements MapEditorLike {
 	// ── картинка ──
 
 	async saveImage(): Promise<void> {
-		const save = this.host.onSaveImage;
-		if (!save || this.exporting) return;
+		return this.exportAs("png");
+	}
+
+	private exportSheet: ExportSheet | null = null;
+
+	/** «Выгрузить»: картинкой или PDF */
+	openExport() {
+		if (this.editing) this.stopEditing();
+		const items = exportsFor(this.doc.kind).filter((e) => (e.kind === "png" ? !!this.host.onSaveImage : !!this.host.onSaveFile));
+		if (!items.length) return;
+		this.exportSheet ??= new ExportSheet(this.el, (k) => void this.exportAs(k), () => !this.destroyed && this.viewport.focus({ preventScroll: true }));
+		this.exportSheet.show(items);
+	}
+
+	/** схема и доска — рисунком: PNG или PDF с той же картинкой */
+	async exportAs(kind: ExportKind): Promise<void> {
+		const saveImage = this.host.onSaveImage;
+		const saveFile = this.host.onSaveFile;
+		if ((kind !== "png" && kind !== "pdf") || this.exporting || (kind === "png" ? !saveImage : !saveFile)) return;
 		if (this.editing) this.stopEditing();
 		this.exporting = true;
 		const keep = { primary: this.primary, multi: [...this.multi] };
@@ -3763,19 +4035,29 @@ export class SchemaEditor implements MapEditorLike {
 			btn.disabled = true;
 			btn.setAttribute("aria-busy", "true");
 		}
-		this.flash("Картинка: рисую схему…", 60000);
+		const word = kind === "png" ? "Картинка" : "PDF";
+		const what = this.board ? "доску" : "схему";
+		const title = plainText(this.doc.rootLabel()) || (this.board ? "Доска" : "Схема");
+		this.flash(`${word}: рисую ${what}…`, 60000);
 		try {
 			const img = await mapImage(this.canvas, {
 				onProgress: (p) => {
-					if (!this.destroyed) this.flash(`Картинка: ${Math.round(p * 100)}%`, 60000);
+					if (!this.destroyed) this.flash(`${word}: ${Math.round(p * 100)}%`, 60000);
 				},
 			});
 			if (this.destroyed) return;
-			this.flash("Картинка: сохраняю…", 60000);
-			const where = await save(img.png, plainText(this.doc.rootLabel()) || "Схема");
-			if (!this.destroyed) this.flash(where ? `Картинка ${img.width}×${img.height}: ${where}` : "Картинку не сохранили", 5000);
+			this.flash(`${word}: сохраняю…`, 60000);
+			if (kind === "png") {
+				const where = await saveImage!(img.png, title);
+				if (!this.destroyed) this.flash(where ? `Картинка ${img.width}×${img.height}: ${where}` : "Картинку не сохранили", 5000);
+			} else {
+				const pdf = pngToPdf(img.png, { title, width: (img.width / img.scale) * 0.75, height: (img.height / img.scale) * 0.75 });
+				const where = await saveFile!({ data: pdf, ext: "pdf", title, open: true });
+				if (!this.destroyed) this.flash(where ? `PDF: ${where}` : "PDF не сохранили", 5000);
+			}
 		} catch (err) {
-			if (!this.destroyed) this.flash(`Картинку сохранить не вышло: ${err instanceof Error ? err.message : String(err)}`, 6000);
+			const why = err instanceof Error ? err.message : String(err);
+			if (!this.destroyed) this.flash(kind === "png" ? `Картинку сохранить не вышло: ${why}` : `PDF: сохранить не вышло — ${why}`, 6000);
 		} finally {
 			this.exporting = false;
 			if (btn) {

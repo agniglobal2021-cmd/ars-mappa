@@ -70,3 +70,23 @@ describe("«Недавние» на главном экране: когда от
 		expect(openedAt(t, now)).not.toContain("сегодня");
 	});
 });
+
+describe("панель у выбранного (1.0): соседей не закрывает", () => {
+	it("плотная колонка веток — панель сбоку, а не на соседе снизу или сверху", () => {
+		const card = { x: 400, y: 300, w: 200, h: 60 };
+		const above = { x: 400, y: 230, w: 220, h: 60 };
+		const below = { x: 400, y: 370, w: 180, h: 44 };
+		const plus = { x: 606, y: 315, w: 30, h: 30 };
+		const p = placeBar(card, size, screen, { hard: [plus], soft: [above, below] })!;
+		const r = { x: p.x, y: p.y, w: size.w, h: size.h };
+		const hits = (o: { x: number; y: number; w: number; h: number }) => Math.min(r.x + r.w, o.x + o.w) > Math.max(r.x, o.x) && Math.min(r.y + r.h, o.y + o.h) > Math.max(r.y, o.y);
+		expect([hits(above), hits(below), hits(plus), hits(card)]).toEqual([false, false, false, false]);
+		expect(p.side).toBe("left");
+	});
+
+	it("место над карточкой свободно — как раньше, над ней", () => {
+		const card = { x: 400, y: 300, w: 200, h: 40 };
+		const far = { x: 100, y: 100, w: 100, h: 40 };
+		expect(placeBar(card, size, screen, { hard: [], soft: [far] })!.side).toBe("above");
+	});
+});

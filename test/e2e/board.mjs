@@ -198,8 +198,8 @@ const emptySpot = (page) =>
 /** «Новая доска» с левой панели: имя → «Создать»; ждёт вкладку с доской */
 async function createBoard(page, name) {
 	await page.evaluate(() => window.ribbon("Новая доска"));
-	await page.waitForSelector(".mappa-board-namer .mappa-collect-name");
-	await page.fill(".mappa-board-namer .mappa-collect-name", name);
+	await page.waitForSelector(".mappa-namer .mappa-collect-name");
+	await page.fill(".mappa-namer .mappa-collect-name", name);
 	await tap(page, await page.evaluate(() => {
 		const r = [...document.querySelectorAll(".modal button")].find((b) => b.textContent === "Создать")?.getBoundingClientRect();
 		return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
@@ -219,7 +219,7 @@ for (const [device, theme] of run("B1") ? [["ipad", "light"], ["iphone", "dark"]
 	const { page, ctx, errors, cdp } = await open(device, theme);
 	const tag = `${device}-${theme}`;
 	const full = device === "ipad" && theme === "light";
-	if (full) eq((await page.evaluate(() => window.ownFields())).BoardNamer, ["mappa"], "у окна «Новая доска» нет своих полей с именами, как у Obsidian");
+	if (full) eq((await page.evaluate(() => window.ownFields())).Namer, ["mappa"], "у окна «Новая доска» нет своих полей с именами, как у Obsidian");
 
 	await createBoard(page, NAME);
 	eq(await text(page), "%% доска %%\n- Как я учусь %%@0,0 размер:заголовок%%\n", "новая доска — заметка `%% доска %%`, имя заголовком посередине");
@@ -513,7 +513,8 @@ for (const [device, theme] of run("B2") ? [["ipad", "light"], ["iphone", "dark"]
 	// «Картинкой» — PNG во вложения, «(доска)»; древо в окне — своей картинкой, с линиями
 	if (device === "ipad") {
 		const img = `06 Other/Archive/Files/${NAME} (доска).png`;
-		await tapButton(page, "Сохранить картинкой (PNG)");
+		await tapButton(page, "Выгрузить: картинка, PDF");
+		await tapButton(page, "Картинкой — PNG");
 		await page.waitForFunction((p) => !!window.fileBytes(p), img, { timeout: 20000 }).catch(() => {});
 		await settle(page, 200);
 		const png = await page.evaluate((p) => window.fileBytes(p), img);
@@ -542,8 +543,8 @@ for (const [device, theme] of run("B2") ? [["ipad", "light"], ["iphone", "dark"]
 	const menu = await page.evaluate(() => [...document.querySelectorAll(".mappa-board-menu-item .mappa-board-menu-label")].map((x) => x.textContent));
 	eq(menu.slice(0, 3), ["Новая карта", "Новая доска", "Новая схема"], "«＋ Создать»: новая карта, доска, схема");
 	await tapButton(page, "Новая доска");
-	await page.waitForSelector(".mappa-board-namer", { timeout: 2000 }).catch(() => {});
-	check(await page.evaluate(() => !!document.querySelector(".mappa-board-namer")), "«Новая доска» на дашборде открывает окно имени");
+	await page.waitForSelector(".mappa-namer", { timeout: 2000 }).catch(() => {});
+	check(await page.evaluate(() => !!document.querySelector(".mappa-namer")), "«Новая доска» на дашборде открывает окно имени");
 	await page.evaluate(() => [...document.querySelectorAll(".modal button")].find((b) => b.textContent === "Отмена").click());
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
@@ -560,7 +561,7 @@ if (run("B3") && (!combo || combo === "ipad-light")) {
 	await page.goto(appUrl);
 	await page.evaluate(() => (document.body.className = "theme-light is-mobile is-tablet"));
 	// 0.8 подсказку уже видели, доску — ещё нет
-	await page.evaluate((v) => window.boot(v, { helpSeen: "0.8" }), { ...VAULT, [BOARD]: "%% доска %%\n- Как я учусь %%@0,0%%\n- ![[Путь воина]] %%@420,0%%\n" });
+	await page.evaluate((v) => window.boot(v, { helpSeen: "1.0" }), { ...VAULT, [BOARD]: "%% доска %%\n- Как я учусь %%@0,0%%\n- ![[Путь воина]] %%@420,0%%\n" });
 	await page.evaluate(async (p) => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath(p)), BOARD);
 	await page.waitForSelector(".mappa-map-view .mappa-sch-editor.is-board", { timeout: 3000 });
 	await page.waitForTimeout(400);

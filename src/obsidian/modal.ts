@@ -332,6 +332,10 @@ export class MapModal extends Modal {
 			onEditor: () => m.updateViewport?.(),
 			// окно поверх: картинка открывается во вкладке под ним — видно после «Готово»
 			onSaveImage: async (png, title, ref) => `${await m.plugin.saveMapImage(png, title, ref.file?.path ?? "")} — во вкладке под этим окном`,
+			onSaveFile: async (out, ref) => {
+				const path = await m.plugin.saveExport(out, ref.file?.path ?? "");
+				return out.open ? `${path} — во вкладке под этим окном` : path;
+			},
 			onError: (message) => new Notice(`Mappa: ${message}`),
 			// окно заметки на карте: правка закрывается, заметка открывается вкладкой
 			onOpenEmbed: (target, ref) => {

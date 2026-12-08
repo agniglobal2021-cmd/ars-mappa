@@ -377,8 +377,9 @@ for (const [device, theme] of run("K2") ? [["ipad", "dark"], ["iphone", "light"]
 	const raw = await text(page, SH);
 	check(/<style>path\{fill:none;stroke-linecap:round;stroke-linejoin:round\}/.test(raw) && raw.includes("@media (prefers-color-scheme:dark){.ink{stroke:#e8dcc4}"), "файл читается без плагина: стиль линий и тёмная тема");
 	if (device === "ipad") {
-		// «Картинкой» — карта с листом в PNG
-		await tapButton(page, "Сохранить картинкой (PNG)");
+		// «Картинкой» — карта с листом в PNG (1.0: через «Выгрузить»)
+		await tapButton(page, "Выгрузить: картинка, PDF, Markdown, OPML, XMind");
+		await tapButton(page, "Картинкой — PNG");
 		await page.waitForFunction(() => window.filePaths().some((p) => p.endsWith("(карта).png") || p.endsWith("Путь воина.png")), null, { timeout: 20000 }).catch(() => {});
 		const png = await page.evaluate(() => window.filePaths().find((p) => p.endsWith(".png")));
 		check(!!png, `«Картинкой» с листом на карте — PNG (${png})`);

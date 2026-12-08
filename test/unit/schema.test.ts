@@ -21,7 +21,8 @@ import {
 } from "../../src/core/schema";
 import { parseRelLines, parseRouteLines, parseTypeLines, relLines, routeLines, typeLines } from "../../src/core/schemaFormat";
 import { viewFor } from "../../src/core/schemaCanvas";
-import { blankTemplate, familyTemplate, sefirotTemplate } from "../../src/core/schemaTemplate";
+import { blankTemplate } from "../../src/core/schemaTemplate";
+import { familyTemplate, sefirotTemplate } from "../fixtures/schemaTemplates";
 
 const parseText = (text: string) => parseMapAt(text, 0, { fallbackTitle: "Микрокосм" })!;
 

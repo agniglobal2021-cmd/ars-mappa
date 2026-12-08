@@ -1131,7 +1131,10 @@ export class MapCanvas {
 		if (this.stage.style.height !== h) this.stage.style.height = h;
 		this.drawAreas();
 		const rebuilt = this.drawLinks();
-		if (rebuilt || !quick) this.applyFocus();
+		if (rebuilt || !quick) {
+			this.applyFocus();
+			this.applyReveal();
+		}
 		this.opts.onLaidOut?.();
 	}
 
@@ -1462,6 +1465,29 @@ export class MapCanvas {
 			P.L(t - r, eV).Q(t, eV, t, eV + sg * r).L(t, x.v - sg * r).Q(t, x.v, t + r, x.v).L(x.u, x.v);
 		} else P.C(x.u / 2, eV, x.u / 2, x.v, x.u, x.v);
 		this.addPath(P, this.kidStroke(p, c), [c.id]);
+	}
+
+	/** «Показ» (1.0): видны только эти карточки и линии к ним; null — все */
+	private reveal: Set<number> | null = null;
+
+	setReveal(ids: Set<number> | null) {
+		this.reveal = ids;
+		this.applyReveal();
+	}
+
+	private applyReveal() {
+		const r = this.reveal;
+		this.stage.classList.toggle("is-revealing", !!r);
+		for (const e of this.entries.values()) {
+			if (e.peek) continue;
+			const later = !!r && !r.has(e.node.id);
+			e.el.classList.toggle("is-later", later);
+			e.areaEl?.classList.toggle("is-later", later);
+		}
+		this.svg.querySelectorAll<SVGPathElement>("path[data-ids]").forEach((p) => {
+			const ids = (p.dataset.ids ?? "").split(",").map(Number);
+			p.classList.toggle("is-later", !!r && !ids.some((id) => r.has(id)));
+		});
 	}
 
 	/** «Фокус» на карточке (null — выключен) */

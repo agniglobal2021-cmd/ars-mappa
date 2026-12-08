@@ -365,6 +365,19 @@ function boundary(t: Topic, range: string, title: unknown, fill: string | null |
 	else skips.wideAreas++;
 }
 
+/** у несимметричной карты XMind сколько первых веток справа (остальные — слева); null — не записано */
+function rightNumber(root: any): number | null {
+	if (!Array.isArray(root?.extensions)) return null;
+	for (const ext of root.extensions) {
+		if (!/unbalanced/i.test(String(ext?.provider ?? "")) || !Array.isArray(ext?.content)) continue;
+		for (const c of ext.content) {
+			const n = Number(c?.content);
+			if (c?.name === "right-number" && Number.isInteger(n) && n >= 0) return n;
+		}
+	}
+	return null;
+}
+
 function xmindJson(text: string, skips: Skips): Topic[] {
 	const data = JSON.parse(text);
 	const sheets: any[] = Array.isArray(data) ? data : [data];
@@ -372,7 +385,11 @@ function xmindJson(text: string, skips: Skips): Topic[] {
 	for (const s of sheets) {
 		if (!s?.rootTopic) continue;
 		if (Array.isArray(s.relationships)) skips.relations += s.relationships.length;
-		out.push(xmindJsonTopic(s.rootTopic, skips));
+		const t = xmindJsonTopic(s.rootTopic, skips);
+		// стороны веток: сколько справа — записано у центра (1.0: так выгружает и Mappa)
+		const right = rightNumber(s.rootTopic);
+		if (right !== null && right < t.children.length) t.children.forEach((c, i) => (c.side = i < right ? 1 : -1));
+		out.push(t);
 	}
 	return out;
 }

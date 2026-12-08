@@ -24,17 +24,17 @@ import {
 } from "obsidian";
 import { BoardItem } from "./core/board";
 import { Camera, SchemaViewPrefs } from "./core/editor";
-import { blankTemplate, familyTemplate, sefirotTemplate } from "./core/schemaTemplate";
-import { SchemaChooser } from "./obsidian/schemaChooser";
+import { blankTemplate } from "./core/schemaTemplate";
 import { Sheets } from "./obsidian/sheets";
 import { Sources } from "./obsidian/sources";
 import { DEFAULT_SHEET_PREFS, SheetPrefs } from "./core/sheetEditor";
-import { BoardNamer } from "./obsidian/boardNamer";
+import { BOARD_TEXT, Namer, SCHEMA_TEXT } from "./obsidian/namer";
 import { MapFigure } from "./core/figure";
 import { HELP_VERSION } from "./core/gestures";
 import { MergeConflict } from "./core/merge3";
 import { ImportError, importMap } from "./core/importer";
 import { plainText, sanitizeFileName } from "./core/inline";
+import { ExportFile } from "./core/exportDoc";
 import { MapDoc, MapNode, isPlaced, kindName } from "./core/model";
 import { BOARD_MARKER_TEXT, FORMAT_VERSION, MARKER_TEXT, findMapBlocks, listTopAt, mapInsertion, parseList, parseMapAt, serializeDoc, splitLines } from "./core/parse";
 import { DoorInfo } from "./core/render";
@@ -145,6 +145,19 @@ const ICON_BOARD = `<g fill="none" stroke="currentColor" stroke-width="8" stroke
 <path d="M20 64H48M20 78H40"/>
 </g>`;
 
+// значок выгрузки (1.0): лоток и стрелка из него вверх
+const ICON_EXPORT = `<g fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="square" stroke-linejoin="miter">
+<path d="M50 62V10M30 30L50 10L70 30"/>
+<path d="M14 46V90H86V46"/>
+</g>`;
+
+// значок показа (1.0): экран и треугольник «пуск»
+const ICON_SHOW = `<g fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="square" stroke-linejoin="miter">
+<rect x="6" y="14" width="88" height="66"/>
+<path d="M40 32V62L64 47Z"/>
+<path d="M36 94H64"/>
+</g>`;
+
 // значок дашборда: четыре миниатюры карт
 const ICON_MAPS = `<g fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="square" stroke-linejoin="miter">
 <rect x="6" y="10" width="38" height="34"/>
@@ -209,6 +222,8 @@ export default class MappaPlugin extends Plugin {
 		addIcon("mappa-maps", ICON_MAPS);
 		addIcon("mappa-schema", ICON_SCHEMA);
 		addIcon("mappa-board", ICON_BOARD);
+		addIcon("mappa-export", ICON_EXPORT);
+		addIcon("mappa-show", ICON_SHOW);
 
 		this.registerView(MAPS_VIEW, (leaf) => new MapsView(leaf, this));
 		this.registerView(MAP_VIEW, (leaf) => new MapView(leaf, this));
@@ -234,6 +249,28 @@ export default class MappaPlugin extends Plugin {
 				const view = this.app.workspace.activeLeaf?.view;
 				if (!(view instanceof MapView) || !view.mappaCanSaveImage()) return false;
 				if (!checking) view.mappaSaveImage();
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "export-map",
+			name: "Выгрузить карту…",
+			icon: "mappa-export",
+			checkCallback: (checking) => {
+				const view = this.app.workspace.activeLeaf?.view;
+				if (!(view instanceof MapView) || !view.mappaCanSaveImage()) return false;
+				if (!checking) view.mappaExport();
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "show-map",
+			name: "Показ: карта по шагам во весь экран",
+			icon: "mappa-show",
+			checkCallback: (checking) => {
+				const view = this.app.workspace.activeLeaf?.view;
+				if (!(view instanceof MapView) || !view.mappaCanSaveImage()) return false;
+				if (!checking) view.mappaShow();
 				return true;
 			},
 		});
@@ -614,20 +651,14 @@ export default class MappaPlugin extends Plugin {
 		void this.saveSettings();
 	}
 
-	/** «Новая схема»: заготовка (Древо сефирот, Родословная или пустая) — новой заметкой в папке карт, сразу во вкладке */
+	/** «Новая схема»: имя — и чистая схема (один узел) новой заметкой в папке карт, сразу во вкладке.
+	 *  Узких заготовок нет (1.0): схема — общий инструмент для любой темы */
 	newSchema() {
-		new SchemaChooser(this.app, async (choice) => {
+		new Namer(this.app, SCHEMA_TEXT, async (name) => {
 			const folder = this.folderPath();
 			try {
 				await this.ensureFolder(folder);
-				const taken = (id: string) => this.index.hasId(id);
-				const text =
-					choice.template === "sefirot"
-						? sefirotTemplate({ daat: choice.daat, areas: choice.areas, taken })
-						: choice.template === "family"
-							? familyTemplate({ taken })
-							: blankTemplate();
-				const file = await this.app.vault.create(freePath(this, folder, choice.name), text);
+				const file = await this.app.vault.create(freePath(this, folder, name), blankTemplate());
 				await this.index.update(file);
 				await this.openMapTab(file);
 			} catch (err) {
@@ -639,7 +670,7 @@ export default class MappaPlugin extends Plugin {
 	/** «Новая доска» (0.10): имя — и новая заметка `%% доска %%` в папке карт, сразу во вкладке.
 	 *  Первый элемент — имя доски заголовком посередине; дальше «＋ Добавить» */
 	newBoard() {
-		new BoardNamer(this.app, async (name) => {
+		new Namer(this.app, BOARD_TEXT, async (name) => {
 			const folder = this.folderPath();
 			try {
 				await this.ensureFolder(folder);
@@ -1404,12 +1435,18 @@ export default class MappaPlugin extends Plugin {
 	/** PNG карты — во вложения (папка из настроек Obsidian «Файлы и ссылки»), поверх прошлой картинки
 	 *  той же карты; open — сразу открыть во вкладке. Возвращает путь */
 	async saveMapImage(png: Uint8Array, title: string, sourcePath: string, open = true): Promise<string> {
+		return this.saveExport({ data: png, ext: "png", title, open }, sourcePath);
+	}
+
+	/** «Выгрузить» (1.0): файл карты — в папку вложений, рядом с картинками: «Название (карта).pdf».
+	 *  Тот же файл есть — обновляется; open — открыть во вкладке */
+	async saveExport(out: ExportFile, sourcePath: string): Promise<string> {
 		// схема или древо — по указателю: сама заметка, а для вклейки — схема с таким названием
 		const all = this.index.all();
-		const own = all.find((m) => m.path === sourcePath && m.title === title);
-		const kind = own ? own.kind : (all.find((m) => m.title === title)?.kind ?? "map");
+		const own = all.find((m) => m.path === sourcePath && m.title === out.title);
+		const kind = own ? own.kind : (all.find((m) => m.title === out.title)?.kind ?? "map");
 		const word = kindName(kind);
-		const name = `${sanitizeFileName(title) || word} (${word.toLowerCase()}).png`;
+		const name = `${sanitizeFileName(out.title) || word} (${word.toLowerCase()}).${out.ext}`;
 		let dir = ATTACHMENTS_FALLBACK;
 		try {
 			const p = await this.app.fileManager.getAvailablePathForAttachment(name, sourcePath);
@@ -1419,14 +1456,23 @@ export default class MappaPlugin extends Plugin {
 		}
 		await this.ensureFolder(dir);
 		const path = normalizePath(dir ? `${dir}/${name}` : name);
-		const data = png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer;
 		const existing = this.app.vault.getAbstractFileByPath(path);
 		let file: TFile;
-		if (existing instanceof TFile) {
-			await this.app.vault.modifyBinary(existing, data);
-			file = existing;
-		} else file = await this.app.vault.createBinary(path, data);
-		if (open) {
+		if (out.ext === "md") {
+			// Markdown — заметкой: текстом, чтобы Obsidian сразу видел ссылки и заголовки
+			const text = new TextDecoder().decode(out.data);
+			if (existing instanceof TFile) {
+				await this.app.vault.modify(existing, text);
+				file = existing;
+			} else file = await this.app.vault.create(path, text);
+		} else {
+			const data = out.data.buffer.slice(out.data.byteOffset, out.data.byteOffset + out.data.byteLength) as ArrayBuffer;
+			if (existing instanceof TFile) {
+				await this.app.vault.modifyBinary(existing, data);
+				file = existing;
+			} else file = await this.app.vault.createBinary(path, data);
+		}
+		if (out.open) {
 			const leaf = this.app.workspace.getLeaf("tab");
 			await leaf.openFile(file, { active: true });
 		}

@@ -4,6 +4,7 @@
 // Модуль не знает про Obsidian: заметки читает и пишет SessionStore, R — его ссылка на карту.
 
 import { Camera, EditorHost, EditorOptions, LiveWindow, MapEditor, MapEditorLike, SchemaViewPrefs, TrailItem } from "./editor";
+import { ExportFile } from "./exportDoc";
 import { GraftResult } from "./graft";
 import { plainText } from "./inline";
 import { MapDoc, MapNode, isPlaced } from "./model";
@@ -127,6 +128,8 @@ export interface SessionHost<R> {
 	onEditor?(editor: MapEditorLike): void;
 	/** «Картинкой»: сохранить PNG карты этого древа; вернуть, где он лежит */
 	onSaveImage?(png: Uint8Array, title: string, ref: R): Promise<string | null>;
+	/** «Выгрузить» (1.0): PDF, Markdown, OPML, XMind этого древа; вернуть, где он лежит */
+	onSaveFile?(file: ExportFile, ref: R): Promise<string | null>;
 	onError?(message: string): void;
 	/** открыть то, что в окне на карте (заметку или картинку) */
 	onOpenEmbed?(target: string, from: R): void;
@@ -346,6 +349,7 @@ export class MapSession<R> {
 			onUndoGrow: store.unGrow ? (token) => store.unGrow!(token) : undefined,
 			onTrail: (i) => void this.goTrail(i),
 			onSaveImage: this.host.onSaveImage ? (png, title) => this.host.onSaveImage!(png, title, ref) : undefined,
+			onSaveFile: this.host.onSaveFile ? (file) => this.host.onSaveFile!(file, ref) : undefined,
 			newBlockId: store.newBlockId ? () => store.newBlockId!() : undefined,
 			onCopyLink: store.copyLink ? (node, d) => store.copyLink!(ref, node, d) : undefined,
 			doorDoc: store.doorDoc ? (t) => store.doorDoc!(t, ref) : undefined,

@@ -1284,6 +1284,15 @@ export class SchemaCanvas {
 		return best;
 	}
 
+	/** что можно выбрать стрелками (1.0): узлы и видимое прикреплённое — id и место на холсте */
+	reachable(): { id: number; r: Rect }[] {
+		const out: { id: number; r: Rect }[] = [];
+		for (const [id, e] of this.nodes) out.push({ id, r: { x: e.cx - e.w / 2, y: e.cy - e.h / 2, w: e.w, h: e.h } });
+		if (this.view.attachments)
+			for (const [id, e] of this.atts) if (e.shown !== false) out.push({ id, r: { x: e.x + this.originX, y: e.y + this.originY, w: e.w, h: e.h } });
+		return out;
+	}
+
 	/** карточка прикреплённого под точкой */
 	attAt(x: number, y: number, slop = 4): MapNode | null {
 		if (!this.view.attachments) return null;

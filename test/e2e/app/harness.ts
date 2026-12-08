@@ -8,8 +8,8 @@ import { MapsView } from "../../../src/obsidian/dashboard";
 import { ImportReport } from "../../../src/obsidian/importReport";
 import { MapView } from "../../../src/obsidian/mapView";
 import { MapModal } from "../../../src/obsidian/modal";
-import { SchemaChooser } from "../../../src/obsidian/schemaChooser";
-import { BoardNamer } from "../../../src/obsidian/boardNamer";
+import { BOARD_TEXT, Namer } from "../../../src/obsidian/namer";
+import { familyTemplate, sefirotTemplate } from "../../fixtures/schemaTemplates";
 import { MapTarget } from "../../../src/obsidian/target";
 import { App, Modal, TextFileView, WorkspaceLeaf, editorInfoField, editorLivePreviewField } from "./obsidian";
 
@@ -25,6 +25,8 @@ declare global {
 		filePaths(): string[];
 		fileBytes(path: string): { size: number; head: number[] } | null;
 		ownFields(): Record<string, string[]>;
+		/** большие схемы для тестов (в Mappa 1.0 заготовок нет): текст заметки */
+		schemaTemplate(name: "sefirot" | "family", o?: { daat?: boolean; areas?: boolean }): string;
 		/** заметка в режиме редактирования (CodeMirror 6 с расширениями плагина) */
 		cmEditor(path: string): EditorView;
 		/** «Привязать к…» для строки line заметки path (редактор Obsidian — над текстом в памяти) */
@@ -112,9 +114,14 @@ window.ownFields = () => {
 		ImportReport: extra(new ImportReport(plugin, "x.opml", { format: "OPML", maps: [], count: 0, skipped: [] }, []), new Modal(app)),
 		MapView: extra(new MapView(leaf as never, plugin), new BareText(leaf)),
 		MapsView: extra(new MapsView(leaf as never, plugin), new BareText(leaf)),
-		SchemaChooser: extra(new SchemaChooser(app as never, () => {}), new Modal(app)),
-		BoardNamer: extra(new BoardNamer(app as never, () => {}), new Modal(app)),
+		Namer: extra(new Namer(app as never, BOARD_TEXT, () => {}), new Modal(app)),
 	};
+};
+
+window.schemaTemplate = (name, o) => {
+	// id — свободные во всём хранилище, как делала заготовка в плагине
+	const taken = (id: string) => window.plugin.index.hasId(id);
+	return name === "family" ? familyTemplate({ taken }) : sefirotTemplate({ areas: true, ...o, taken });
 };
 
 window.boot = async (files, data) => {

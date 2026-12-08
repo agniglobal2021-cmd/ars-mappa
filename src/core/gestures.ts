@@ -5,12 +5,14 @@
 import { bindTap, el } from "./dom";
 
 /** какую подсказку пользователь уже видел: новая версия жестов — показать ещё раз, сама */
-export const HELP_VERSION = "0.8";
+export const HELP_VERSION = "1.0";
 
 export interface GestureRow {
 	/** жест или место: «Двойное касание», «Уголок» */
 	gesture: string;
 	does: string;
+	/** клавиши iPad: на iPhone строки нет */
+	keys?: boolean;
 }
 
 export const MAP_GESTURES: GestureRow[] = [
@@ -24,6 +26,11 @@ export const MAP_GESTURES: GestureRow[] = [
 	{ gesture: "Окно заметки", does: "ещё касание — писать прямо в окне. Лист — рисовать во весь экран" },
 	{ gesture: "Источник", does: "книга, цитата или сайт: ещё касание — книга на этом месте или страница" },
 	{ gesture: "Щипок", does: "крупнее и мельче. Палец по пустому месту — двигать карту" },
+	{
+		gesture: "Клавиатура",
+		does: "Tab — ветка, Return — рядом, пробел — писать, стрелки — по карте, ⌘⇧↑↓ — выше и ниже, ⌘↑↓ — свернуть и развернуть, ⌘Z и ⇧⌘Z — отменить и вернуть",
+		keys: true,
+	},
 ];
 
 export const SCHEMA_GESTURES: GestureRow[] = [
@@ -34,6 +41,11 @@ export const SCHEMA_GESTURES: GestureRow[] = [
 	{ gesture: "«Связь»", does: "тяни от узла к узлу. Касание линии — её тип и подпись" },
 	{ gesture: "«Область»", does: "обведи узлы пальцем" },
 	{ gesture: "Щипок", does: "крупнее и мельче. Двумя пальцами — двигать; в «Смотреть» — и одним" },
+	{
+		gesture: "Клавиатура",
+		does: "стрелки — к соседнему узлу, ⇧ и стрелки — сдвинуть (в «Выборе»), Return — открыть, пробел — подпись, ⌘Z и ⇧⌘Z — отменить и вернуть",
+		keys: true,
+	},
 ];
 
 export const BOARD_GESTURES: GestureRow[] = [
@@ -45,6 +57,11 @@ export const BOARD_GESTURES: GestureRow[] = [
 	{ gesture: "«＋ Добавить»", does: "текст, древо или схема, заметка, картинка, рукописный лист, источник" },
 	{ gesture: "Мини-карта", does: "где ты на большой доске; коснись или веди — туда" },
 	{ gesture: "Щипок", does: "крупнее и мельче. Двумя пальцами — двигать; в «Смотреть» — и одним" },
+	{
+		gesture: "Клавиатура",
+		does: "стрелки — к соседнему, ⇧ и стрелки — сдвинуть (в «Выборе»), Return — открыть, пробел — править текст, ⌘Z и ⇧⌘Z — отменить и вернуть",
+		keys: true,
+	},
 ];
 
 /** первая открытая доска (0.10) — что это и с чего начать */
@@ -54,7 +71,14 @@ export const NEWS_BOARD: string[] = [
 	"Уголок выбранного — размер. На большой доске в углу мини-карта: где ты, касание — туда.",
 ];
 
-/** что поменялось в 0.8 — только в первый показ */
+/** что нового в 1.0 — только в первый показ после обновления */
+export const NEWS_10: string[] = [
+	"«Выгрузить» вверху: картинкой, PDF, Markdown, OPML и XMind — файл ложится к вложениям.",
+	"«Показ» — карта, схема или доска по шагам во весь экран. На iPhone — в меню вкладки.",
+	"Клавиатура iPad: стрелки — по карте, ⌘Z и ⇧⌘Z, ⌘⇧↑↓ — ветка выше и ниже.",
+];
+
+/** что поменялось в 0.8 */
 export const NEWS_08: string[] = [
 	"Панель у выбранной карточки: «+ Ветка», «+ Рядом», «Стиль», «⋯». На iPhone — внизу экрана.",
 	"Клавиатура больше не закрывает карточку: карта сама поднимает её повыше.",
@@ -98,7 +122,9 @@ export class GestureHelp {
 			box.appendChild(n);
 		}
 		const list = el(d, "div", "mappa-help-list");
+		const phone = d.body.classList.contains("is-phone");
 		for (const r of this.rows) {
+			if (r.keys && phone) continue;
 			const row = el(d, "div", "mappa-help-row");
 			row.append(el(d, "div", "mappa-help-what", r.gesture), el(d, "div", "mappa-help-does", r.does));
 			list.appendChild(row);

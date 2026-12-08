@@ -222,22 +222,31 @@ const COMBOS = [
 ];
 const themeName = (t) => (t === "light" ? "светлая" : "тёмная");
 
-/** «Новая схема» с левой панели: заготовка, галочки, имя → «Создать»; ждёт вкладку со схемой */
+/** схема для теста. Чистая — «Новая схема» с левой панели (имя → «Создать»); большие («Древо жизни», «Родословная») —
+ *  из заготовок стенда: в Mappa 1.0 узких заготовок нет. Ждёт вкладку со схемой */
 async function createSchema(page, o = {}) {
-	await page.evaluate(() => window.ribbon("Новая схема"));
-	await page.waitForSelector(".mappa-schema-chooser .mappa-schema-card");
-	await page.evaluate((o) => {
-		const card = o.card ?? (o.blank ? "Пустая" : null);
-		if (card) [...document.querySelectorAll(".mappa-schema-card")].find((c) => c.textContent.startsWith(card)).click();
-		const boxes = [...document.querySelectorAll(".mappa-schema-opts input")];
-		if (o.daat) boxes[0].click();
-		if (o.noAreas) boxes[1].click();
-		if (o.name) document.querySelector(".mappa-collect-name").value = o.name;
-	}, o);
-	await tap(page, await page.evaluate(() => {
-		const r = [...document.querySelectorAll(".modal button")].find((b) => b.textContent === "Создать")?.getBoundingClientRect();
-		return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
-	}), "Создать");
+	if (o.blank) {
+		await page.evaluate(() => window.ribbon("Новая схема"));
+		await page.waitForSelector(".mappa-namer .mappa-collect-name");
+		if (o.name) await page.fill(".mappa-namer .mappa-collect-name", o.name);
+		await tap(page, await page.evaluate(() => {
+			const r = [...document.querySelectorAll(".modal button")].find((b) => b.textContent === "Создать")?.getBoundingClientRect();
+			return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+		}), "Создать");
+	} else {
+		const family = o.card === "Родословная";
+		await page.evaluate(
+			async ([family, daat, areas, name]) => {
+				const text = window.schemaTemplate(family ? "family" : "sefirot", { daat, areas });
+				let p = `03 Resources/Карты/${name}.md`;
+				for (let n = 2; window.app.vault.getAbstractFileByPath(p); n++) p = `03 Resources/Карты/${name} ${n}.md`;
+				const f = await window.app.vault.create(p, text);
+				await window.plugin.index.update(f);
+				await window.plugin.openMapTab(f);
+			},
+			[family, !!o.daat, !o.noAreas, o.name ?? (family ? "Родословная" : "Древо жизни")],
+		);
+	}
 	await page.waitForSelector(".mappa-map-view .mappa-sch-editor .mappa-sch-node", { timeout: 4000 }).catch(() => {});
 	await page.waitForTimeout(400);
 }
@@ -257,25 +266,23 @@ for (const [device, theme] of run("S1") ? COMBOS.filter(([d, t]) => !combo || co
 	console.log(`S1. схема: заготовка, режимы, протяжка, лассо, линзы, легенда, маршрут (${device}, ${themeName(theme)})`);
 	const { page, ctx, errors, cdp } = await open(device, theme);
 	const tag = `${device}-${theme}`;
-	if (device === "ipad" && theme === "light") eq((await page.evaluate(() => window.ownFields())).SchemaChooser, ["mappa"], "у окна «Новая схема» нет своих полей с именами, как у Obsidian");
+	if (device === "ipad" && theme === "light") eq((await page.evaluate(() => window.ownFields())).Namer, ["mappa"], "у окна «Новая схема» нет своих полей с именами, как у Obsidian");
 
-	// «Новая схема» на левой панели: окно заготовок
+	// «Новая схема» на левой панели: только имя — узких заготовок нет (1.0)
 	await page.evaluate(() => window.ribbon("Новая схема"));
-	await page.waitForSelector(".mappa-schema-chooser .mappa-schema-card");
-	const chooser = await page.evaluate(() => ({
+	await page.waitForSelector(".mappa-namer .mappa-collect-name");
+	const namer = await page.evaluate(() => ({
 		title: document.querySelector(".modal .modal-title")?.textContent ?? null,
-		cards: [...document.querySelectorAll(".mappa-schema-card-title")].map((c) => c.textContent),
-		on: document.querySelector(".mappa-schema-card.is-on .mappa-schema-card-title")?.textContent ?? null,
-		checks: [...document.querySelectorAll(".mappa-schema-opts label")].map((l) => [l.textContent, l.querySelector("input").checked]),
+		note: document.querySelector(".mappa-namer .mappa-collect-note")?.textContent ?? null,
+		placeholder: document.querySelector(".mappa-namer .mappa-collect-name")?.placeholder ?? null,
+		templates: document.querySelectorAll(".modal .mappa-schema-card").length,
 	}));
-	eq(chooser, { title: "Новая схема", cards: ["Древо сефирот", "Родословная", "Пустая"], on: "Древо сефирот", checks: [["Даат — на среднем столпе", false], ["Лики, части души и столпы — областями (линзы вверху)", true]] }, "окно «Новая схема»: заготовки «Древо сефирот», «Родословная» и «Пустая», Даат — галочкой");
-	await page.screenshot({ path: path.join(out, `s1-chooser-${tag}.png`) });
-	await tap(page, await page.evaluate(() => {
-		const r = [...document.querySelectorAll(".modal button")].find((b) => b.textContent === "Создать")?.getBoundingClientRect();
-		return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
-	}), "Создать");
-	await page.waitForSelector(".mappa-map-view .mappa-sch-editor .mappa-sch-node", { timeout: 4000 }).catch(() => {});
-	await page.waitForTimeout(400);
+	eq(namer, { title: "Новая схема", note: "Узлы на своих местах, связи разных типов, области и линзы — для любой темы. Начинается с одного узла.", placeholder: "Новая схема", templates: 0 }, "окно «Новая схема»: только имя, без заготовок");
+	await page.screenshot({ path: path.join(out, `s1-namer-${tag}.png`) });
+	await page.evaluate(() => [...document.querySelectorAll(".modal button")].find((b) => b.textContent === "Отмена").click());
+	await page.waitForTimeout(150);
+	// большая схема для остальных проверок — из заготовки стенда
+	await createSchema(page);
 
 	const src = (await text(page)) ?? "";
 	check(src.startsWith("%% схема %%\n%%связи\nпуть: линия:тонкая\n%%\n%%типы\nСефира: Номер, Имя Бога, Архангел, Планета, Цвет, Часть тела\nПуть: Буква, Аркан, Соответствие\n%%\n%%маршруты\nМолния: ^ket ^cho ^bin ^ches ^gev ^tif ^net ^hod ^yes ^mal\n%%\n"), `заметка — «%% схема %%», блоки связей, типов и маршрут «Молния» (${JSON.stringify(src.slice(0, 120))})`);
@@ -626,7 +633,8 @@ for (const [device, theme] of run("S2")
 	await schemaLeaf(page);
 	await page.waitForTimeout(150);
 	const img = "06 Other/Archive/Files/Древо жизни (схема).png";
-	await tapButton(page, "Сохранить картинкой (PNG)");
+	await tapButton(page, "Выгрузить: картинка, PDF");
+	await tapButton(page, "Картинкой — PNG");
 	await page.waitForFunction((p) => !!window.fileBytes(p), img, { timeout: 15000 }).catch(() => {});
 	await page.waitForTimeout(200);
 	const png = await page.evaluate((p) => window.fileBytes(p), img);
@@ -650,8 +658,8 @@ for (const [device, theme] of run("S2")
 	await tapButton(page, "＋ Создать");
 	await page.waitForTimeout(80);
 	await tapButton(page, "Новая схема");
-	await page.waitForSelector(".mappa-schema-chooser", { timeout: 2000 }).catch(() => {});
-	check(await page.evaluate(() => !!document.querySelector(".mappa-schema-chooser")), "«Новая схема» на дашборде открывает окно заготовок");
+	await page.waitForSelector(".mappa-namer", { timeout: 2000 }).catch(() => {});
+	check(await page.evaluate(() => !!document.querySelector(".mappa-namer")), "«Новая схема» на дашборде открывает окно имени");
 	await page.evaluate(() => [...document.querySelectorAll(".modal button")].find((b) => b.textContent === "Отмена").click());
 	await page.waitForTimeout(150);
 

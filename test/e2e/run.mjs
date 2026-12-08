@@ -981,7 +981,7 @@ for (const [device, theme] of [
 	await page.goto(appUrl);
 	await page.evaluate(([cls]) => (document.body.className = cls), [`theme-${theme} ${d.body}`]);
 	await page.evaluate((v) => window.boot(v), VAULT);
-	eq(await page.evaluate(() => window.ownFields()), { MapModal: ["mappa"], ImportReport: ["mappa"], MapView: ["mappa"], MapsView: ["mappa"], SchemaChooser: ["mappa"], BoardNamer: ["mappa"] }, "у окон и вкладок Mappa нет своих полей с именами, как у Obsidian");
+	eq(await page.evaluate(() => window.ownFields()), { MapModal: ["mappa"], ImportReport: ["mappa"], MapView: ["mappa"], MapsView: ["mappa"], Namer: ["mappa"] }, "у окон и вкладок Mappa нет своих полей с именами, как у Obsidian");
 
 	// дашборд с левой панели
 	await page.evaluate(() => window.ribbon("Карты"));
@@ -1017,7 +1017,9 @@ for (const [device, theme] of [
 
 	// 0.5.1: «Картинкой» — PNG во вложения, открыт во вкладке; второй раз — поверх того же файла
 	const imgPath = "06 Other/Archive/Files/Путь воина (карта).png";
-	await tapButton(page, "Сохранить картинкой (PNG)");
+	// 1.0: «Картинкой» — в листе «Выгрузить»
+	await tapButton(page, "Выгрузить: картинка, PDF, Markdown, OPML, XMind");
+	await tapButton(page, "Картинкой — PNG");
 	await page.waitForFunction((p) => !!window.fileBytes(p), imgPath, { timeout: 15000 }).catch(() => {});
 	await page.waitForTimeout(200);
 	const saved1 = await page.evaluate((p) => ({ bytes: window.fileBytes(p), view: window.app.workspace.activeLeaf.view.getViewType(), file: window.app.workspace.activeLeaf.view.file?.path ?? null }), imgPath);
@@ -1780,7 +1782,7 @@ for (const [device, theme] of [
 
 	// кнопки вверху: пиксельный значок маской; на iPad с названием, на iPhone — только значок, название карты не обрезано
 	const top = await page.evaluate(() => {
-		const bs = [...document.querySelectorAll(".mappa-top .mappa-top-btn")];
+		const bs = [...document.querySelectorAll(".mappa-top .mappa-top-btn")].filter((b) => b.offsetParent);
 		const title = document.querySelector(".mappa-editor .mappa-title");
 		return {
 			names: bs.map((b) => b.querySelector(".mappa-top-label").textContent),
@@ -1794,9 +1796,13 @@ for (const [device, theme] of [
 			titleFits: title.scrollWidth <= title.clientWidth + 1,
 		};
 	});
-	eq(top.names, ["Выровнять", "Отменить", "Картинкой", "Списком"], "вверху «Выровнять», «Отменить», «Картинкой», «Списком» (0.6.1: «Фокус» — это сам выбор)");
+	eq(
+		top.names,
+		device === "iphone" ? ["Выровнять", "Отменить", "Картинкой", "Списком"] : ["Выровнять", "Отменить", "Показ", "Картинкой", "Списком"],
+		"вверху «Выровнять», «Отменить», «Показ» (1.0, на iPhone — в меню вкладки), «Картинкой», «Списком»",
+	);
 	check(top.icons, "у каждой кнопки вверху виден пиксельный значок");
-	eq(top.labels, device === "iphone" ? [false, false, false, false] : [true, true, true, true], device === "iphone" ? "на iPhone вверху только значки" : "на iPad вверху значки с названиями");
+	eq(top.labels, device === "iphone" ? [false, false, false, false] : [true, true, true, true, true], device === "iphone" ? "на iPhone вверху только значки" : "на iPad вверху значки с названиями");
 	check(top.titleFits, "название «Путь воина» помещается целиком");
 
 	// фон: только мерцающий шум, сетки точек нет (0.5.0)
@@ -3014,7 +3020,8 @@ const peekOpen = async (browserCtx, device, theme, vault = PEEK_VAULT) => {
 		);
 	/** «Картинкой» и назад на карту: сохранённая картинка открывается во вкладке и забирает на себя экран */
 	const exportMap = async () => {
-		await tapButton(page, "Сохранить картинкой (PNG)");
+		await tapButton(page, "Выгрузить: картинка, PDF, Markdown, OPML, XMind");
+		await tapButton(page, "Картинкой — PNG");
 		await page.waitForFunction(() => window.app.workspace.activeLeaf.view.getViewType() === "image", null, { timeout: 15000 });
 		await page.waitForTimeout(300);
 		const png = await pngOf();
@@ -3646,7 +3653,8 @@ for (const [device, theme] of [
 
 	// «Картинкой»: и окно, и картинка — в PNG
 	if (device === "ipad") {
-		await tapButton(page, "Картинкой");
+		await tapButton(page, "Выгрузить: картинка, PDF, Markdown, OPML, XMind");
+		await tapButton(page, "Картинкой — PNG");
 		await page.waitForFunction(() => window.filePaths().some((p) => p.endsWith("Работа (карта).png")), null, { timeout: 8000 });
 		await page.waitForTimeout(300);
 		const px = await page.evaluate(async () => {
@@ -4187,7 +4195,8 @@ for (const [device, theme] of [
 	const top = await page.evaluate(() => {
 		const c = window.app.workspace.activeLeaf.containerEl;
 		const bar = c.querySelector(".mappa-top").getBoundingClientRect();
-		const bs = [...c.querySelectorAll(".mappa-top-btn")];
+		// видимые: «Показ» на iPhone — в меню вкладки (1.0)
+		const bs = [...c.querySelectorAll(".mappa-top-btn")].filter((b) => b.offsetParent);
 		const title = c.querySelector(".mappa-title");
 		return {
 			first: bs[0]?.getAttribute("aria-label") ?? null,
@@ -4652,19 +4661,21 @@ for (const [device, theme] of [
 	// первый раз после обновления — жесты сами, с «Новым»
 	await openTab(UX_MAP);
 	let h = await helpState();
-	eq([h.open, h.title, h.rows, h.news], [true, "Жесты", 10, 3], "в первый раз после обновления поверх карты — «Жесты» и «Новое» (10 жестов, 3 новости)");
+	// 1.0: на iPad ещё строка «Клавиатура»
+	const ROWS = device === "iphone" ? 10 : 11;
+	eq([h.open, h.title, h.rows, h.news], [true, "Жесты", ROWS, 3], `в первый раз после обновления поверх карты — «Жесты» и «Новое» (${ROWS} строк, 3 новости)`);
 	// касание мимо окна — закрыть
 	await page.touchscreen.tap(8, d.viewport.height - 8);
 	await page.waitForTimeout(80);
 	h = await helpState();
 	check(!h.open, "касание мимо окна жестов закрывает его");
-	eq(await page.evaluate(() => window.plugin.settings.helpSeen), "0.8", "что жесты показаны — запомнено в настройках");
+	eq(await page.evaluate(() => window.plugin.settings.helpSeen), "1.0", "что жесты показаны — запомнено в настройках");
 	check(h.btn, "в углу карты — «?»");
 	// «?» — снова, уже без «Нового»
 	await tapButton(page, "Жесты");
 	await page.waitForTimeout(80);
 	h = await helpState();
-	eq([h.open, h.rows, h.news], [true, 10, 0], "«?» открывает жесты — без «Нового»");
+	eq([h.open, h.rows, h.news], [true, ROWS, 0], "«?» открывает жесты — без «Нового»");
 	await tapButton(page, "Понятно");
 	await page.waitForTimeout(80);
 	check(!(await helpState()).open, "«Понятно» закрывает жесты");
