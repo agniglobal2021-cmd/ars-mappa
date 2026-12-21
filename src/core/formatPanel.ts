@@ -321,24 +321,19 @@ export class FormatPanel {
 				// как стоят её ветки (1.1): образец картинкой и слово
 				this.caption("Её ветки");
 				const kids = this.host.kidsOf(node);
-				const KIDS_UI: { id: Kids; name: string }[] = node.isRoot
-					? [
-							{ id: "auto", name: "В обе стороны" },
-							{ id: "timeline", name: "Линия времени" },
-							{ id: "manual", name: "Рукой" },
-						]
-					: [
-							{ id: "auto", name: "По порядку" },
-							{ id: "both", name: "В обе стороны" },
-							{ id: "timeline", name: "Линия времени" },
-							{ id: "manual", name: "Рукой" },
-						];
+				const KIDS_UI: { id: Kids; name: string }[] = [
+					...(node.isRoot ? [{ id: "auto" as Kids, name: "В обе стороны" }] : [{ id: "auto" as Kids, name: "По порядку" }, { id: "both" as Kids, name: "В обе стороны" }]),
+					{ id: "timeline", name: "Линия времени" },
+					{ id: "fishbone", name: "Рыбья кость" },
+					{ id: "table", name: "Таблица" },
+					{ id: "manual", name: "Рукой" },
+				];
 				for (const k of KIDS_UI) {
 					const off = k.id === "both" && !this.host.bothOk(node);
 					const b = this.opt(k.name, kids === k.id, () => this.host.setKids(node, k.id), off, `kids-${k.id}`);
 					const g = kidsGlyph(d, node.isRoot && k.id === "auto" ? "both" : k.id);
 					b.prepend(g);
-					if (off) b.title = "В обе стороны — у карточки, к которой линия приходит сверху или снизу (ряд, линия времени), и у свободного блока";
+					if (off) b.title = "В обе стороны нельзя у ветки «столбиком» и у строки таблицы";
 				}
 				this.sep();
 				// куда растёт сама ветка — у всего древа под карточкой; назад, к родителю, нельзя
@@ -676,6 +671,14 @@ function kidsGlyph(d: Document, kind: Kids): SVGSVGElement {
 			line("M4.5 8H22M20 6L22 8L20 10M9 8V5M15 8V11");
 			box(6, 1, 6, 4);
 			box(12, 11, 6, 4);
+			break;
+		case "fishbone":
+			box(0.5, 6, 4, 4, true);
+			line("M4.5 8H21M21 8L23 6M21 8L23 10M8 8L11 3.5M8 8L11 12.5M15 8L18 3.5M15 8L18 12.5");
+			break;
+		case "table":
+			box(9, 0.5, 6, 3.5, true);
+			line("M12 4V6M2 6H22V15.5H2ZM2 9.5H22M8.7 6V15.5M15.3 6V15.5");
 			break;
 		case "manual":
 			box(9, 6, 6, 4, true);

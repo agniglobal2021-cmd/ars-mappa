@@ -3381,3 +3381,23 @@ body {
 	pointer-events: none;
 	z-index: 4;
 }
+/* строка в ячейке таблицы (1.2): без кромки — её держит сетка */
+.mappa-node.is-l1.is-cell,
+.mappa-node.is-deep.is-cell {
+	border-left-width: 1px;
+	border-left-color: color-mix(in srgb, var(--mappa-branch) 55%, var(--mappa-frame));
+	padding-left: .65em;
+}
+/* рамка выбора и выбранные ею карточки (1.2) */
+.mappa-lasso {
+	position: absolute;
+	box-sizing: border-box;
+	border: 1.5px dashed var(--mappa-accent);
+	background-color: color-mix(in srgb, var(--mappa-accent) 8%, transparent);
+	pointer-events: none;
+	z-index: 4;
+}
+.mappa-viewport .mappa-node.is-multi {
+	outline: 2px dashed var(--mappa-accent);
+	outline-offset: 2px;
+}

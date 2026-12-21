@@ -265,7 +265,7 @@ describe("как стоят ветки (1.1)", () => {
 		expect(kl[1].cx).toBeLessThan(kl[0].cx);
 	});
 
-	it("в обе стороны — у ветки вниз; у ветки сбоку — по порядку (левые легли бы на линию к ней)", () => {
+	it("в обе стороны — у ветки вниз; у ветки сбоку — линия сверху, ветки с её стороны висят ниже (1.2)", () => {
 		const k = [10, 11, 12, 13].map((id) => n(id, 2));
 		const D = n(2, 1, k, { kids: "both", own: "down" });
 		const root = n(1, 0, [D]);
@@ -274,12 +274,85 @@ describe("как стоят ветки (1.1)", () => {
 		expect(k.filter((c) => c.cx > D.cx).length).toBe(2);
 		expect(k.filter((c) => c.cx < D.cx).length).toBe(2);
 		clear(root);
-		const k2 = [20, 21].map((id) => n(id, 2));
+		const k2 = [20, 21, 22, 23].map((id) => n(id, 2));
 		const S = n(3, 1, k2, { kids: "both" });
 		const r2 = n(1, 0, [S]);
 		layoutMap(r2, { unit: 16, padding: 20 });
-		expect(S.arr).toBe("auto");
-		expect(k2.every((c) => c.cx > S.cx)).toBe(true);
+		expect(S.arr).toBe("both");
+		expect(S.topIn).toBe(true);
+		expect(S.inDir).toBe("down");
+		const back = k2.filter((c) => c.cx < S.cx);
+		expect(back.length).toBe(2);
+		// ветки со стороны линии — не выше верха карточки: линия к ней проходит над ними
+		expect(back.every((c) => c.y >= S.y - 0.5)).toBe(true);
+		clear(r2);
+		// «столбиком» — в обе стороны нельзя: там линия приходит слева
+		const k3 = [30, 31].map((id) => n(id, 2));
+		const C = n(4, 1, k3, { kids: "both", own: "column" });
+		layoutMap(n(1, 0, [C]), { unit: 16, padding: 20 });
+		expect(C.arr).toBe("auto");
+	});
+
+	it("рыбья кость: рёбра парами над хребтом и под ним, ветка — на конце ребра, впереди его начала (1.2)", () => {
+		const k = [10, 11, 12, 13, 14].map((id) => n(id, 2, id === 10 ? [n(100, 3), n(101, 3)] : []));
+		const F = n(2, 1, k, { kids: "fishbone" });
+		const root = n(1, 0, [F]);
+		layoutMap(root, { unit: 16, padding: 20 });
+		expect(F.arr).toBe("fishbone");
+		expect(F.fish).toBeTruthy();
+		const ay = F.by! + F.fish!.ay;
+		expect(k.map((c) => c.lane)).toEqual([-1, 1, -1, 1, -1]);
+		expect(k[0].rib).toBe(k[1].rib);
+		expect(k[2].rib!).toBeGreaterThan(k[0].rib!);
+		for (const c of k) {
+			const foot = F.bx! + c.rib!;
+			// угол карточки — впереди основания ребра
+			expect(c.x).toBeGreaterThan(foot);
+			if (c.lane! < 0) expect(c.by! + c.bh! / 2).toBeLessThan(ay);
+			else expect(c.by! - c.bh! / 2).toBeGreaterThan(ay);
+		}
+		// вся ветка над хребтом — не задевает его
+		const sub = [k[0], ...k[0].children];
+		expect(sub.every((c) => c.y + c.h < ay)).toBe(true);
+		expect(F.bx! + F.fish!.d1).toBeGreaterThan(k[4].x);
+		clear(root);
+	});
+
+	it("таблица: заголовки — столбцами под карточкой, их ветки — строками ниже строки заголовков, сетка вокруг (1.2)", () => {
+		const h1 = n(10, 2, [n(100, 3), n(101, 3), n(102, 3)]);
+		const h2 = n(11, 2, [n(110, 3)], { h: 50 });
+		const h3 = n(12, 2);
+		const T = n(2, 1, [h1, h2, h3], { kids: "table" });
+		const root = n(1, 0, [T]);
+		layoutMap(root, { unit: 16, padding: 20 });
+		expect(T.arr).toBe("table");
+		expect([h1, h2, h3].every((h) => h.cell)).toBe(true);
+		expect(h1.children.every((c) => c.bare)).toBe(true);
+		const tb = T.tb!;
+		const top = T.by! + tb.y0;
+		const yh = T.by! + tb.yh;
+		expect(tb.cols.length).toBe(4);
+		expect(h1.y).toBeGreaterThan(top);
+		expect(h2.x).toBeGreaterThan(h1.x + h1.w);
+		// строки — ниже черты заголовков, даже под низким заголовком; друг под другом, вровень слева
+		for (const c of [...h1.children, ...h2.children]) expect(c.y).toBeGreaterThan(yh);
+		expect(h1.children[1].y).toBeGreaterThan(h1.children[0].y + h1.children[0].h);
+		expect(Math.abs(h1.children[0].x - h1.x)).toBeLessThan(0.6);
+		expect(T.by! + tb.y1).toBeGreaterThan(h1.children[2].y + h1.children[2].h);
+		expect([h1, h2, h3].map((h) => h.inDir)).toEqual(["down", "down", "down"]);
+		clear(root);
+	});
+
+	it("таблица внутри «рукой»: всё в таблице стоит само, «рукой» сверху её не берёт (1.2)", () => {
+		const row = n(100, 3, [n(1000, 4)]);
+		const h = n(10, 2, [row]);
+		const T = n(2, 1, [h], { kids: "table" });
+		const root = n(1, 0, [T], { kids: "manual" });
+		layoutMap(root, { unit: 16, padding: 20 });
+		expect(T.arr).toBe("table");
+		expect(h.arr).toBe("auto");
+		expect(row.bare).toBe(true);
+		expect(row.arr).toBe("auto");
 	});
 
 	it("«рукой» переходит вниз по древу, «по порядку» глубже его останавливает", () => {

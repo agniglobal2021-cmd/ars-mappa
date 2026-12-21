@@ -243,6 +243,22 @@ function xmindStyle(look: Look, newId: () => string): XTopic["style"] | undefine
 	return Object.keys(p).length ? { id: newId(), properties: p } : undefined;
 }
 
+/** как стоят ветки (1.1–1.2) → структура темы XMind; «рукой» и «по порядку» в XMind не переносятся */
+function xmindStructure(n: MapNode): string | undefined {
+	switch (n.deco.kids) {
+		case "timeline":
+			return "org.xmind.ui.timeline.horizontal";
+		case "fishbone":
+			return n.dir === "left" ? "org.xmind.ui.fishbone.rightHeaded" : "org.xmind.ui.fishbone.leftHeaded";
+		case "table":
+			return "org.xmind.ui.treetable";
+		case "both":
+			return "org.xmind.ui.map.unbalanced";
+		default:
+			return undefined;
+	}
+}
+
 export function mapXmindContent(doc: MapDoc, o: XmindOptions = {}): unknown[] {
 	const newId = o.newId ?? randomId;
 	const styles = effectiveStyles(doc.styles);
@@ -267,8 +283,8 @@ export function mapXmindContent(doc: MapDoc, o: XmindOptions = {}): unknown[] {
 			t.boundaries = [b];
 		}
 		// как стоят ветки (1.1): линия времени и обе стороны — структурой темы XMind
-		if (!n.isRoot && n.deco.kids === "timeline") t.structureClass = "org.xmind.ui.timeline.horizontal";
-		else if (!n.isRoot && n.deco.kids === "both") t.structureClass = "org.xmind.ui.map.unbalanced";
+		const sc = !n.isRoot ? xmindStructure(n) : undefined;
+		if (sc) t.structureClass = sc;
 		// ветки центра раскладываются ниже: по сторонам и свободные
 		const kids = n.isRoot ? [] : branches(n);
 		if (kids.length) t.children = { attached: kids.map((c) => topic(c)) };
@@ -281,7 +297,8 @@ export function mapXmindContent(doc: MapDoc, o: XmindOptions = {}): unknown[] {
 	const side = (n: MapNode): 1 | -1 => o.sideOf?.(n) ?? (n.side === -1 ? -1 : 1);
 	const right = tops.filter((c) => side(c) === 1);
 	const left = tops.filter((c) => side(c) === -1);
-	if (root.deco.kids === "timeline") rt.structureClass = "org.xmind.ui.timeline.horizontal";
+	const rsc = root.deco.kids && root.deco.kids !== "both" ? xmindStructure(root) : undefined;
+	if (rsc) rt.structureClass = rsc;
 	else {
 		rt.structureClass = "org.xmind.ui.map.unbalanced";
 		rt.extensions = [{ provider: "org.xmind.ui.map.unbalanced", content: [{ name: "right-number", content: String(right.length) }] }];

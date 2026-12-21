@@ -207,3 +207,15 @@ describe("структуры веток в XMind (1.1)", () => {
 		expect(sheet.rootTopic.extensions).toBeUndefined();
 	});
 });
+
+describe("рыбья кость и таблица в XMind (1.2)", () => {
+	let k = 0;
+	const newId = () => `f${++k}`;
+	it("структурой темы и обратно", () => {
+		const doc = parseList(["- Причины", "\t- Кость %%@ветки:рыба%%", "\t\t- люди", "\t- План %%@ветки:таблица%%", "\t\t- Тело", "\t\t\t- бокс"]);
+		const sheet = mapXmindContent(doc, { newId })[0] as { rootTopic: { children: { attached: { structureClass?: string }[] } } };
+		expect(sheet.rootTopic.children.attached.map((t) => t.structureClass)).toEqual(["org.xmind.ui.fishbone.leftHeaded", "org.xmind.ui.treetable"]);
+		const r = back("Причины.xmind", mapXmind(doc, { newId }));
+		expect(serializeDoc(r.maps[0].doc)).toEqual(["- Причины", "\t- Кость %%@ветки:рыба%%", "\t\t- люди", "\t- План %%@ветки:таблица%%", "\t\t- Тело", "\t\t\t- бокс"]);
+	});
+});

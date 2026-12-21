@@ -367,10 +367,12 @@ function boundary(t: Topic, range: string, title: unknown, fill: string | null |
 	else skips.wideAreas++;
 }
 
-/** структура темы XMind → как стоят её ветки (1.1): линия времени, в обе стороны (карта); остальное — по порядку */
+/** структура темы XMind → как стоят её ветки (1.1–1.2): линия времени, рыбья кость, таблица, в обе стороны; остальное — по порядку */
 function kidsOfStructure(cls: unknown): Deco["kids"] | undefined {
 	const c = typeof cls === "string" ? cls : "";
 	if (/timeline/i.test(c)) return "timeline";
+	if (/fishbone/i.test(c)) return "fishbone";
+	if (/tree-?table|matrix|spreadsheet/i.test(c)) return "table";
 	if (/\.map\./i.test(c)) return "both";
 	return undefined;
 }

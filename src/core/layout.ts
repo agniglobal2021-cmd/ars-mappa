@@ -11,6 +11,8 @@
 // Как стоят ветки карточки (1.1): по порядку (как выше), в обе стороны (половина вправо, половина
 // влево — как у центра), вдоль линии времени (ось от карточки, ветки по очереди над ней и под ней),
 // рукой (каждая там, где поставили; для раскладки это те же сдвинутые рукой карточки).
+// 1.2: рыбья кость (хребет из карточки, рёбра наискосок парами — над ним и под ним, ветки на концах рёбер),
+// таблица (ветки — столбцами под карточкой, их ветки — строками в ячейках, сетка вокруг).
 
 import type { Dir, Kids } from "./deco";
 export type { Dir, Kids };
@@ -64,8 +66,20 @@ export interface LNode {
 	inDir?: Dir;
 	/** линия времени у этой карточки: s — куда идёт ось, ay — высота оси от середины блока, d1 — длина оси от середины блока */
 	tl?: { s: 1 | -1; ay: number; d1: number } | null;
-	/** карточка на линии времени: над осью (-1) или под ней (1) */
+	/** карточка на линии времени или рыбьей кости: над осью (-1) или под ней (1) */
 	lane?: 1 | -1;
+	/** рыбья кость у этой карточки: хребет — как ось линии времени; у веток — где их ребро на хребте (от середины блока) */
+	fish?: { s: 1 | -1; ay: number; d1: number } | null;
+	/** ребро к ветке рыбьей кости: от хребта (d — расстояние по хребту от середины блока родителя) */
+	rib?: number;
+	/** таблица у этой карточки: края, границы столбцов, низ строки заголовков (от середины блока) */
+	tb?: { x0: number; y0: number; x1: number; y1: number; cols: number[]; yh: number } | null;
+	/** заголовок столбца таблицы: его ветки — строками в ячейке под ним */
+	cell?: boolean;
+	/** строка в ячейке таблицы: без линии и кромки */
+	bare?: boolean;
+	/** «в обе стороны» у ветки сбоку: линия к ней приходит сверху, ветки с обратной стороны висят ниже линии */
+	topIn?: boolean;
 }
 
 export interface LayoutOptions {
@@ -117,11 +131,21 @@ export const tlFirst = (u: number) => 2.2 * u;
 export const tlStep = (u: number) => 2.4 * u;
 export const tlTail = (u: number) => 1.6 * u;
 
+/** рыбья кость: подъём ребра от хребта до ветки, наклон (ход вперёд на единицу подъёма), хвост */
+export const fbRise = (u: number) => 2.1 * u;
+export const fbSlant = 0.58;
+/** таблица: поля ячейки, от карточки до таблицы, наименьшая ширина столбца */
+export const tbPad = (u: number) => 0.55 * u;
+export const tbGap = (u: number) => 1.4 * u;
+export const tbMinCol = (u: number) => 4 * u;
+/** «в обе стороны» у ветки сбоку: на сколько над карточкой проходит линия к ней */
+export const topGap = (u: number) => 0.9 * u;
+
 /** как стоят ветки карточки на деле: записанное у неё, а «рукой» и «по порядку» — от родителя, пока не задали своё.
  *  «В обе стороны» — у центра, у свободного блока и у карточки, к которой линия приходит сверху или снизу:
  *  иначе левые ветки легли бы на линию к ней */
 export function arrangementOf(own: Kids | null | undefined, inherited: Kids, bothOk: boolean): Kids {
-	if (own === "timeline") return "timeline";
+	if (own === "timeline" || own === "fishbone" || own === "table") return own;
 	if (own === "both") return bothOk ? "both" : inherited === "manual" ? "manual" : "auto";
 	if (own === "manual" || own === "auto") return own;
 	return inherited === "manual" ? "manual" : "auto";
@@ -180,20 +204,41 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 			else if (!sidewise.includes(c)) c.dir = c.own!;
 		}
 	};
-	/** линия к карточке приходит сверху или снизу: в ряду вниз и вверх, на линии времени; у свободного блока линии нет */
-	const vertical = (n: LNode) => !!n.free || n.lane !== undefined || n.dir === "down" || n.dir === "up";
+	/** можно ли у карточки ветки в обе стороны: не в столбике («столбиком» линия приходит слева) и не строкой таблицы */
+	const bothable = (n: LNode) => !n.bare && n.dir !== "column";
 	const setDirs = (n: LNode, inherited: Kids) => {
-		n.arr = n.depth === 0 ? (n.kids === "manual" || n.kids === "timeline" ? n.kids : "auto") : arrangementOf(n.kids, inherited, vertical(n));
-		// «рукой» и «по порядку» переходят ниже, пока не задали своё; обе стороны и линия времени — только у этой карточки
+		const rootOwn = n.kids === "manual" || n.kids === "timeline" || n.kids === "fishbone" || n.kids === "table" ? n.kids : "auto";
+		n.arr = n.depth === 0 ? rootOwn : arrangementOf(n.kids, inherited, bothable(n));
+		// заголовок столбца: его ветки — строки ячейки, они стоят сами и под «рукой» сверху
+		if (n.cell) n.arr = "auto";
+		// строки ячейки таблицы стоят столбиком в ячейке: своё «как стоят» у них — для их собственных веток
+		// «рукой» и «по порядку» переходят ниже, пока не задали своё; остальное — только у этой карточки
 		const keep: Kids = n.arr === "manual" || n.arr === "auto" ? n.arr : inherited;
-		for (const c of n.children) c.lane = undefined;
-		if (n.arr === "timeline") {
-			// ветки на линии времени растут вдоль оси, пока им не задали своё; по очереди над осью и под ней
-			const along: Dir = n.dir === "left" && n.depth > 0 ? "left" : "right";
+		// линия к ветке сбоку приходит сверху, если у неё ветки в обе стороны
+		n.topIn = n.arr === "both" && n.depth > 0 && !n.free && !n.pos && n.lane === undefined && !n.bare && (n.dir === "right" || n.dir === "left");
+		for (const c of n.children) {
+			c.lane = undefined;
+			c.cell = false;
+			c.bare = false;
+		}
+		const along: Dir = n.dir === "left" && n.depth > 0 ? "left" : "right";
+		if (n.cell) {
+			// заголовок столбца: его ветки — строки ячейки; их ветки растут вправо, пока не задали своё
+			for (const c of n.children) {
+				c.dir = c.own && c.own !== "up" && c.own !== "left" ? c.own : "right";
+				if (!c.pos && !c.free) c.bare = true;
+			}
+		} else if (n.arr === "timeline" || n.arr === "fishbone") {
+			// ветки на оси растут вдоль неё, пока им не задали своё; по очереди над осью и под ней
 			let k = 0;
 			for (const c of n.children) {
 				c.dir = c.free ? c.own ?? "right" : c.own ?? along;
 				if (!c.pos && !c.free) c.lane = k++ % 2 === 0 ? -1 : 1;
+			}
+		} else if (n.arr === "table") {
+			for (const c of n.children) {
+				c.dir = c.free ? c.own ?? "right" : "down";
+				if (!c.pos && !c.free) c.cell = true;
 			}
 		} else if (n.depth === 0 || n.arr === "both") split(n);
 		else for (const c of n.children) c.dir = validDir(c.own, n.dir ?? "right");
@@ -205,6 +250,8 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 	root.dir = "right";
 	root.side = 0;
 	root.lane = undefined;
+	root.cell = false;
+	root.bare = false;
 	setDirs(root, "auto");
 
 	// ── блок: карточка и пояснения под ней ──
@@ -236,6 +283,9 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 		const groups: Record<Dir, LNode[]> = { right: [], left: [], down: [], up: [], column: [] };
 		const boxes = new Map<LNode, Box>();
 		const line: LNode[] = [];
+		const fish: LNode[] = [];
+		const heads: LNode[] = [];
+		const cells: LNode[] = [];
 		for (const c of n.children) {
 			const b = lay(c);
 			boxes.set(c, b);
@@ -244,12 +294,98 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 				rel.set(c, manualRel(n, c));
 				continue;
 			}
-			if (n.arr === "timeline") line.push(c);
+			if (n.cell) cells.push(c);
+			else if (n.arr === "timeline") line.push(c);
+			else if (n.arr === "fishbone") fish.push(c);
+			else if (n.arr === "table") heads.push(c);
 			else groups[c.dir!].push(c);
 		}
 		const placed: Box[] = [];
 		const total = own;
 		n.tl = null;
+		n.fish = null;
+		n.tb = null;
+
+		// заголовок столбца таблицы: его ветки — строки ячейки, столбиком под ним, вровень с его левым краем
+		if (cells.length) {
+			let y = bh / 2 + 2 * tbPad(u);
+			const gb = empty();
+			for (const c of cells) {
+				const b = boxes.get(c)!;
+				const x = -bw / 2 - b.x0;
+				const cy = y - b.y0;
+				rel.set(c, { x, y: cy });
+				grow(gb, moved(b, x, cy));
+				y += b.y1 - b.y0 + tbPad(u);
+			}
+			placed.push(gb);
+		}
+
+		// рыбья кость: хребет из края карточки, рёбра наискосок парами — над ним и под ним; ветка — на конце ребра
+		if (fish.length) {
+			const s: 1 | -1 = n.dir === "left" && n.depth > 0 ? -1 : 1;
+			const ay = -bh / 2 + n.h / 2;
+			const gap = gapRow(n.depth + 1, u);
+			const start = bw / 2 + tlFirst(u) * 0.8;
+			const cur = { [-1]: start, [1]: start } as Record<number, number>;
+			let last = -Infinity;
+			let reach = start;
+			const gb = empty();
+			for (let i = 0; i < fish.length; i += 2) {
+				const pair = fish.slice(i, i + 2);
+				const d = Math.max(start, cur[-1], cur[1], last + tlStep(u));
+				for (const c of pair) {
+					const b = boxes.get(c)!;
+					const lane = c.lane ?? -1;
+					// блок ветки — на высоте ребра, а вся её ветка — по свою сторону хребта
+					const lift = lane < 0 ? Math.max(fbRise(u) + c.bh! / 2, b.y1 + tlGap(u) * 0.6) : Math.max(fbRise(u) + c.bh! / 2, -b.y0 + tlGap(u) * 0.6);
+					const y = ay + lane * lift;
+					const run = (lift - c.bh! / 2) * fbSlant;
+					const x = s * (d + run + c.bw! / 2);
+					c.rib = d;
+					rel.set(c, { x, y });
+					const mb = moved(b, x, y);
+					grow(gb, mb);
+					cur[lane] = (s > 0 ? mb.x1 : -mb.x0) + gap;
+					reach = Math.max(reach, d + run + 1.2 * u);
+				}
+				last = d;
+			}
+			const d1 = reach;
+			n.fish = { s, ay, d1 };
+			grow(gb, { x0: Math.min(s * (bw / 2), s * (d1 + u)), y0: ay - u, x1: Math.max(s * (bw / 2), s * (d1 + u)), y1: ay + u });
+			placed.push(gb);
+		}
+
+		// таблица: заголовки — столбцами под карточкой, их ветки — строками под ними, сетка вокруг
+		if (heads.length) {
+			const pad = tbPad(u);
+			const widths = heads.map((c) => Math.max(tbMinCol(u), boxes.get(c)!.x1 - boxes.get(c)!.x0) + 2 * pad);
+			const headH = Math.max(...heads.map((c) => c.bh! + 2 * pad));
+			const totalW = widths.reduce((a, w) => a + w, 0);
+			// у ветки сбоку таблица идёт от её края в ту же сторону; у центра и в ряду — посередине
+			const x0 = n.depth > 0 && n.dir === "right" ? -bw / 2 : n.depth > 0 && n.dir === "left" ? bw / 2 - totalW : -totalW / 2;
+			const y0 = bh / 2 + tbGap(u);
+			const yh = y0 + headH;
+			const cols: number[] = [x0];
+			let x = x0;
+			let bottom = yh;
+			heads.forEach((c, i) => {
+				const b = boxes.get(c)!;
+				const cx = x + pad - b.x0;
+				const cy = y0 + pad + c.bh! / 2;
+				rel.set(c, { x: cx, y: cy });
+				// строки ячейки — ниже строки заголовков, даже если этот заголовок ниже других
+				const drop = headH - (c.bh! + 2 * pad);
+				if (drop > 0) for (const k of c.children) if (!k.pos && !k.free && rel.has(k)) rel.get(k)!.y += drop;
+				const rows = b.y1 - c.bh! / 2 > 0.5 ? b.y1 + drop : -Infinity;
+				if (rows > -Infinity) bottom = Math.max(bottom, cy + rows + pad);
+				x += widths[i];
+				cols.push(x);
+			});
+			n.tb = { x0, y0, x1: x, y1: bottom, cols, yh };
+			placed.push({ x0, y0, x1: x, y1: bottom });
+		}
 
 		// линия времени: ось из края карточки, ветки по очереди над ней и под ней, каждая — не раньше предыдущей
 		if (line.length) {
@@ -307,7 +443,10 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 			const gap = gapY(n.depth + 1, u);
 			const g = gapX(n.depth, u);
 			const sum = kids.reduce((a, c) => a + (boxes.get(c)!.y1 - boxes.get(c)!.y0), 0) + gap * (kids.length - 1);
-			let y = -sum / 2;
+			// «в обе стороны» у ветки сбоку: ветки с той стороны, откуда пришла линия, висят от верха карточки вниз —
+			// линия к карточке проходит над ними
+			const hang = n.topIn && (n.dir === "right" ? s < 0 : s > 0);
+			let y = hang ? -bh / 2 : -sum / 2;
 			const gb = empty();
 			for (const c of kids) {
 				const b = boxes.get(c)!;
@@ -368,6 +507,8 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 		}
 
 		for (const p of placed) grow(total, p);
+		// над веткой с линией сверху — место для линии
+		if (n.topIn) total.y0 = Math.min(total.y0, -bh / 2 - topGap(u) - 0.4 * u);
 		if (n.area) {
 			const pad = areaPad(u);
 			total.x0 -= pad;
@@ -468,6 +609,7 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 		for (const c of n.children) {
 			if (c.lane !== undefined) c.inDir = c.lane < 0 ? "up" : "down";
 			else if (c.pos && !c.free) c.inDir = facing(n, c);
+			else if (c.cell || c.topIn) c.inDir = "down";
 			else c.inDir = c.dir;
 			setIn(c);
 		}

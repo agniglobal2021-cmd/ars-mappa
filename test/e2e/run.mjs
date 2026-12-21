@@ -575,7 +575,7 @@ console.log("5б. 1.1: «Рукой» — где отпустил, там и с�
 	await tapButton(page, "Стиль");
 	await fmtCat(page, "Структура");
 	const kidsOpts = await page.evaluate(() => [...document.querySelectorAll(".mappa-fmt-opt")].filter((b) => b.querySelector(".mappa-kids-glyph")).map((b) => b.textContent.trim()));
-	eq(kidsOpts, ["В обе стороны", "Линия времени", "Рукой"], "у центра в «Структуре» — как стоят ветки, с образцами картинкой");
+	eq(kidsOpts, ["В обе стороны", "Линия времени", "Рыбья кость", "Таблица", "Рукой"], "у центра в «Структуре» — как стоят ветки, с образцами картинкой");
 	await tapFmt(page, "Рукой");
 	await page.waitForTimeout(150);
 	let s = await state(page);
@@ -693,7 +693,9 @@ for (const [device, theme] of [
 	await tapButton(page, "Стиль");
 	await fmtCat(page, "Структура");
 	const both = await page.evaluate(() => [...document.querySelectorAll(".mappa-fmt-opt")].find((b) => b.textContent.trim() === "В обе стороны")?.disabled);
-	eq(both, true, "у ветки сбоку «В обе стороны» не нажать: левые ветки легли бы на линию к ней");
+	eq(both, false, "у ветки сбоку «В обе стороны» можно (1.2): линия к ней придёт сверху");
+	const kidsOpts = await page.evaluate(() => [...document.querySelectorAll(".mappa-fmt-opt")].filter((b) => b.querySelector(".mappa-kids-glyph")).map((b) => b.textContent.trim()));
+	eq(kidsOpts, ["По порядку", "В обе стороны", "Линия времени", "Рыбья кость", "Таблица", "Рукой"], "у ветки — все структуры с образцами");
 	await tapFmt(page, "Линия времени");
 	await page.waitForTimeout(120);
 	let s = await state(page);
@@ -745,6 +747,162 @@ for (const [device, theme] of [
 	const left = four.filter((k) => k.rect.x + k.rect.w < ppl.rect.x).length;
 	eq([right, left], [2, 2], "ветки «Люди» — поровну справа и слева");
 	await page.screenshot({ path: path.join(out, `5v-both-${device}-${theme}.png`) });
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 5д. рыбья кость, таблица, «в обе стороны» у ветки сбоку (1.2) ──
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`5д. 1.2: рыбья кость, таблица, «в обе стороны» у ветки сбоку (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const { page, ctx, cdp, errors } = await open(device, theme);
+	const L = ["- Выручка", "\t- Причины", "\t\t- Люди", "\t\t\t- текучка", "\t\t- Методы", "\t\t- Машины", "\t\t- Среда", "\t- План %%@<%%", "\t\t- Тело", "\t\t\t- бокс", "\t\t\t- бег", "\t\t- Дух", "\t\t\t- молитва", "\t- Разум", "\t\t- логика", "\t\t- риторика", "\t\t- грамматика"].join("\n");
+	await page.evaluate((l) => window.mountEditor(l), L);
+	await page.waitForSelector(".mappa-editor .mappa-node");
+	await page.waitForTimeout(100);
+	await showAll(page);
+
+	// рыбья кость у «Причины»
+	await pick(page, "Причины");
+	await tapButton(page, "Стиль");
+	await fmtCat(page, "Структура");
+	await tapFmt(page, "Рыбья кость");
+	await page.waitForTimeout(120);
+	let s = await state(page);
+	eq(lineOf(s, "Причины"), "\t- Причины %%@ветки:рыба%%", "«Рыбья кость» записано у «Причины»");
+	const ax = await page.evaluate(() => {
+		const ed = window.editorApi;
+		return ed.canvas.axisOf(ed.doc.root.children[0].id);
+	});
+	const ribs = await Promise.all(["Люди", "Методы", "Машины", "Среда"].map((t) => geo(page, t)));
+	check(!!ax, "у «Причины» — хребет");
+	check(ribs[0].rect.y + ribs[0].rect.h < ax.y && ribs[1].rect.y > ax.y && ribs[2].rect.y + ribs[2].rect.h < ax.y && ribs[3].rect.y > ax.y, "рёбра парами: над хребтом, под ним, над, под");
+	eq(ribs.map((r) => r.el), ["up", "down", "up", "down"], "кромка — со стороны ребра");
+	const ribPaths = await page.evaluate(() => [...document.querySelectorAll(".mappa-editor .mappa-links path:not(.mappa-trunk)")].filter((p) => /^M[\d.]+ [\d.]+L[\d.]+ [\d.]+$/.test(p.getAttribute("d"))).length);
+	check(ribPaths >= 4, `рёбра — прямыми наискосок (${ribPaths})`);
+	await page.screenshot({ path: path.join(out, `5d-fishbone-${device}-${theme}.png`) });
+
+	// таблица у «План»
+	await pick(page, "План");
+	await fmtCat(page, "Структура");
+	await tapFmt(page, "Таблица");
+	await page.waitForTimeout(120);
+	s = await state(page);
+	eq(lineOf(s, "План"), "\t- План %%@< ветки:таблица%%", "«Таблица» записано у «План»");
+	const plan = await geo(page, "План");
+	const [telo, duh] = await Promise.all(["Тело", "Дух"].map((t) => geo(page, t)));
+	const [boks, beg, mol] = await Promise.all(["бокс", "бег", "молитва"].map((t) => geo(page, t)));
+	check(telo.rect.y > plan.rect.y + plan.rect.h && Math.abs(telo.rect.y - duh.rect.y) < 1, "столбцы — в ряд под карточкой");
+	check(boks.rect.y > telo.rect.y + telo.rect.h && beg.rect.y > boks.rect.y + boks.rect.h && Math.abs(boks.rect.x - telo.rect.x) < 1, "строки — под заголовком, друг под другом, вровень");
+	eq([boks.el, mol.el, telo.el], [null, null, "down"], "у строк кромки нет, у заголовков — сверху");
+	const grid = await page.evaluate(() => document.querySelectorAll(".mappa-editor .mappa-links path.mappa-grid").length);
+	eq(grid, 1, "сетка таблицы — одним путём");
+	await page.screenshot({ path: path.join(out, `5d-table-${device}-${theme}.png`) });
+
+	// строку — в другой столбец: на заголовок «Дух»
+	await tapButton(page, "Стиль");
+	await page.waitForTimeout(60);
+	const from = await visiblePoint(page, "бег");
+	const to = await visiblePoint(page, "Дух");
+	await slide(page, cdp, from, to);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(120);
+	s = await state(page);
+	const iD = s.serialized.indexOf("\t\t- Дух");
+	eq(s.serialized.slice(iD, iD + 3), ["\t\t- Дух", "\t\t\t- молитва", "\t\t\t- бег"], "«бег» переехал строкой в столбец «Дух»");
+
+	// «В обе стороны» у ветки сбоку: линия приходит сверху, ветки с её стороны — ниже линии
+	await pick(page, "Разум");
+	await tapButton(page, "Стиль");
+	await fmtCat(page, "Структура");
+	await tapFmt(page, "В обе стороны");
+	await page.waitForTimeout(120);
+	s = await state(page);
+	eq(lineOf(s, "Разум"), "\t- Разум %%@ветки:обе%%", "«В обе стороны» записано у ветки сбоку");
+	const raz = await geo(page, "Разум");
+	const kids = await Promise.all(["логика", "риторика", "грамматика"].map((t) => geo(page, t)));
+	const back = kids.filter((k) => k.rect.x + k.rect.w < raz.rect.x);
+	check(back.length >= 1 && back.every((k) => k.rect.y >= raz.rect.y - 0.5), `ветки со стороны линии висят ниже верха «Разум» (${back.length})`);
+	eq(raz.el, "down", "кромка у «Разум» — сверху, откуда пришла линия");
+	const end = await page.evaluate((id) => {
+		const p = [...document.querySelectorAll(".mappa-editor .mappa-links path")].find((x) => (x.dataset.ids ?? "").split(",").includes(String(id)) && !x.classList.contains("mappa-trunk"));
+		return p?.getAttribute("d") ?? null;
+	}, raz.id);
+	const trunkD = await page.evaluate((id) => [...document.querySelectorAll(".mappa-editor .mappa-links path.mappa-trunk")].map((x) => x.getAttribute("d")).find((d) => d && d.includes("")) ?? null, raz.id);
+	const r0 = raz.block;
+	const enters = [end, trunkD].filter(Boolean).some((d) => {
+		const nums = [...d.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map((m) => [+m[1], +m[2]]);
+		return nums.some(([x, y]) => Math.abs(x - (r0.x + r0.w / 2)) < 1.5 && Math.abs(y - r0.y) < 2.5);
+	});
+	check(enters, "линия входит в «Разум» сверху посередине");
+	await page.screenshot({ path: path.join(out, `5d-sideboth-${device}-${theme}.png`) });
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 5е. рамка: несколько карточек «рукой» едут вместе (1.2) ──
+console.log("5е. 1.2: рамка — несколько карточек «рукой» едут вместе, остальные на местах, одна отмена (iPad, светлая)");
+{
+	const { page, ctx, cdp, errors } = await open("ipad", "light");
+	const L = ["- Tria prima %%@ветки:рукой%%", "\t- Сера %%@170,-60%%", "\t- Ртуть %%@180,0%%", "\t- Соль %%@170,60%%", "\t- Азот %%@-200,0%%"].join("\n");
+	await page.evaluate((l) => window.mountEditor(l), L);
+	await page.waitForSelector(".mappa-editor .mappa-node");
+	await page.waitForTimeout(100);
+	const s0 = await state(page);
+	const at = async (t) => page.evaluate((t) => {
+		const ed = window.editorApi;
+		const n = ed.doc.root.children.find((c) => c.text === t) ?? ed.doc.root;
+		return ed.canvas.centerOf(n.id);
+	}, t);
+	const before = { sera: await at("Сера"), rtut: await at("Ртуть"), sol: await at("Соль"), azot: await at("Азот") };
+	// рамка вокруг «Сера» и «Ртуть»: долгое касание пустого места выше и правее, ведём вниз-влево
+	const sera = await nodeBox(page, "Сера");
+	const rtut = await nodeBox(page, "Ртуть");
+	const a = { x: Math.max(sera.x + sera.w / 2, rtut.x + rtut.w / 2) + 30, y: sera.y - sera.h / 2 - 30 };
+	const b = { x: Math.min(sera.x - sera.w / 2, rtut.x - rtut.w / 2) - 20, y: (rtut.y + (await nodeBox(page, "Соль")).y) / 2 };
+	await touch(cdp, "touchStart", [a]);
+	await page.waitForTimeout(700);
+	for (let i = 1; i <= 8; i++) {
+		await touch(cdp, "touchMove", [{ x: a.x + ((b.x - a.x) * i) / 8, y: a.y + ((b.y - a.y) * i) / 8 }]);
+		await page.waitForTimeout(16);
+	}
+	const frame = await page.evaluate(() => getComputedStyle(document.querySelector(".mappa-editor .mappa-lasso")).display);
+	eq(frame, "block", "долгое касание пустого места и вести — рамка");
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(100);
+	const picked = await page.evaluate(() => [...document.querySelectorAll(".mappa-editor .mappa-node.is-multi .mappa-text")].map((t) => t.textContent).sort());
+	eq(picked, ["Ртуть", "Сера"], "выбраны рамкой «Сера» и «Ртуть»");
+	await page.screenshot({ path: path.join(out, "5e-frame-ipad-light.png") });
+	// тянем «Сера» — «Ртуть» едет с ней
+	const from = await visiblePoint(page, "Сера");
+	const sc = await page.evaluate(() => window.editorApi.scale);
+	await slide(page, cdp, from, { x: from.x + 60, y: from.y + 140 });
+	const hint = await page.evaluate(() => document.querySelector(".mappa-hint").textContent);
+	check(hint.startsWith("Поедут вместе"), `подсказка: поедут вместе (${hint})`);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(120);
+	const after = { sera: await at("Сера"), rtut: await at("Ртуть"), sol: await at("Соль"), azot: await at("Азот") };
+	// от «Азот» — он не двигался; холст мог сдвинуть начало
+	const dx = after.sera.x - after.azot.x - (before.sera.x - before.azot.x);
+	const dy = after.sera.y - after.azot.y - (before.sera.y - before.azot.y);
+	check(Math.abs(dx - 60 / sc) < 9 && Math.abs(dy - 140 / sc) < 9, `«Сера» сдвинулась за пальцем (${Math.round(dx)},${Math.round(dy)})`);
+	check(Math.abs(after.rtut.x - after.azot.x - (before.rtut.x - before.azot.x) - dx) < 1.5 && Math.abs(after.rtut.y - after.azot.y - (before.rtut.y - before.azot.y) - dy) < 1.5, "«Ртуть» — на тот же сдвиг");
+	const rel = (p, q) => ({ x: p.x - q.x, y: p.y - q.y });
+	const root0 = before.azot;
+	check(Math.abs(rel(after.sol, after.azot).x - rel(before.sol, root0).x) < 1.5 && Math.abs(rel(after.sol, after.azot).y - rel(before.sol, root0).y) < 1.5, "«Соль» и «Азот» на местах");
+	let s = await state(page);
+	const changed = s.serialized.filter((l, i) => l !== s0.serialized[i]);
+	check(changed.length === 2 && changed.every((l) => /^\t- (Сера|Ртуть) %%@-?\d+,-?\d+%%$/.test(l)), `поменялись две строки — места «Сера» и «Ртуть» (${JSON.stringify(changed)})`);
+	await tapButton(page, "Отменить");
+	s = await state(page);
+	eq(s.serialized, s0.serialized, "«Отменить» вернул обе одной записью");
+	// касание — выбор рамкой снят
+	const e = await emptyPoint(page, { x: 100, y: 700 });
+	await page.touchscreen.tap(e.x, e.y);
+	await page.waitForTimeout(420);
+	eq(await page.evaluate(() => document.querySelectorAll(".mappa-editor .mappa-node.is-multi").length), 0, "касание мимо — выбор рамкой снят");
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }
@@ -4891,14 +5049,14 @@ for (const [device, theme] of [
 	await openTab(UX_MAP);
 	let h = await helpState();
 	// 1.0: на iPad ещё строка «Клавиатура»
-	const ROWS = device === "iphone" ? 10 : 11;
+	const ROWS = device === "iphone" ? 11 : 12;
 	eq([h.open, h.title, h.rows, h.news], [true, "Жесты", ROWS, 3], `в первый раз после обновления поверх карты — «Жесты» и «Новое» (${ROWS} строк, 3 новости)`);
 	// касание мимо окна — закрыть
 	await page.touchscreen.tap(8, d.viewport.height - 8);
 	await page.waitForTimeout(80);
 	h = await helpState();
 	check(!h.open, "касание мимо окна жестов закрывает его");
-	eq(await page.evaluate(() => window.plugin.settings.helpSeen), "1.1", "что жесты показаны — запомнено в настройках");
+	eq(await page.evaluate(() => window.plugin.settings.helpSeen), "1.2", "что жесты показаны — запомнено в настройках");
 	check(h.btn, "в углу карты — «?»");
 	// «?» — снова, уже без «Нового»
 	await tapButton(page, "Жесты");
