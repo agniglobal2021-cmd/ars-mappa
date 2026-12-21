@@ -9,6 +9,7 @@ import {
 	FORKS,
 	Fork,
 	ICON_NAMES,
+	Kids,
 	Look,
 	LOOK_KEYS,
 	PATTERNS,
@@ -50,6 +51,12 @@ export interface FormatHost {
 	setDir(node: MapNode, dir: Dir): void;
 	/** как ветвится карточка сейчас (своё, от стиля или от ветки выше) */
 	forkOf(node: MapNode): Fork;
+	/** как стоят ветки карточки на деле (1.1) */
+	kidsOf(node: MapNode): Kids;
+	/** можно ли у карточки ветки в обе стороны: у центра, свободного блока, к карточке линия сверху или снизу */
+	bothOk(node: MapNode): boolean;
+	/** как будут стоять ветки карточки: по порядку, в обе стороны, линией времени, рукой */
+	setKids(node: MapNode, kids: Kids): void;
 	/** «Отвязать»: карточка с веткой — свободным блоком на том же месте */
 	detach(node: MapNode): void;
 	/** свободный блок — снова ветка центра */
@@ -106,7 +113,7 @@ const CATS: { id: Cat; label: string }[] = [
 	{ id: "text", label: "Текст" },
 	{ id: "icon", label: "Значок" },
 	{ id: "line", label: "Линия" },
-	{ id: "branch", label: "Ветвление" },
+	{ id: "branch", label: "Структура" },
 	{ id: "note", label: "Пояснение" },
 	{ id: "area", label: "Область" },
 ];
@@ -311,13 +318,38 @@ export class FormatPanel {
 				for (const t of TONES) this.swatch(t.id, look.lineColor === t.id, `Линия: ${t.name}`, () => this.set((n) => (n.deco.lineColor = t.id)));
 				break;
 			case "branch": {
-				// куда растёт ветка — у всего древа под карточкой; назад, к родителю, нельзя
+				// как стоят её ветки (1.1): образец картинкой и слово
+				this.caption("Её ветки");
+				const kids = this.host.kidsOf(node);
+				const KIDS_UI: { id: Kids; name: string }[] = node.isRoot
+					? [
+							{ id: "auto", name: "В обе стороны" },
+							{ id: "timeline", name: "Линия времени" },
+							{ id: "manual", name: "Рукой" },
+						]
+					: [
+							{ id: "auto", name: "По порядку" },
+							{ id: "both", name: "В обе стороны" },
+							{ id: "timeline", name: "Линия времени" },
+							{ id: "manual", name: "Рукой" },
+						];
+				for (const k of KIDS_UI) {
+					const off = k.id === "both" && !this.host.bothOk(node);
+					const b = this.opt(k.name, kids === k.id, () => this.host.setKids(node, k.id), off, `kids-${k.id}`);
+					const g = kidsGlyph(d, node.isRoot && k.id === "auto" ? "both" : k.id);
+					b.prepend(g);
+					if (off) b.title = "В обе стороны — у карточки, к которой линия приходит сверху или снизу (ряд, линия времени), и у свободного блока";
+				}
+				this.sep();
+				// куда растёт сама ветка — у всего древа под карточкой; назад, к родителю, нельзя
 				if (!node.isRoot) {
+					this.caption("Сама ветка");
 					const cur = this.host.dirOf(node) ?? "right";
 					const back = node.free || node.parent?.isRoot ? null : BACK_OF[this.host.dirOf(node.parent!) ?? "right"];
 					for (const dd of DIRS) this.opt(cap(dd.name), cur === dd.id, () => this.host.setDir(node, dd.id), dd.id === back, `dir-${dd.id}`);
 					this.sep();
 				}
+				this.caption("Линии");
 				const fork = this.host.forkOf(node);
 				for (const f of FORKS) this.opt(cap(f.name), fork === f.id, () => this.set((n) => {
 					const st = this.styleLook(n).fork;
@@ -517,6 +549,14 @@ export class FormatPanel {
 		b.title = title;
 	}
 
+	/** подпись группы кнопок в ряду */
+	private caption(text: string) {
+		const c = this.opts.ownerDocument.createElement("span");
+		c.className = "mappa-fmt-hint mappa-fmt-caption";
+		c.textContent = text;
+		this.opts.appendChild(c);
+	}
+
 	private sep() {
 		const s = this.opts.ownerDocument.createElement("span");
 		s.className = "mappa-fmt-sep";
@@ -597,4 +637,53 @@ function* walk(n: MapNode): Generator<MapNode> {
 
 function cap(s: string): string {
 	return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/** образец «как стоят ветки» картинкой: карточка, линии и ветки — штрихами цвета текста */
+function kidsGlyph(d: Document, kind: Kids): SVGSVGElement {
+	const NS = "http://www.w3.org/2000/svg";
+	const svg = d.createElementNS(NS, "svg") as SVGSVGElement;
+	svg.setAttribute("viewBox", "0 0 24 16");
+	svg.setAttribute("width", "24");
+	svg.setAttribute("height", "16");
+	svg.setAttribute("aria-hidden", "true");
+	svg.classList.add("mappa-kids-glyph");
+	const add = (tag: string, attrs: Record<string, string>) => {
+		const e = d.createElementNS(NS, tag);
+		for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+		svg.appendChild(e);
+	};
+	const box = (x: number, y: number, w: number, h: number, fill = false) => add("rect", { x: String(x), y: String(y), width: String(w), height: String(h), class: fill ? "is-fill" : "" });
+	const line = (dd: string) => add("path", { d: dd });
+	switch (kind) {
+		case "auto":
+			box(1, 6, 6, 4, true);
+			line("M7 8H10V3H15M10 8H15M10 8V13H15");
+			box(15, 1.5, 7, 3);
+			box(15, 6.5, 7, 3);
+			box(15, 11.5, 7, 3);
+			break;
+		case "both":
+			box(9, 6, 6, 4, true);
+			line("M9 8H6V4H4M6 8V12H4M15 8H18V4H20M18 8V12H20");
+			box(0.5, 2.5, 3.5, 3);
+			box(0.5, 10.5, 3.5, 3);
+			box(20, 2.5, 3.5, 3);
+			box(20, 10.5, 3.5, 3);
+			break;
+		case "timeline":
+			box(0.5, 6, 4, 4, true);
+			line("M4.5 8H22M20 6L22 8L20 10M9 8V5M15 8V11");
+			box(6, 1, 6, 4);
+			box(12, 11, 6, 4);
+			break;
+		case "manual":
+			box(9, 6, 6, 4, true);
+			line("M15 8C18 8 17 3 19 3M9 8C6 8 7 13 4 13M12 10V14");
+			box(19, 1, 4.5, 3.5);
+			box(0.5, 11.5, 4, 3.5);
+			box(9.5, 13, 5, 2.5);
+			break;
+	}
+	return svg;
 }

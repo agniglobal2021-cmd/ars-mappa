@@ -266,6 +266,9 @@ export function mapXmindContent(doc: MapDoc, o: XmindOptions = {}): unknown[] {
 			if (area.color) b.style = { id: newId(), properties: { "svg:fill": XMIND_TONE[area.color] } };
 			t.boundaries = [b];
 		}
+		// как стоят ветки (1.1): линия времени и обе стороны — структурой темы XMind
+		if (!n.isRoot && n.deco.kids === "timeline") t.structureClass = "org.xmind.ui.timeline.horizontal";
+		else if (!n.isRoot && n.deco.kids === "both") t.structureClass = "org.xmind.ui.map.unbalanced";
 		// ветки центра раскладываются ниже: по сторонам и свободные
 		const kids = n.isRoot ? [] : branches(n);
 		if (kids.length) t.children = { attached: kids.map((c) => topic(c)) };
@@ -278,8 +281,11 @@ export function mapXmindContent(doc: MapDoc, o: XmindOptions = {}): unknown[] {
 	const side = (n: MapNode): 1 | -1 => o.sideOf?.(n) ?? (n.side === -1 ? -1 : 1);
 	const right = tops.filter((c) => side(c) === 1);
 	const left = tops.filter((c) => side(c) === -1);
-	rt.structureClass = "org.xmind.ui.map.unbalanced";
-	rt.extensions = [{ provider: "org.xmind.ui.map.unbalanced", content: [{ name: "right-number", content: String(right.length) }] }];
+	if (root.deco.kids === "timeline") rt.structureClass = "org.xmind.ui.timeline.horizontal";
+	else {
+		rt.structureClass = "org.xmind.ui.map.unbalanced";
+		rt.extensions = [{ provider: "org.xmind.ui.map.unbalanced", content: [{ name: "right-number", content: String(right.length) }] }];
+	}
 	const attached = [...right, ...left].map((c) => topic(c));
 	// свободные блоки — свободными темами там же, где стоят
 	const detached = branches(root)

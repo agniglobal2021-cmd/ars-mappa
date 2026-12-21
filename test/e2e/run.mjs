@@ -460,23 +460,23 @@ console.log("5. тянуть карточки: в пустое место, на 
 	await page.waitForSelector(".mappa-editor .mappa-node");
 	await page.waitForTimeout(100);
 
-	// в пустое место: карточка остаётся там, её ветка едет с ней
+	// в пустое место (1.1): у древа по порядку карточка там не остаётся — подсказка говорит, где можно
 	const telo = await nodeBox(page, "тело");
-	const target = { x: telo.x - 60, y: telo.y + 150 };
+	const s00 = await state(page);
+	const target = await emptyPoint(page, { x: telo.x - 90, y: telo.y + 160 });
 	await slide(page, cdp, telo, target);
 	const live = await page.evaluate(() => ({
 		dragging: document.querySelector(".mappa-node.is-dragging .mappa-text")?.textContent ?? null,
 		hint: document.querySelector(".mappa-hint").textContent,
 	}));
-	check(live.dragging === "тело" && live.hint.startsWith("Останется здесь"), `карточка едет за пальцем сразу, без удержания; подсказка — что будет (${live.hint})`);
+	check(live.dragging === "тело" && live.hint.startsWith("Здесь не встанет") && live.hint.includes("«Рукой»"), `карточка едет за пальцем сразу, без удержания; подсказка — что будет (${live.hint})`);
 	await page.screenshot({ path: path.join(out, "5-drag-free-ipad-light.png") });
 	await touch(cdp, "touchEnd", []);
 	await page.waitForTimeout(80);
 	let s = await state(page);
-	const teloLine = s.serialized.find((l) => l.includes("тело"));
-	check(/^\t\t- тело %%@-?\d+,-?\d+%%$/.test(teloLine), `в пустом месте — место записано (${teloLine})`);
+	eq(s.serialized, s00.serialized, "в пустом месте древа по порядку — ничего не поменялось, направление не повернулось");
 	const after = await nodeBox(page, "тело");
-	check(Math.abs(after.x - target.x) < 4 && Math.abs(after.y - target.y) < 4, "карточка осталась под пальцем");
+	check(Math.abs(after.x - telo.x) < 2 && Math.abs(after.y - telo.y) < 2, "карточка вернулась на своё место");
 
 	// на другую карточку — стала её веткой
 	const dusha = await nodeBox(page, "душа");
@@ -542,6 +542,237 @@ console.log("5. тянуть карточки: в пустое место, на 
 	await tapButton(page, "Отменить");
 	s = await state(page);
 	eq(s.serialized.filter((l) => /^\t- /.test(l)), ["\t- Сера", "\t- Ртуть", "\t- Соль"], "отмена вернула порядок");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 5б. «Рукой» (1.1) ──
+console.log("5б. 1.1: «Рукой» — где отпустил, там и стоит; соседи не сдвигаются; направляющие; новая ветка никого не толкает (iPad, светлая)");
+{
+	const { page, ctx, cdp, errors } = await open("ipad", "light");
+	await page.evaluate((l) => window.mountEditor(l), TRIA);
+	await page.waitForSelector(".mappa-editor .mappa-node");
+	await page.waitForTimeout(100);
+	const names = ["Сера", "душа", "то, что горит", "Ртуть", "дух", "течёт и связывает", "Соль", "тело", "остаётся после огня"];
+	/** места карточек от центра карты — так сравнение не зависит от сдвига вида */
+	const places = () =>
+		page.evaluate((list) => {
+			// места в раскладке, все сразу: вид может плавно ехать, а выбранная карточка нарисована чуть вдавленной
+			const ed = window.editorApi;
+			const walk = (n, t) => (n.text === t ? n : n.children.map((c) => walk(c, t)).find(Boolean));
+			const box = (t) => ed.canvas.centerOf(walk(ed.doc.root, t).id);
+			const r = box("Tria prima");
+			const out = {};
+			for (const n of list) {
+				const b = box(n);
+				out[n] = { x: b.x - r.x, y: b.y - r.y };
+			}
+			return out;
+		}, names);
+	const same = (a, b, skip = []) => names.filter((n) => !skip.includes(n)).every((n) => Math.abs(a[n].x - b[n].x) < 1.5 && Math.abs(a[n].y - b[n].y) < 1.5);
+	const p0 = await places();
+	await pick(page, "Tria prima");
+	await tapButton(page, "Стиль");
+	await fmtCat(page, "Структура");
+	const kidsOpts = await page.evaluate(() => [...document.querySelectorAll(".mappa-fmt-opt")].filter((b) => b.querySelector(".mappa-kids-glyph")).map((b) => b.textContent.trim()));
+	eq(kidsOpts, ["В обе стороны", "Линия времени", "Рукой"], "у центра в «Структуре» — как стоят ветки, с образцами картинкой");
+	await tapFmt(page, "Рукой");
+	await page.waitForTimeout(150);
+	let s = await state(page);
+	eq(s.serialized[0], "- Tria prima %%@ветки:рукой%%", "«Рукой» у центра записано");
+	check(s.serialized.slice(1).every((l) => /%%@-?\d+,-?\d+%%$/.test(l)), `у каждой ветки записано её место (${JSON.stringify(s.serialized)})`);
+	check(same(p0, await places()), "включили «Рукой» — ничего не прыгнуло");
+	await tapButton(page, "Стиль");
+	await page.waitForTimeout(80);
+
+	// карточка — ровно где отпустили, соседи на местах, направление не меняется
+	const p1 = await places();
+	const s1 = await state(page);
+	const from = await nodeBox(page, "тело");
+	const to = await emptyPoint(page, { x: from.x - 50, y: from.y + 170 });
+	await slide(page, cdp, from, to);
+	const hint = await page.evaluate(() => document.querySelector(".mappa-hint").textContent);
+	check(hint.startsWith("Встанет здесь"), `подсказка: встанет здесь (${hint})`);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(100);
+	s = await state(page);
+	const at = await nodeBox(page, "тело");
+	check(Math.abs(at.x - to.x) < 9 && Math.abs(at.y - to.y) < 9, `карточка там, где отпустили (${Math.round(at.x)},${Math.round(at.y)} при пальце ${to.x},${to.y})`);
+	check(same(p1, await places(), ["тело"]), "соседи и всё остальное не сдвинулись");
+	const changedLines = s.serialized.filter((l, i) => l !== s1.serialized[i]);
+	check(changedLines.length === 1 && /^\t\t- тело %%@-?\d+,-?\d+%%$/.test(changedLines[0]), `поменялась одна строка — место «тело», без «вниз» и прочего (${JSON.stringify(changedLines)})`);
+	const edge = await page.evaluate(() => [...document.querySelectorAll(".mappa-editor .mappa-node")].find((n) => n.querySelector(".mappa-text")?.textContent === "тело").dataset.side);
+	check(edge === "down" || edge === "left" || edge === "right", `кромка — с той стороны, откуда пришла линия (${edge})`);
+	await page.screenshot({ path: path.join(out, "5b-manual-ipad-light.png") });
+
+	// направляющая: почти под серединой центра — притянуло ровно под неё, пока тянешь видна черта
+	await page.touchscreen.tap((await emptyPoint(page, { x: 0, y: 0 })).x, (await emptyPoint(page, { x: 0, y: 0 })).y);
+	await page.waitForTimeout(420);
+	const rt = await nodeBox(page, "Tria prima");
+	const sol = await visiblePoint(page, "Соль");
+	const sp = await page.evaluate(() => window.editorApi.scale);
+	const spot = await emptyPoint(page, { x: rt.x, y: rt.y + rt.h / 2 + 90 });
+	await slide(page, cdp, sol, { x: rt.x + 3 * sp, y: spot.y });
+	const guide = await page.evaluate(() => [...document.querySelectorAll(".mappa-guide")].some((g) => getComputedStyle(g).display === "block"));
+	check(guide, "пока тянешь, видна направляющая");
+	// «Соль» с ветками — край карты слева: пока её тянут, карта не съезжает, карточка под пальцем
+	const solLive = await nodeBox(page, "Соль");
+	const rtLive = await nodeBox(page, "Tria prima");
+	check(Math.abs(solLive.x - (rt.x + 3 * sp)) < 9 && Math.abs(solLive.y - spot.y) < 9 && Math.abs(rtLive.x - rt.x) < 0.5, `ветка у края карты едет под пальцем, карта стоит (${Math.round(solLive.x)},${Math.round(solLive.y)}; центр ${rtLive.x.toFixed(1)} был ${rt.x.toFixed(1)})`);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(100);
+	const sol2 = await nodeBox(page, "Соль");
+	check(Math.abs(sol2.x - rt.x) < 1.6, `«Соль» встала ровно под серединой центра (${sol2.x.toFixed(1)} и ${rt.x.toFixed(1)})`);
+	const guideOff = await page.evaluate(() => [...document.querySelectorAll(".mappa-guide")].every((g) => getComputedStyle(g).display === "none"));
+	check(guideOff, "отпустил — направляющей нет");
+
+	// новая ветка «рукой» — рядом с соседками и ни на кого не налезает; остальные на местах
+	const p2 = await places();
+	await pick(page, "Соль");
+	await tapButton(page, "+ Ветка");
+	await page.keyboard.type("пепел");
+	await page.keyboard.press("Escape");
+	await page.waitForTimeout(120);
+	s = await state(page);
+	const ash = s.serialized.find((l) => l.includes("пепел"));
+	check(/^\t\t- пепел %%@-?\d+,-?\d+%%$/.test(ash ?? ""), `у новой ветки сразу своё место (${ash})`);
+	const p3 = await places();
+	const movedBy = names.filter((n) => Math.abs(p3[n].x - p2[n].x) >= 1.5 || Math.abs(p3[n].y - p2[n].y) >= 1.5).map((n) => `${n} ${Math.round(p3[n].x - p2[n].x)},${Math.round(p3[n].y - p2[n].y)}`);
+	eq(movedBy, [], "новая ветка никого не сдвинула");
+	const overlap = await page.evaluate(() => {
+		const rs = [...document.querySelectorAll(".mappa-editor .mappa-node")].map((n) => n.getBoundingClientRect());
+		const a = [...document.querySelectorAll(".mappa-editor .mappa-node")].find((n) => n.querySelector(".mappa-text")?.textContent === "пепел").getBoundingClientRect();
+		return rs.filter((r) => r !== a && !(r.left === a.left && r.top === a.top) && r.left < a.right && a.left < r.right && r.top < a.bottom && a.top < r.bottom).length;
+	});
+	eq(overlap, 0, "новая ветка ни на кого не налезла");
+
+	// пока печатаешь, карточка растёт от родителя: край к нему стоит на месте
+	await pick(page, "пепел");
+	const solB = await nodeBox(page, "Соль");
+	const ashB = await nodeBox(page, "пепел");
+	const towardLeft = ashB.x < solB.x;
+	await tapNode(page, "пепел");
+	await page.keyboard.press("End");
+	await page.keyboard.type(" и зола, что остаётся");
+	await page.waitForTimeout(80);
+	const ashC = await page.evaluate(() => document.querySelector(".mappa-editor .mappa-node.is-editing").getBoundingClientRect().toJSON());
+	const nearEdge0 = towardLeft ? ashB.x + ashB.w / 2 : ashB.x - ashB.w / 2;
+	const nearEdge1 = towardLeft ? ashC.right : ashC.left;
+	check(Math.abs(nearEdge1 - nearEdge0) < 2, `растёт от родителя: ближний край на месте (${nearEdge0.toFixed(1)} → ${nearEdge1.toFixed(1)})`);
+	await page.keyboard.press("Escape");
+	await page.waitForTimeout(80);
+
+	// «По порядку» — места стираются, ветки снова встают сами
+	await pick(page, "Tria prima");
+	await tapButton(page, "Стиль");
+	await fmtCat(page, "Структура");
+	await tapFmt(page, "В обе стороны");
+	await page.waitForTimeout(120);
+	s = await state(page);
+	check(s.serialized.every((l) => !/%%@-?\d+,-?\d+/.test(l)) && s.serialized[0] === "- Tria prima", `«По порядку» — мест нет, пометка снята (${JSON.stringify(s.serialized)})`);
+	await tapButton(page, "Отменить");
+	s = await state(page);
+	eq(s.serialized[0], "- Tria prima %%@ветки:рукой%%", "«Отменить» вернул «Рукой» с местами");
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 5в. линия времени и «в обе стороны» у ветки (1.1) ──
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`5в. 1.1: линия времени и «в обе стороны» у ветки (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const { page, ctx, cdp, errors } = await open(device, theme);
+	const AGES = ["- Христианство", "\t- Века", "\t\t- I век", "\t\t\t- апостолы", "\t\t- II век", "\t\t- IV век", "\t\t\t- Никея", "\t\t- XI век", "\t- Люди %%@вниз%%", "\t\t- Ориген", "\t\t- Августин", "\t\t- Афанасий", "\t\t- Иероним"].join("\n");
+	await page.evaluate((l) => window.mountEditor(l), AGES);
+	await page.waitForSelector(".mappa-editor .mappa-node");
+	await page.waitForTimeout(100);
+	await showAll(page);
+	await pick(page, "Века");
+	await tapButton(page, "Стиль");
+	await fmtCat(page, "Структура");
+	const both = await page.evaluate(() => [...document.querySelectorAll(".mappa-fmt-opt")].find((b) => b.textContent.trim() === "В обе стороны")?.disabled);
+	eq(both, true, "у ветки сбоку «В обе стороны» не нажать: левые ветки легли бы на линию к ней");
+	await tapFmt(page, "Линия времени");
+	await page.waitForTimeout(120);
+	let s = await state(page);
+	eq(lineOf(s, "Века"), "\t- Века %%@ветки:время%%", "«Линия времени» записано у «Века»");
+	await showAll(page);
+	const ax = await page.evaluate(() => {
+		const ed = window.editorApi;
+		const n = ed.doc.root.children[0];
+		return ed.canvas.axisOf(n.id);
+	});
+	const ages = await Promise.all(["I век", "II век", "IV век", "XI век"].map((t) => geo(page, t)));
+	const sc = await page.evaluate(() => window.editorApi.scale);
+	check(!!ax, "у «Века» — ось");
+	const ay = ax ? ax.y : 0;
+	// rect у geo — на холсте
+	check(ages[0].rect.y + ages[0].rect.h < ay && ages[1].rect.y > ay && ages[2].rect.y + ages[2].rect.h < ay && ages[3].rect.y > ay, "ветки по очереди: над осью, под ней, над, под");
+	check(ages.every((a, i) => i === 0 || a.rect.x + a.rect.w / 2 > ages[i - 1].rect.x + ages[i - 1].rect.w / 2), "по порядку слева направо");
+	const sides = ages.map((a) => a.el);
+	eq(sides, ["up", "down", "up", "down"], "кромка — с той стороны, откуда приходит линия от оси");
+	const dots = await page.evaluate(() => document.querySelectorAll(".mappa-editor .mappa-links path.mappa-tl-dot").length);
+	eq(dots, 4, "на оси — точка у каждой ветки");
+	await page.screenshot({ path: path.join(out, `5v-timeline-${device}-${theme}.png`) });
+
+	// перенести «XI век» в начало оси
+	await tapButton(page, "Стиль");
+	await page.waitForTimeout(60);
+	const xi = await nodeBox(page, "XI век");
+	const first = await nodeBox(page, "I век");
+	await slide(page, cdp, xi, { x: first.x - first.w * 0.6 - 10 * sc, y: first.y + 6 });
+	const hint = await page.evaluate(() => document.querySelector(".mappa-hint").textContent);
+	check(hint.startsWith("Встанет на линию времени"), `подсказка: встанет на линию времени (${hint})`);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(100);
+	s = await state(page);
+	const order = s.serialized.filter((l) => /^\t\t- [IVX]+ век/.test(l)).map((l) => l.trim().slice(2));
+	eq(order, ["XI век", "I век", "II век", "IV век"], "«XI век» встал первым на оси");
+
+	// «В обе стороны» у «Люди» (ветка вниз — линия приходит сверху)
+	await pick(page, "Люди");
+	await tapButton(page, "Стиль");
+	await fmtCat(page, "Структура");
+	await tapFmt(page, "В обе стороны");
+	await page.waitForTimeout(120);
+	s = await state(page);
+	eq(lineOf(s, "Люди"), "\t- Люди %%@вниз ветки:обе%%", "«В обе стороны» записано у «Люди»");
+	const ppl = await geo(page, "Люди");
+	const four = await Promise.all(["Ориген", "Августин", "Афанасий", "Иероним"].map((t) => geo(page, t)));
+	const right = four.filter((k) => k.rect.x > ppl.rect.x + ppl.rect.w).length;
+	const left = four.filter((k) => k.rect.x + k.rect.w < ppl.rect.x).length;
+	eq([right, left], [2, 2], "ветки «Люди» — поровну справа и слева");
+	await page.screenshot({ path: path.join(out, `5v-both-${device}-${theme}.png`) });
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 5г. стыки линий (1.1): уступом — ствол и ветки одним путём, без нулевых дуг; другой цвет — под стволом ровным срезом ──
+console.log("5г. 1.1: стыки линий уступом и скруглённо (iPad, светлая)");
+{
+	const { page, ctx, errors } = await open("ipad", "light");
+	const L = ["- Центр %%@ветвление:уступом%%", "\t- Тело", "\t\t- бокс", "\t\t- фехтование", "\t\t- стрельба", "\t- Дух", "\t\t- молитва %%@линия:киноварь%%", "\t\t- пост"].join("\n");
+	await page.evaluate((l) => window.mountEditor(l), L);
+	await page.waitForSelector(".mappa-editor .mappa-node");
+	await page.waitForTimeout(100);
+	const paths = await page.evaluate(() =>
+		[...document.querySelectorAll(".mappa-editor .mappa-links path")].map((p) => ({ d: p.getAttribute("d"), trunk: p.classList.contains("mappa-trunk"), style: p.getAttribute("style"), ids: p.dataset.ids })),
+	);
+	const zeroQ = paths.filter((p) => /Q\s*([-\d.]+) ([-\d.]+) \1 \2/.test(p.d));
+	eq(zeroQ.length, 0, "в путях нет дуг нулевой длины (они ломали угол)");
+	const trunks = paths.filter((p) => p.trunk);
+	check(trunks.length >= 2 && trunks.every((p) => /stroke-linecap:square/.test(p.style) && /stroke-linejoin:miter/.test(p.style)), `стволы уступом — острые углы и квадратные концы (${trunks.map((p) => p.style).join(" | ")})`);
+	// у «Тело» ветки того же цвета — одним путём со стволом
+	const telo = trunks.find((p) => (p.d.match(/M/g) ?? []).length >= 2 && !/stroke:var\(--mappa-ink\)/.test(p.style) && p.ids.split(",").length === 3);
+	check(!!telo, "ветки «Тело» и ствол — один путь, без наложений на стыках");
+	// у «Дух»: «молитва» другого цвета — отдельной линией под стволом, ровным срезом
+	const red = paths.find((p) => /mappa-red|киноварь|--mappa-tone-red|red/.test(p.style) && !p.trunk);
+	check(!!red && /stroke-linecap:butt/.test(red.style), `линия другого цвета начинается под стволом ровным срезом (${red?.style})`);
+	const order = paths.indexOf(red) < paths.findIndex((p) => p.trunk && p.ids.split(",").includes(red?.ids));
+	check(order, "она нарисована раньше ствола — ствол закрывает её начало");
+	await page.screenshot({ path: path.join(out, "5g-joints-ipad-light.png") });
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }
@@ -1886,8 +2117,8 @@ console.log("16. 0.4.2: касание середины выбранного п�
 // ── 17. 0.5.0: пояснения — часть блока, направления веток, типы ветвления, свободные блоки ──
 const WAY = ["- Путь воина", "\t- Тело", "\t\t- бокс", "\t\t- фехтование", "\t\t- борьба", "\t- Дух %%@>%%", "\t\t- молитва каждый день %%@пояснение%%", "\t\t- пост", "\t- Разум %%@<%%", "\t\t- логика", "\t\t- риторика"].join("\n");
 /** в стенде: узел по тексту, его блок и линия к нему (в координатах холста) */
-const geo = (page, text) =>
-	page.evaluate((t) => {
+function geo(page, text) {
+	return page.evaluate((t) => {
 		const ed = window.editorApi;
 		const walk = (n) => (n.text === t ? n : n.children.map(walk).find(Boolean));
 		const n = walk(ed.doc.root);
@@ -1895,7 +2126,10 @@ const geo = (page, text) =>
 		const path = [...document.querySelectorAll(".mappa-editor .mappa-links path")].find((p) => (p.dataset.ids ?? "").split(",").includes(String(n.id)));
 		return { id: n.id, block: ed.canvas.blockOf(n.id), rect: ed.canvas.rectOf(n.id), dir: ed.canvas.dirOf(n.id), d: path?.getAttribute("d") ?? null, el: ed.canvas.elementOf(n.id)?.dataset.side ?? null };
 	}, text);
-const lineOf = (st, text) => st.serialized.find((l) => l.replace(/^\t*- /, "").startsWith(text));
+}
+function lineOf(st, text) {
+	return st.serialized.find((l) => l.replace(/^\t*- /, "").startsWith(text));
+}
 
 for (const [device, theme] of [
 	["ipad", "light"],
@@ -1920,7 +2154,7 @@ for (const [device, theme] of [
 	// «Ветвление» → «Вниз» у «Тело»: ветки в ряд под ним, кромка сверху
 	await pick(page, "Тело");
 	await tapButton(page, "Стиль");
-	await fmtCat(page, "Ветвление");
+	await fmtCat(page, "Структура");
 	const opts = await page.evaluate(() => [...document.querySelectorAll(".mappa-fmt-opt")].map((b) => b.textContent.trim()));
 	for (const o of ["Вправо", "Влево", "Вниз", "Вверх", "Столбиком", "Плавно", "Уступом", "Скруглённо", "Прямо", "Скобкой", "Отвязать"]) check(opts.includes(o), `в «Ветвлении» есть «${o}»`);
 	await tapFmt(page, "Вниз");
@@ -1942,13 +2176,13 @@ for (const [device, theme] of [
 
 	// назад к родителю нельзя: у «бокс» (ветка вниз) «Вверх» не нажать
 	await pick(page, "бокс");
-	await fmtCat(page, "Ветвление");
+	await fmtCat(page, "Структура");
 	const up = await page.evaluate(() => [...document.querySelectorAll(".mappa-fmt-opt")].find((b) => b.textContent.trim() === "Вверх")?.disabled);
 	eq(up, true, "у ветки, растущей вниз, «Вверх» не нажать");
 
 	// «Столбиком» у «Разум»: друг под другом с отступом
 	await pick(page, "Разум");
-	await fmtCat(page, "Ветвление");
+	await fmtCat(page, "Структура");
 	await tapFmt(page, "Столбиком");
 	await page.waitForTimeout(80);
 	st = await state(page);
@@ -1959,7 +2193,7 @@ for (const [device, theme] of [
 
 	// ветвление у центра — для всей карты; ствол цвета чернил
 	await pick(page, "Путь воина");
-	await fmtCat(page, "Ветвление");
+	await fmtCat(page, "Структура");
 	await tapFmt(page, "Уступом");
 	await page.waitForTimeout(80);
 	st = await state(page);
@@ -1968,7 +2202,7 @@ for (const [device, theme] of [
 	check(trunks > 0, `у развилок — общий ствол (${trunks})`);
 	// «Скобкой» у «Тело» — только его развилка и ниже
 	await pick(page, "Тело");
-	await fmtCat(page, "Ветвление");
+	await fmtCat(page, "Структура");
 	await tapFmt(page, "Скобкой");
 	await page.waitForTimeout(80);
 	st = await state(page);
@@ -2019,7 +2253,7 @@ for (const [device, theme] of [
 	} else {
 		await pick(page, "На полях");
 		await tapButton(page, "Стиль");
-		await fmtCat(page, "Ветвление");
+		await fmtCat(page, "Структура");
 		await tapFmt(page, "Привязать к центру");
 		await page.waitForTimeout(80);
 		st = await state(page);
@@ -2030,7 +2264,7 @@ for (const [device, theme] of [
 	// «Отвязать»: карточка со своей веткой — свободным блоком на том же месте
 	await pick(page, "Тело");
 	await tapButton(page, "Стиль");
-	await fmtCat(page, "Ветвление");
+	await fmtCat(page, "Структура");
 	await page.waitForTimeout(60);
 	const before = await nodeBox(page, "Тело");
 	await tapFmt(page, "Отвязать");
@@ -2893,7 +3127,7 @@ const peekOpen = async (browserCtx, device, theme, vault = PEEK_VAULT) => {
 	await fitTabView(page);
 	await peekDoor(page);
 	const from = await tabNode(page, "Патристика");
-	// в пустое место карты (не на другую карточку): тогда дверь остаётся там, где её отпустили
+	// в пустое место карты (не на другую карточку): у древа по порядку дверь возвращается на своё место (1.1)
 	const to = await emptyPoint(page, { x: from.x + 60, y: from.y + 140 });
 	await slide(page, cdp, from, to);
 	await page.waitForTimeout(300);
@@ -2901,15 +3135,10 @@ const peekOpen = async (browserCtx, device, theme, vault = PEEK_VAULT) => {
 	eq((await peekRead(page)).names, [], "пока дверь в руке, приоткрытого рядом нет");
 	check(Math.abs(dragged.x - to.x) <= 4 && Math.abs(dragged.y - to.y) <= 4, `карточка под пальцем, карта под рукой не едет (${Math.round(dragged.x)},${Math.round(dragged.y)} при пальце ${to.x},${to.y})`);
 	await touch(cdp, "touchEnd", []);
-	await page.waitForTimeout(900);
-	ps = await peekRead(page);
-	eq([ps.names.length, ps.solid], [7, true], "отпустил — дверь на новом месте, рядом снова её ветки");
-	check(/\[\[Патристика\]\] %%@-?\d+,-?\d+/.test(await peekFileText(page)), "в заметке записано только место двери");
-	await tapButton(page, "Отменить");
 	await page.waitForTimeout(1300);
-	eq(await peekFileText(page), text0, "«Отменить» вернул дверь на место — заметка как была");
+	eq(await peekFileText(page), text0, "отпустил в пустом месте — дверь вернулась, заметка как была");
 	ps = await peekRead(page);
-	check(ps.names.length === 0 || ps.names.length === 7, `после «Отменить» приоткрытое целое (${ps.names.length} карточек)`);
+	check(ps.names.length === 0 || ps.names.length === 7, `приоткрытое целое (${ps.names.length} карточек)`);
 	check(new Set(ps.names).size === ps.names.length, "и без повторов");
 
 	// у двери своя ветка: приоткрывать нечего; «Отменить» возвращает как было
@@ -4669,7 +4898,7 @@ for (const [device, theme] of [
 	await page.waitForTimeout(80);
 	h = await helpState();
 	check(!h.open, "касание мимо окна жестов закрывает его");
-	eq(await page.evaluate(() => window.plugin.settings.helpSeen), "1.0", "что жесты показаны — запомнено в настройках");
+	eq(await page.evaluate(() => window.plugin.settings.helpSeen), "1.1", "что жесты показаны — запомнено в настройках");
 	check(h.btn, "в углу карты — «?»");
 	// «?» — снова, уже без «Нового»
 	await tapButton(page, "Жесты");

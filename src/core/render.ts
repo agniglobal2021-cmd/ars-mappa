@@ -2,7 +2,7 @@
 // Холст ничего не знает об Obsidian: его используют и вклейка в заметке, и правка во весь экран.
 
 import { THREAD_MARK, echoLinkOf, threadLinksOf, withoutThreads } from "./binding";
-import { Dir, Fork, Look, StyleDef, Tone, effectiveStyles, resolveLook } from "./deco";
+import { Dir, Fork, Kids, Look, StyleDef, Tone, effectiveStyles, resolveLook } from "./deco";
 import { glyph } from "./icons";
 import { InlineContext, renderInline, wikilinksOf } from "./inline";
 import { BACK, LNode, LayoutResult, colIndent, layoutMap } from "./layout";
@@ -258,6 +258,9 @@ export function doorOfText(text: string, doorOf: CanvasOptions["doorOf"]): { tar
 	}
 	return null;
 }
+
+/** вид линии одной ветки: стиль SVG и узор */
+type Stroke = { style: string; pattern?: string };
 
 interface Entry {
 	node: MapNode;
@@ -537,6 +540,7 @@ export class MapCanvas {
 			pos: node.isNote ? null : node.pos,
 			flag: node.parent?.isRoot ? node.side : null,
 			own: node.isNote ? null : node.dir,
+			kids: node.isNote ? null : node.deco.kids ?? null,
 			free: !!node.free && !!node.parent?.isRoot,
 			cx: 0,
 			cy: 0,
@@ -598,7 +602,7 @@ export class MapCanvas {
 		}
 		nodes.forEach((node, i) => {
 			const fade = PEEK_FADES[Math.min(i, PEEK_FADES.length - 1)];
-			const over: Partial<LNode> = { pos: null, flag: null, own: null, free: false, area: null, depth: door.ln.depth + 1 };
+			const over: Partial<LNode> = { pos: null, flag: null, own: null, kids: null, free: false, area: null, depth: door.ln.depth + 1 };
 			const { entry } = this.makeEntry(node, { branch: "", line: {}, fork: "curve" }, over, { fade });
 			const el = entry.el;
 			el.classList.add("is-peek");
@@ -991,6 +995,7 @@ export class MapCanvas {
 		e.ln.pos = node.isNote ? null : node.pos;
 		e.ln.flag = node.parent?.isRoot ? node.side : null;
 		e.ln.own = node.isNote ? null : node.dir;
+		e.ln.kids = node.isNote ? null : node.deco.kids ?? null;
 		e.ln.free = !!node.free && !!node.parent?.isRoot;
 		this.markSide(e);
 	}
@@ -1005,7 +1010,7 @@ export class MapCanvas {
 		}
 		// кромка — где приходит линия (у свободного блока линии нет); data-dir — куда растут ветки
 		const dir = e.node.isRoot ? null : e.ln.dir ?? null;
-		const side = e.ln.free ? null : dir;
+		const side = e.ln.free || e.node.isRoot ? null : e.ln.inDir ?? dir;
 		const key = `${side ?? ""}|${dir ?? ""}|${e.ln.free ? 1 : 0}|${e.ln.notes?.length ?? 0}|${e.ln.depth}`;
 		if (e.mark === key) return;
 		e.mark = key;
@@ -1273,15 +1278,21 @@ export class MapCanvas {
 			const kids = e.ln.children.filter((c) => !c.free);
 			if (!kids.length) continue;
 			const groups = new Map<Dir, LNode[]>();
+			const line: LNode[] = [];
 			for (const c of kids) {
 				if (c.pos) {
 					this.drawManual(e, c);
+					continue;
+				}
+				if (c.lane !== undefined) {
+					line.push(c);
 					continue;
 				}
 				const g = groups.get(c.dir!) ?? [];
 				g.push(c);
 				groups.set(c.dir!, g);
 			}
+			if (line.length) this.drawTimeline(e, line);
 			for (const [dir, list] of groups) {
 				if (dir === "column") this.drawColumn(e, list);
 				else this.drawFork(e, dir, list);
@@ -1298,7 +1309,7 @@ export class MapCanvas {
 	}
 
 	/** вид линии: цвет, толщина (от глубины родителя и своей), узор */
-	private stroke(parentDepth: number, color: string, line: Entry["line"]): { style: string; pattern?: string } {
+	private stroke(parentDepth: number, color: string, line: Entry["line"]): Stroke {
 		const base = parentDepth === 0 ? 3 : parentDepth === 1 ? 2 : 1.5;
 		const w = base * (line.width === "thick" ? 1.8 : line.width === "thin" ? 0.55 : 1);
 		let dash = "";
@@ -1350,7 +1361,23 @@ export class MapCanvas {
 		this.linkNext.push(path);
 	}
 
-	/** развилка вправо, влево, вниз или вверх: из середины стороны блока родителя к блокам веток */
+	/** тот же вид линии: цвет, толщина и узор */
+	private sameStroke(a: Stroke, b: Stroke): boolean {
+		return a.style === b.style && (a.pattern ?? "") === (b.pattern ?? "");
+	}
+
+	/** концы и стыки линии: у прямых углов — острые и квадратные концы, у скруглённых — ровный срез.
+	 *  Точкам нужны круглые концы — у них не трогаем */
+	private shaped(s: Stroke, cap: "butt" | "square" | null, join: "miter" | "round" | null): Stroke {
+		let style = s.style;
+		if (cap && s.pattern !== "dot") style += `;stroke-linecap:${cap}`;
+		if (join) style += `;stroke-linejoin:${join}`;
+		return { style, pattern: s.pattern };
+	}
+
+	/** развилка вправо, влево, вниз или вверх: из середины стороны блока родителя к блокам веток.
+	 *  Уступом и скруглённо: ствол и ветки того же вида — одним путём, повороты — настоящими углами (без швов
+	 *  и наложений на стыках); ветка другого цвета начинается под стволом, ровным срезом */
 	private drawFork(e: Entry, dir: Exclude<Dir, "column">, kids: LNode[]) {
 		const p = e.ln;
 		const F = frame(dir, blockRect(p));
@@ -1359,7 +1386,7 @@ export class MapCanvas {
 		let eV = F.e;
 		if (dir === "down") {
 			// под карточкой столбик — ряд вниз стоит правее, и линия выходит правее столбика
-			const col = p.children.filter((c) => !c.free && !c.pos && c.dir === "column");
+			const col = p.children.filter((c) => !c.free && !c.pos && c.lane === undefined && c.dir === "column");
 			if (col.length) {
 				const right = Math.max(...col.map((c) => subtreeRight(c)));
 				const pb = blockRect(p);
@@ -1377,6 +1404,7 @@ export class MapCanvas {
 			return;
 		}
 		const t = Math.max(2, Math.min(...ents.map((x) => x.u))) * 0.45;
+		const join = fork === "round" ? "round" : "miter";
 		if (ents.length === 1) {
 			// одна ветка: уступ одной линией её цветом
 			const x = ents[0];
@@ -1385,10 +1413,9 @@ export class MapCanvas {
 			if (Math.abs(dv) < 1) P.L(x.u, x.v);
 			else {
 				const r = fork === "round" ? Math.min(u * 0.5, Math.abs(dv) / 2, t) : 0;
-				const sg = Math.sign(dv);
-				P.L(t - r, eV).Q(t, eV, t, eV + sg * r).L(t, x.v - sg * r).Q(t, x.v, t + r, x.v).L(x.u, x.v);
+				P.corner(t, eV, t, x.v, r).corner(t, x.v, x.u, x.v, r).L(x.u, x.v);
 			}
-			this.addPath(P, this.kidStroke(p, x.c), [x.c.id]);
+			this.addPath(P, this.shaped(this.kidStroke(p, x.c), null, join), [x.c.id]);
 			return;
 		}
 		const ids = ents.map((x) => x.c.id);
@@ -1401,29 +1428,61 @@ export class MapCanvas {
 			const tip = Math.max(v0 + 2 * k, Math.min(v1 - 2 * k, eV));
 			const P = new Path(F.xy).M(0, eV).L(t - w, tip);
 			P.M(t + w, v0).Q(t, v0, t, v0 + k).L(t, tip - k).Q(t, tip, t - w, tip).Q(t, tip, t, tip + k).L(t, v1 - k).Q(t, v1, t + w, v1);
-			this.addPath(P, this.trunkStroke(e), ids, "mappa-trunk");
+			this.addPath(P, this.shaped(this.trunkStroke(e), null, "round"), ids, "mappa-trunk");
 			for (const x of ents) this.addPath(new Path(F.xy).M(t + w + u * 0.2, x.v).L(x.u, x.v), this.kidStroke(p, x.c), [x.c.id]);
 			return;
 		}
-		// уступом: короткая линия из родителя, общий ствол, от ствола к каждой ветке
+		// уступом и скруглённо: короткая линия из родителя, общий ствол, от ствола к каждой ветке
 		const vTop = Math.min(v0, eV);
 		const vBot = Math.max(v1, eV);
 		const r = fork === "round" ? Math.min(u * 0.5, t * 0.9, (vBot - vTop) / 2) : 0;
-		const topIsParent = eV <= v0 + 0.5;
-		const botIsParent = eV >= v1 - 0.5;
-		const P = new Path(F.xy);
-		if (topIsParent) P.M(0, eV).L(t - r, eV).Q(t, eV, t, eV + r);
-		else P.M(t + r, vTop).Q(t, vTop, t, vTop + r);
-		if (botIsParent) P.L(t, eV - r).Q(t, eV, t - r, eV).L(0, eV);
-		else P.L(t, vBot - r).Q(t, vBot, t + r, vBot);
-		if (!topIsParent && !botIsParent) P.M(0, eV).L(t, eV);
-		this.addPath(P, this.trunkStroke(e), ids, "mappa-trunk");
-		ents.forEach((x, i) => {
-			let from = t;
-			if (Math.abs(x.v - eV) < 0.5 && (topIsParent || botIsParent)) from = t - r;
-			else if ((i === 0 && !topIsParent) || (i === ents.length - 1 && !botIsParent)) from = t + r;
-			this.addPath(new Path(F.xy).M(from, x.v).L(x.u, x.v), this.kidStroke(p, x.c), [x.c.id]);
-		});
+		const top = ents[0];
+		const bot = ents[ents.length - 1];
+		const topKid = top.v < eV - 0.5;
+		const botKid = bot.v > eV + 0.5;
+		const trunk = this.trunkStroke(e);
+		const strokeOf = new Map(ents.map((x) => [x, this.kidStroke(p, x.c)]));
+		const same = (x: (typeof ents)[number]) => this.sameStroke(strokeOf.get(x)!, trunk);
+		const T = new Path(F.xy);
+		const tIds: number[] = [];
+		const under: { x: (typeof ents)[number]; from: number }[] = [];
+		// верхний конец ствола: ветка (поворот к ней) или линия из родителя (поворот вниз)
+		if (topKid) {
+			if (same(top)) {
+				T.M(top.u, top.v).L(t + r, top.v).corner(t, top.v, t, vBot, r);
+				tIds.push(top.c.id);
+			} else {
+				if (r > 0) T.M(t + r, top.v).Q(t, top.v, t, top.v + r);
+				else T.M(t, top.v);
+				under.push({ x: top, from: r > 0 ? t + r - 1 : t });
+			}
+		} else T.M(0, eV).corner(t, eV, t, vBot, r);
+		// нижний конец
+		if (botKid) {
+			if (same(bot)) {
+				T.corner(t, bot.v, bot.u, bot.v, r).L(bot.u, bot.v);
+				tIds.push(bot.c.id);
+			} else {
+				if (r > 0) T.L(t, bot.v - r).Q(t, bot.v, t + r, bot.v);
+				else T.L(t, bot.v);
+				under.push({ x: bot, from: r > 0 ? t + r - 1 : t });
+			}
+		} else T.corner(t, eV, 0, eV, r).L(0, eV);
+		// линия из родителя посередине ствола
+		if (topKid && botKid) T.M(0, eV).L(t, eV);
+		for (const x of ents) {
+			if ((x === top && topKid) || (x === bot && botKid)) continue;
+			// ветка вровень с линией из родителя: та проходит прямо, ствол отходит раньше поворота
+			const from = Math.abs(x.v - eV) < 0.5 ? t - r : t;
+			if (same(x)) {
+				T.M(from, x.v).L(x.u, x.v);
+				tIds.push(x.c.id);
+			} else under.push({ x, from });
+		}
+		// сперва ветки другого вида — под стволом; ствол сверху закрывает их начало
+		// срезанный конец у карточки уходит под неё чуть глубже — без просвета у кромки
+		for (const w of under) this.addPath(new Path(F.xy).M(w.from, w.x.v).L(w.x.u + 1.5, w.x.v), this.shaped(strokeOf.get(w.x)!, "butt", null), [w.x.c.id]);
+		this.addPath(T, this.shaped(trunk, fork === "round" ? "butt" : "square", join), [...new Set([...ids, ...tIds])], "mappa-trunk");
 	}
 
 	/** «столбиком»: ствол из-под карточки у её левого края, от него — к каждой ветке */
@@ -1434,37 +1493,86 @@ export class MapCanvas {
 		const ents = kids.map((c) => ({ c, b: blockRect(c) })).sort((a, b) => a.b.cy - b.b.cy);
 		const last = ents[ents.length - 1];
 		const round = e.fork === "round" || e.fork === "curve";
+		const join = round ? "round" : "miter";
 		const r = round ? Math.min(this.unit * 0.5, (last.b.cy - pb.y1) / 2) : 0;
 		const xy = (x: number, y: number): [number, number] => [x, y];
 		if (ents.length === 1) {
-			const P = new Path(xy).M(tx, pb.y1).L(tx, last.b.cy - r).Q(tx, last.b.cy, tx + r, last.b.cy).L(last.b.x0, last.b.cy);
-			this.addPath(P, this.kidStroke(p, last.c), [last.c.id]);
+			const P = new Path(xy).M(tx, pb.y1).corner(tx, last.b.cy, last.b.x0, last.b.cy, r).L(last.b.x0, last.b.cy);
+			this.addPath(P, this.shaped(this.kidStroke(p, last.c), null, join), [last.c.id]);
 			return;
 		}
-		const P = new Path(xy).M(tx, pb.y1).L(tx, last.b.cy - r).Q(tx, last.b.cy, tx + r, last.b.cy);
-		this.addPath(P, this.trunkStroke(e), ents.map((x) => x.c.id), "mappa-trunk");
+		const trunk = this.trunkStroke(e);
+		const T = new Path(xy).M(tx, pb.y1);
+		const tIds: number[] = [];
+		const under: { x: (typeof ents)[number]; from: number }[] = [];
+		const lastStroke = this.kidStroke(p, last.c);
+		if (this.sameStroke(lastStroke, trunk)) {
+			T.corner(tx, last.b.cy, last.b.x0, last.b.cy, r).L(last.b.x0, last.b.cy);
+			tIds.push(last.c.id);
+		} else {
+			if (r > 0) T.L(tx, last.b.cy - r).Q(tx, last.b.cy, tx + r, last.b.cy);
+			else T.L(tx, last.b.cy);
+			under.push({ x: last, from: r > 0 ? tx + r - 1 : tx });
+		}
 		for (const x of ents) {
-			const from = x === last ? tx + r : tx;
-			this.addPath(new Path(xy).M(from, x.b.cy).L(x.b.x0, x.b.cy), this.kidStroke(p, x.c), [x.c.id]);
+			if (x === last) continue;
+			if (this.sameStroke(this.kidStroke(p, x.c), trunk)) {
+				T.M(tx, x.b.cy).L(x.b.x0, x.b.cy);
+				tIds.push(x.c.id);
+			} else under.push({ x, from: tx });
+		}
+		for (const w of under) this.addPath(new Path(xy).M(w.from, w.x.b.cy).L(w.x.b.x0 + 1.5, w.x.b.cy), this.shaped(this.kidStroke(p, w.x.c), "butt", null), [w.x.c.id]);
+		this.addPath(T, this.shaped(trunk, round ? "butt" : "square", join), [...new Set([...ents.map((x) => x.c.id), ...tIds])], "mappa-trunk");
+	}
+
+	/** линия времени: ось из края карточки со стрелкой на конце; от оси к каждой ветке — прямая, у оси — точка */
+	private drawTimeline(e: Entry, kids: LNode[]) {
+		const p = e.ln;
+		const tl = p.tl;
+		if (!tl) return;
+		const pb = blockRect(p);
+		const s = tl.s;
+		const ay = pb.cy + tl.ay;
+		const x0 = s > 0 ? pb.x1 : pb.x0;
+		const x1 = pb.cx + s * tl.d1;
+		const xy = (x: number, y: number): [number, number] => [x, y];
+		const trunk = this.trunkStroke(e);
+		const a = this.unit * 0.32;
+		const w = parseFloat(/stroke-width:([\d.]+)/.exec(trunk.style)?.[1] ?? "2");
+		// стебли — под осью, ровным срезом у её середины
+		for (const c of kids) {
+			const b = blockRect(c);
+			const y = c.lane! < 0 ? b.y1 : b.y0;
+			this.addPath(new Path(xy).M(b.cx, ay).L(b.cx, y + (c.lane! < 0 ? -1.5 : 1.5)), this.shaped(this.kidStroke(p, c), "butt", null), [c.id]);
+		}
+		const axis = new Path(xy).M(x0, ay).L(x1, ay).M(x1 - s * a, ay - a).L(x1, ay).L(x1 - s * a, ay + a);
+		this.addPath(axis, this.shaped(trunk, null, "round"), kids.map((c) => c.id), "mappa-trunk");
+		// точки на оси — цветом ветки (круглый конец короткой линии: так их рисует и «Картинкой»)
+		for (const c of kids) {
+			const b = blockRect(c);
+			const k = this.entries.get(c.id)!;
+			this.addPath(new Path(xy).M(b.cx - 0.1, ay).L(b.cx + 0.1, ay), { style: `stroke:${k.branch};stroke-width:${(w * 2.4).toFixed(2)}px;stroke-linecap:round` }, [c.id], "mappa-tl-dot");
 		}
 	}
 
-	/** карточка, поставленная рукой: своя линия из стороны родителя, что к ней ближе */
+	/** карточка, поставленная рукой: своя линия из той стороны родителя, что к ней ближе, — к её ближней стороне */
 	private drawManual(e: Entry, c: LNode) {
 		const p = e.ln;
-		const dir: Exclude<Dir, "column"> = c.dir === "column" ? "down" : c.dir ?? "right";
+		const dir: Exclude<Dir, "column"> = c.inDir && c.inDir !== "column" ? c.inDir : c.dir === "column" ? "down" : c.dir ?? "right";
 		const F = frame(dir, blockRect(p));
 		const x = F.at(blockRect(c));
+		// карточки налезают друг на друга — линии между ними нет места
+		if (x.u < 1) return;
 		const eV = F.e;
 		const P = new Path(F.xy).M(0, eV);
-		if (e.fork === "straight") P.L(x.u, x.v);
-		else if ((e.fork === "elbow" || e.fork === "round") && x.u > 4 && Math.abs(x.v - eV) > 1) {
+		const fork = e.fork;
+		if (fork === "straight") P.L(x.u, x.v);
+		else if ((fork === "elbow" || fork === "round") && Math.abs(x.v - eV) > 1) {
 			const t = x.u / 2;
-			const r = e.fork === "round" ? Math.min(this.unit * 0.5, Math.abs(x.v - eV) / 2, t) : 0;
-			const sg = Math.sign(x.v - eV);
-			P.L(t - r, eV).Q(t, eV, t, eV + sg * r).L(t, x.v - sg * r).Q(t, x.v, t + r, x.v).L(x.u, x.v);
+			const r = fork === "round" ? Math.min(this.unit * 0.5, Math.abs(x.v - eV) / 2, t) : 0;
+			P.corner(t, eV, t, x.v, r).corner(t, x.v, x.u, x.v, r).L(x.u, x.v);
 		} else P.C(x.u / 2, eV, x.u / 2, x.v, x.u, x.v);
-		this.addPath(P, this.kidStroke(p, c), [c.id]);
+		this.addPath(P, this.shaped(this.kidStroke(p, c), null, fork === "elbow" ? "miter" : "round"), [c.id]);
 	}
 
 	/** «Показ» (1.0): видны только эти карточки и линии к ним; null — все */
@@ -1548,6 +1656,25 @@ export class MapCanvas {
 	dirOf(id: number): Dir | null {
 		const ln = this.entries.get(id)?.ln;
 		return ln && ln.depth > 0 ? ln.dir ?? null : null;
+	}
+
+	/** как стоят ветки карточки на деле (1.1): по порядку, в обе стороны, линией времени, рукой */
+	arrOf(id: number): Kids {
+		return this.entries.get(id)?.ln.arr ?? "auto";
+	}
+
+	/** откуда к карточке приходит линия (там кромка): как направление ветки */
+	inDirOf(id: number): Dir | null {
+		const ln = this.entries.get(id)?.ln;
+		return ln && ln.depth > 0 ? ln.inDir ?? ln.dir ?? null : null;
+	}
+
+	/** ось линии времени у карточки: от края карточки до хвоста, на холсте; null — у неё нет линии времени */
+	axisOf(id: number): { x0: number; x1: number; y: number; s: 1 | -1 } | null {
+		const ln = this.entries.get(id)?.ln;
+		if (!ln?.tl || ln.bx === undefined) return null;
+		const y = ln.by! + ln.tl.ay;
+		return { x0: ln.bx + ln.tl.s * (ln.bw! / 2), x1: ln.bx + ln.tl.s * ln.tl.d1, y, s: ln.tl.s };
 	}
 
 	/** блок карточки — с пояснениями под ней */
@@ -1651,6 +1778,8 @@ function frame(dir: Exclude<Dir, "column">, pb: BRect): { e: number; xy: (u: num
 /** путь SVG в осях развилки */
 class Path {
 	private parts: string[] = [];
+	/** где перо: от него считается поворот */
+	private at = { u: 0, v: 0 };
 	constructor(private readonly xy: (u: number, v: number) => [number, number]) {}
 	private pt(u: number, v: number): string {
 		const [x, y] = this.xy(u, v);
@@ -1658,19 +1787,38 @@ class Path {
 	}
 	M(u: number, v: number) {
 		this.parts.push(`M${this.pt(u, v)}`);
+		this.at = { u, v };
 		return this;
 	}
 	L(u: number, v: number) {
+		// повтор той же точки — лишний отрезок нулевой длины ломает стык
+		if (Math.abs(u - this.at.u) < 0.05 && Math.abs(v - this.at.v) < 0.05 && this.parts.length) return this;
 		this.parts.push(`L${this.pt(u, v)}`);
+		this.at = { u, v };
 		return this;
 	}
 	Q(cu: number, cv: number, u: number, v: number) {
 		this.parts.push(`Q${this.pt(cu, cv)} ${this.pt(u, v)}`);
+		this.at = { u, v };
 		return this;
 	}
 	C(c1u: number, c1v: number, c2u: number, c2v: number, u: number, v: number) {
 		this.parts.push(`C${this.pt(c1u, c1v)} ${this.pt(c2u, c2v)} ${this.pt(u, v)}`);
+		this.at = { u, v };
 		return this;
+	}
+	/** поворот в точке (cu, cv) к (nu, nv): прямым углом (r = 0) или дугой радиуса r. Перо — на линии к углу */
+	corner(cu: number, cv: number, nu: number, nv: number, r: number) {
+		const inU = Math.sign(cu - this.at.u);
+		const inV = Math.sign(cv - this.at.v);
+		const outU = Math.sign(nu - cu);
+		const outV = Math.sign(nv - cv);
+		const lenIn = Math.abs(cu - this.at.u) + Math.abs(cv - this.at.v);
+		const lenOut = Math.abs(nu - cu) + Math.abs(nv - cv);
+		const rr = Math.min(r, lenIn, lenOut);
+		if (rr < 0.3 || (inU === outU && inV === outV)) return this.L(cu, cv);
+		this.L(cu - inU * rr, cv - inV * rr);
+		return this.Q(cu, cv, cu + outU * rr, cv + outV * rr);
 	}
 	toString() {
 		return this.parts.join("");

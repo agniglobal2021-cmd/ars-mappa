@@ -13,6 +13,8 @@
 //   размер:обычно, значок:пусто, линия:обычная,ветки — отменить то, что дал стиль
 //   ветвление:плавно|уступом|скруглённо|прямо|скобкой — как ветвится эта карточка и всё под ней
 //   вправо, влево, вниз, вверх, столбиком — куда растут её ветки (место, не оформление)
+//   ветки:порядок|обе|время|рукой — как стоят её ветки (1.1): по порядку сами, в обе стороны,
+//                          линией времени, где поставили рукой («рукой» — и всё древо под ней)
 //   свободно — блок ни с чем не связан (пункт первого уровня после древа)
 //   пояснение, пояснение:свёрнуто — мысль-наклейка без линии
 //   область:охра«Подпись»  — цветной фон под веткой с подписью
@@ -58,6 +60,15 @@ export const DIRS: { id: Dir; name: string }[] = [
 	{ id: "down", name: "вниз" },
 	{ id: "up", name: "вверх" },
 	{ id: "column", name: "столбиком" },
+];
+
+/** как стоят ветки карточки (1.1): сами по порядку, в обе стороны, вдоль линии времени, рукой */
+export type Kids = "auto" | "both" | "timeline" | "manual";
+export const KIDS: { id: Kids; name: string }[] = [
+	{ id: "auto", name: "порядок" },
+	{ id: "both", name: "обе" },
+	{ id: "timeline", name: "время" },
+	{ id: "manual", name: "рукой" },
 ];
 
 /** палитра под тему Ars Memoria: пигменты старых рукописей — цвет должен значить смысл */
@@ -145,6 +156,8 @@ export interface Deco extends Look {
 	box?: { w?: number; h?: number };
 	/** окно заметки свёрнуто до шапки: `окно:свёрнуто` (0.7.2) */
 	win?: "folded";
+	/** как стоят ветки карточки: `ветки:рукой` (1.1); не оформление, а место — в стили не входит */
+	kids?: Kids;
 	// ── схема (0.7.0) ──
 	/** тип узла схемы: `тип:Сефира` */
 	ntype?: string;
@@ -300,6 +313,12 @@ function readToken(tok: string, d: Deco): boolean {
 			const f = byName(FORKS, v === "скругленно" ? "скруглённо" : v);
 			if (!f) return false;
 			d.fork = f;
+			return true;
+		}
+		case "ветки": {
+			const k = byName(KIDS, v);
+			if (!k) return false;
+			d.kids = k;
 			return true;
 		}
 		case "линия": {
@@ -465,6 +484,7 @@ export function decoTokens(d: Deco): string[] {
 	if (d.box?.w) out.push(`ширина:${Math.round(d.box.w)}`);
 	if (d.box?.h) out.push(`высота:${Math.round(d.box.h)}`);
 	if (d.win === "folded") out.push("окно:свёрнуто");
+	if (d.kids) out.push(`ветки:${nameOf(KIDS, d.kids)}`);
 	out.push(...schemaTokens(d));
 	if (d.unknown) out.push(...d.unknown);
 	return out;

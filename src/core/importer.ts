@@ -311,6 +311,8 @@ function xmindJsonTopic(j: any, skips: Skips): Topic {
 		size: p["fo:font-size"],
 	});
 	if (/line-through/.test(p["fo:text-decoration"] ?? "")) t.title = t.title ? `~~${t.title}~~` : t.title;
+	const kids = kidsOfStructure(j?.structureClass);
+	if (kids) t.deco.kids = kids;
 	const href = typeof j?.href === "string" ? j.href : "";
 	if (href) linkOf(t, href, skips);
 	const note = j?.notes?.plain?.content ?? (j?.notes?.realHTML?.content ? String(j.notes.realHTML.content).replace(/<[^>]+>/g, "\n") : "");
@@ -363,6 +365,14 @@ function boundary(t: Topic, range: string, title: unknown, fill: string | null |
 	if (a === b && t.children[a]) t.children[a].deco.area = area;
 	else if (a === 0 && b >= t.children.length - 1 && t.children.length) t.deco.area = area;
 	else skips.wideAreas++;
+}
+
+/** структура темы XMind → как стоят её ветки (1.1): линия времени, в обе стороны (карта); остальное — по порядку */
+function kidsOfStructure(cls: unknown): Deco["kids"] | undefined {
+	const c = typeof cls === "string" ? cls : "";
+	if (/timeline/i.test(c)) return "timeline";
+	if (/\.map\./i.test(c)) return "both";
+	return undefined;
 }
 
 /** у несимметричной карты XMind сколько первых веток справа (остальные — слева); null — не записано */
@@ -427,6 +437,8 @@ function xmindXmlTopic(el: Element, styles: Map<string, RawStyle>, skips: Skips)
 		t.deco = styleDeco(st);
 		if (/line-through/.test(st.strike ?? "") && t.title) t.title = `~~${t.title}~~`;
 	}
+	const kidsArr = kidsOfStructure(el.getAttribute("structure-class"));
+	if (kidsArr) t.deco.kids = kidsArr;
 	const href = attr(el, "xlink:href");
 	if (href) linkOf(t, href, skips);
 	const notes = kid(el, "notes");
@@ -574,6 +586,8 @@ function toDoc(root: Topic, useTab: boolean, fallback: string, skips: Skips): { 
 		const n = new MapNode(t.href ? linkText(title, t.href) : text);
 		if (bid) n.bid = bid[1];
 		n.deco = { ...t.deco };
+		// у центра «в обе стороны» и так: обычная карта XMind не пишет лишнего
+		if (t === root && n.deco.kids === "both") delete n.deco.kids;
 		if (t.task !== undefined) n.task = t.task;
 		if (t.side) n.side = t.side;
 		const notes: MapNode[] = [];

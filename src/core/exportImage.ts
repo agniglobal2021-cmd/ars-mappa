@@ -225,6 +225,7 @@ class Scene {
 			const width = parseFloat(cs.strokeWidth) || 1;
 			const dash = (cs.strokeDasharray && cs.strokeDasharray !== "none" ? cs.strokeDasharray.split(/[\s,]+/).map((v) => parseFloat(v)).filter((v) => !isNaN(v)) : []) as number[];
 			const cap = (cs.strokeLinecap || "round") as CanvasLineCap;
+			const join = (cs.strokeLinejoin || "round") as CanvasLineJoin;
 			let bb: Box = { x: 0, y: 0, w: 0, h: 1e9 };
 			try {
 				const b = p.getBBox();
@@ -239,7 +240,7 @@ class Scene {
 					ctx.strokeStyle = stroke;
 					ctx.lineWidth = width;
 					ctx.lineCap = cap;
-					ctx.lineJoin = "round";
+					ctx.lineJoin = join;
 					if (dash.length) ctx.setLineDash(dash);
 					ctx.stroke(new Path2D(d));
 				},

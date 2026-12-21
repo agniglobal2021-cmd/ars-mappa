@@ -219,3 +219,87 @@ describe("направления веток, блоки, свободные", ()
 		expect(A.cy).toBe(root.cy);
 	});
 });
+
+describe("как стоят ветки (1.1)", () => {
+	const all = (r: LNode): LNode[] => [r, ...r.children.flatMap(all)];
+	const clear = (r: LNode) => {
+		const list = all(r);
+		for (const p of list)
+			for (const q of list) {
+				if (p === q) continue;
+				const overlap = p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h;
+				expect(overlap, `${p.id} и ${q.id}`).toBe(false);
+			}
+	};
+
+	it("линия времени: ветки по очереди над осью и под ней, слева направо, их ветки — вдоль оси", () => {
+		const k = [10, 11, 12, 13].map((id) => n(id, 2, [n(id * 10, 3)]));
+		const A = n(2, 1, k, { kids: "timeline" });
+		const root = n(1, 0, [A, n(3, 1)]);
+		layoutMap(root, { unit: 16, padding: 20 });
+		expect(A.arr).toBe("timeline");
+		expect(A.tl).toBeTruthy();
+		const ay = A.by! + A.tl!.ay;
+		expect(k.map((c) => c.lane)).toEqual([-1, 1, -1, 1]);
+		expect(k[0].y + k[0].h).toBeLessThan(ay);
+		expect(k[1].y).toBeGreaterThan(ay);
+		for (let i = 1; i < k.length; i++) expect(k[i].cx).toBeGreaterThan(k[i - 1].cx);
+		expect(k.map((c) => c.inDir)).toEqual(["up", "down", "up", "down"]);
+		expect(k.every((c) => c.dir === "right" && c.children[0].cx > c.cx)).toBe(true);
+		// ось — до хвоста за последней веткой
+		expect(A.bx! + A.tl!.d1).toBeGreaterThan(k[3].cx);
+		clear(root);
+	});
+
+	it("линия времени у центра; влево у ветки слева", () => {
+		const k = [10, 11, 12].map((id) => n(id, 1));
+		const root = n(1, 0, k, { kids: "timeline" });
+		layoutMap(root, { unit: 16, padding: 20 });
+		expect(root.arr).toBe("timeline");
+		expect(k.every((c) => c.cx > root.cx)).toBe(true);
+		const kl = [20, 21].map((id) => n(id, 2));
+		const L = n(2, 1, kl, { kids: "timeline", own: "left" });
+		const r2 = n(1, 0, [L]);
+		layoutMap(r2, { unit: 16, padding: 20 });
+		expect(kl[0].cx).toBeLessThan(L.cx);
+		expect(kl[1].cx).toBeLessThan(kl[0].cx);
+	});
+
+	it("в обе стороны — у ветки вниз; у ветки сбоку — по порядку (левые легли бы на линию к ней)", () => {
+		const k = [10, 11, 12, 13].map((id) => n(id, 2));
+		const D = n(2, 1, k, { kids: "both", own: "down" });
+		const root = n(1, 0, [D]);
+		layoutMap(root, { unit: 16, padding: 20 });
+		expect(D.arr).toBe("both");
+		expect(k.filter((c) => c.cx > D.cx).length).toBe(2);
+		expect(k.filter((c) => c.cx < D.cx).length).toBe(2);
+		clear(root);
+		const k2 = [20, 21].map((id) => n(id, 2));
+		const S = n(3, 1, k2, { kids: "both" });
+		const r2 = n(1, 0, [S]);
+		layoutMap(r2, { unit: 16, padding: 20 });
+		expect(S.arr).toBe("auto");
+		expect(k2.every((c) => c.cx > S.cx)).toBe(true);
+	});
+
+	it("«рукой» переходит вниз по древу, «по порядку» глубже его останавливает", () => {
+		const deep = n(30, 3);
+		const B = n(3, 2, [deep], { kids: "auto" });
+		const A = n(2, 1, [B]);
+		const root = n(1, 0, [A], { kids: "manual" });
+		layoutMap(root, { unit: 16, padding: 20 });
+		expect(root.arr).toBe("manual");
+		expect(A.arr).toBe("manual");
+		expect(B.arr).toBe("auto");
+		expect(deep.arr).toBe("auto");
+	});
+
+	it("линия к поставленной рукой — с ближней стороны: сбоку, если есть место; прямо под родителем — снизу", () => {
+		const side = n(2, 1, [], { pos: { x: 200, y: 160 } });
+		const under = n(3, 1, [], { pos: { x: 10, y: 150 } });
+		const left = n(4, 1, [], { pos: { x: -220, y: -40 } });
+		const root = n(1, 0, [side, under, left], { kids: "manual" });
+		layoutMap(root, { unit: 16, padding: 20 });
+		expect([side.inDir, under.inDir, left.inDir]).toEqual(["right", "down", "left"]);
+	});
+});

@@ -188,3 +188,22 @@ describe("что выгружать", () => {
 		expect(exportsFor("board").map((e) => e.kind)).toEqual(["png", "pdf"]);
 	});
 });
+
+describe("структуры веток в XMind (1.1)", () => {
+	let k = 0;
+	const newId = () => `s${++k}`;
+	it("линия времени и обе стороны — структурой темы и обратно; у центра обе стороны не пишутся", () => {
+		const doc = parseList(["- Христианство", "\t- Века %%@ветки:время%%", "\t\t- I век", "\t\t- II век", "\t- Люди %%@вниз ветки:обе%%", "\t\t- Ориген"]);
+		const sheet = mapXmindContent(doc, { newId })[0] as { rootTopic: { structureClass: string; children: { attached: { title: string; structureClass?: string }[] } } };
+		expect(sheet.rootTopic.structureClass).toBe("org.xmind.ui.map.unbalanced");
+		expect(sheet.rootTopic.children.attached.map((t) => t.structureClass)).toEqual(["org.xmind.ui.timeline.horizontal", "org.xmind.ui.map.unbalanced"]);
+		const r = back("Христианство.xmind", mapXmind(doc, { newId }));
+		expect(serializeDoc(r.maps[0].doc)).toEqual(["- Христианство", "\t- Века %%@ветки:время%%", "\t\t- I век", "\t\t- II век", "\t- Люди %%@ветки:обе%%", "\t\t- Ориген"]);
+	});
+	it("линия времени у центра", () => {
+		const doc = parseList(["- Путь %%@ветки:время%%", "\t- детство", "\t- школа"]);
+		const sheet = mapXmindContent(doc, { newId })[0] as { rootTopic: { structureClass: string; extensions?: unknown } };
+		expect(sheet.rootTopic.structureClass).toBe("org.xmind.ui.timeline.horizontal");
+		expect(sheet.rootTopic.extensions).toBeUndefined();
+	});
+});

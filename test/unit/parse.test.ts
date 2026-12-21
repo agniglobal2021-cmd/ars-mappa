@@ -315,3 +315,21 @@ describe("направления, свободные блоки, ветвлен�
 		expect(serializeDoc(doc)).toEqual(["- Центр", "\t- А %%@вниз%%", "\t\t- Плавает"]);
 	});
 });
+
+describe("как стоят ветки: пометка «ветки:» (1.1)", () => {
+	it("читается и пишется обратно; рядом с направлением и ветвлением; у центра тоже", () => {
+		const lines = ["- Путь %%@ветки:рукой%%", "\t- Века %%@вниз ветвление:уступом ветки:время%%", "\t\t- I век %%@40,-60%%", "\t- Люди %%@ветки:обе%%", "\t- Дела %%@ветки:порядок%%"];
+		const doc = parseList(lines, { title: "Т" });
+		expect(doc.root.deco.kids).toBe("manual");
+		expect(doc.root.children[0].deco.kids).toBe("timeline");
+		expect(doc.root.children[0].dir).toBe("down");
+		expect(doc.root.children[1].deco.kids).toBe("both");
+		expect(doc.root.children[2].deco.kids).toBe("auto");
+		expect(serializeDoc(doc)).toEqual(lines);
+	});
+	it("незнакомое значение — сохраняется как есть", () => {
+		const doc = parseList(["- Центр", "\t- А %%@ветки:спиралью%%"], { title: "Т" });
+		expect(doc.root.children[0].deco.kids).toBeUndefined();
+		expect(serializeDoc(doc)).toEqual(["- Центр", "\t- А %%@ветки:спиралью%%"]);
+	});
+});

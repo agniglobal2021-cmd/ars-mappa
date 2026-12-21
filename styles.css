@@ -3366,3 +3366,18 @@ body {
 /* «＋ Добавить» на iPhone (0.12): восемь пунктов — лист выше, чтобы все были видны без прокрутки */
 .is-phone .mappa-sheet.mappa-sch-sheet.mappa-add-sheet,
 .mappa-sch-editor.is-narrow .mappa-sheet.mappa-sch-sheet.mappa-add-sheet { max-height: 78%; }
+
+/* «Структура» (1.1): подписи групп и образцы «как стоят ветки» картинкой */
+.mappa-fmt-caption { flex: none; font-size: 11px; letter-spacing: .02em; padding: 0 2px 0 4px; }
+.mappa-kids-glyph { flex: none; overflow: visible; }
+.mappa-kids-glyph rect { fill: none; stroke: currentColor; stroke-width: 1.1; }
+.mappa-kids-glyph rect.is-fill { fill: currentColor; opacity: .55; }
+.mappa-kids-glyph path { fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linejoin: miter; }
+/* направляющая «рукой»: к чему притянуло карточку */
+.mappa-guide {
+	position: absolute;
+	background-color: var(--mappa-accent);
+	opacity: .7;
+	pointer-events: none;
+	z-index: 4;
+}
