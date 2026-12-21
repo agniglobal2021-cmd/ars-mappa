@@ -1,6 +1,6 @@
 {
   "name": "ars-mappa",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Mappa — карты мыслей, схемы и доски из обычных списков Markdown для Obsidian",
   "license": "MIT",

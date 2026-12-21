@@ -16,6 +16,9 @@
 //   ветки:порядок|обе|время|рыба|таблица|рукой — как стоят её ветки (1.1–1.2): по порядку сами, в обе
 //                          стороны, линией времени, рыбьей костью, таблицей, где поставили рукой
 //                          («рукой» — и всё древо под ней)
+//   ось:вниз,над,плотно    — линия времени и рыбья кость (1.3): куда идёт ось (вправо, влево, вниз), все ветки на
+//                          одной стороне (над/под, у оси вниз — слева/справа; без этого — по очереди), шаг (плотно, просторно)
+//   сторона:над|под        — ветка на оси: с какой стороны (у оси вниз — слева/справа); без этого — как велит ось
 //   свободно — блок ни с чем не связан (пункт первого уровня после древа)
 //   пояснение, пояснение:свёрнуто — мысль-наклейка без линии
 //   область:охра«Подпись»  — цветной фон под веткой с подписью
@@ -73,6 +76,15 @@ export const KIDS: { id: Kids; name: string }[] = [
 	{ id: "table", name: "таблица" },
 	{ id: "manual", name: "рукой" },
 ];
+
+/** сторона оси: первая — над осью (у оси вниз — слева), вторая — под ней (справа) */
+export type Lane = "first" | "second";
+/** ось линии времени и рыбьей кости (1.3) */
+export interface AxisOpts {
+	dir?: "right" | "left" | "down";
+	side?: Lane;
+	step?: "tight" | "loose";
+}
 
 /** палитра под тему Ars Memoria: пигменты старых рукописей — цвет должен значить смысл */
 export const TONES: { id: Tone; name: string; aliases: string[] }[] = [
@@ -161,6 +173,10 @@ export interface Deco extends Look {
 	win?: "folded";
 	/** как стоят ветки карточки: `ветки:рукой` (1.1); не оформление, а место — в стили не входит */
 	kids?: Kids;
+	/** ось линии времени и рыбьей кости (1.3): куда идёт, все ветки на одной стороне, шаг — `ось:вниз,над,плотно` */
+	axis?: AxisOpts;
+	/** ветка на оси: с какой стороны — первой (над, слева) или второй (под, справа) — `сторона:над` (1.3) */
+	lane?: Lane;
 	// ── схема (0.7.0) ──
 	/** тип узла схемы: `тип:Сефира` */
 	ntype?: string;
@@ -322,6 +338,25 @@ function readToken(tok: string, d: Deco): boolean {
 			const k = byName(KIDS, v);
 			if (!k) return false;
 			d.kids = k;
+			return true;
+		}
+		case "ось": {
+			const a: AxisOpts = {};
+			for (const w of v.split(",").map((x) => x.trim()).filter(Boolean)) {
+				if (w === "вправо" || w === "влево" || w === "вниз") a.dir = w === "вправо" ? "right" : w === "влево" ? "left" : "down";
+				else if (w === "над" || w === "сверху" || w === "слева") a.side = "first";
+				else if (w === "под" || w === "снизу" || w === "справа") a.side = "second";
+				else if (w === "плотно" || w === "плотнее") a.step = "tight";
+				else if (w === "просторно" || w === "просторнее") a.step = "loose";
+				else return false;
+			}
+			d.axis = a;
+			return true;
+		}
+		case "сторона": {
+			if (v === "над" || v === "сверху" || v === "слева") d.lane = "first";
+			else if (v === "под" || v === "снизу" || v === "справа") d.lane = "second";
+			else return false;
 			return true;
 		}
 		case "линия": {
@@ -488,6 +523,15 @@ export function decoTokens(d: Deco): string[] {
 	if (d.box?.h) out.push(`высота:${Math.round(d.box.h)}`);
 	if (d.win === "folded") out.push("окно:свёрнуто");
 	if (d.kids) out.push(`ветки:${nameOf(KIDS, d.kids)}`);
+	if (d.axis) {
+		const a = d.axis;
+		const w: string[] = [];
+		if (a.dir) w.push(a.dir === "right" ? "вправо" : a.dir === "left" ? "влево" : "вниз");
+		if (a.side) w.push(a.dir === "down" ? (a.side === "first" ? "слева" : "справа") : a.side === "first" ? "над" : "под");
+		if (a.step) w.push(a.step === "tight" ? "плотно" : "просторно");
+		if (w.length) out.push(`ось:${w.join(",")}`);
+	}
+	if (d.lane) out.push(`сторона:${d.lane === "first" ? "над" : "под"}`);
 	out.push(...schemaTokens(d));
 	if (d.unknown) out.push(...d.unknown);
 	return out;
@@ -510,6 +554,7 @@ export function isEmptyDeco(d: Deco): boolean {
 
 export function cloneDeco(d: Deco): Deco {
 	const c: Deco = { ...d };
+	if (d.axis) c.axis = { ...d.axis };
 	if (d.area) c.area = { ...d.area };
 	if (d.box) c.box = { ...d.box };
 	if (d.members) c.members = [...d.members];

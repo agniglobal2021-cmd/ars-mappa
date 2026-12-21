@@ -541,6 +541,8 @@ export class MapCanvas {
 			flag: node.parent?.isRoot ? node.side : null,
 			own: node.isNote ? null : node.dir,
 			kids: node.isNote ? null : node.deco.kids ?? null,
+			axisOpt: node.isNote ? null : node.deco.axis ?? null,
+			laneOwn: node.isNote ? null : node.deco.lane ?? null,
 			free: !!node.free && !!node.parent?.isRoot,
 			cx: 0,
 			cy: 0,
@@ -603,7 +605,7 @@ export class MapCanvas {
 		}
 		nodes.forEach((node, i) => {
 			const fade = PEEK_FADES[Math.min(i, PEEK_FADES.length - 1)];
-			const over: Partial<LNode> = { pos: null, flag: null, own: null, kids: null, free: false, area: null, depth: door.ln.depth + 1 };
+			const over: Partial<LNode> = { pos: null, flag: null, own: null, kids: null, axisOpt: null, laneOwn: null, free: false, area: null, depth: door.ln.depth + 1 };
 			const { entry } = this.makeEntry(node, { branch: "", line: {}, fork: "curve" }, over, { fade });
 			const el = entry.el;
 			el.classList.add("is-peek");
@@ -997,23 +999,24 @@ export class MapCanvas {
 		e.ln.flag = node.parent?.isRoot ? node.side : null;
 		e.ln.own = node.isNote ? null : node.dir;
 		e.ln.kids = node.isNote ? null : node.deco.kids ?? null;
+		e.ln.axisOpt = node.isNote ? null : node.deco.axis ?? null;
+		e.ln.laneOwn = node.isNote ? null : node.deco.lane ?? null;
 		e.ln.free = !!node.free && !!node.parent?.isRoot;
 		this.markSide(e);
 	}
 
 	/** сторона, откуда к карточке приходит линия: там цветная кромка; пояснения — продолжение блока */
-	private markSide(e: Entry) {
+	private markSide(e: Entry): boolean {
 		// пояснение отмечает его карточка: у них общий блок
 		if (e.node.isNote) {
 			const host = e.node.parent ? this.entries.get(e.node.parent.id) : undefined;
-			if (host) this.markSide(host);
-			return;
+			return host ? this.markSide(host) : false;
 		}
 		// кромка — где приходит линия (у свободного блока линии нет); data-dir — куда растут ветки
 		const dir = e.node.isRoot ? null : e.ln.dir ?? null;
 		const side = e.ln.free || e.ln.bare || e.node.isRoot ? null : e.ln.inDir ?? dir;
 		const key = `${side ?? ""}|${dir ?? ""}|${e.ln.free ? 1 : 0}|${e.ln.bare ? 1 : 0}|${e.ln.notes?.length ?? 0}|${e.ln.depth}`;
-		if (e.mark === key) return;
+		if (e.mark === key) return false;
 		e.mark = key;
 		const mark = (el: HTMLElement) => {
 			if (side) el.dataset.side = side === "column" ? "right" : side;
@@ -1035,6 +1038,7 @@ export class MapCanvas {
 			nel.classList.toggle("of-l1", e.ln.depth === 1);
 			nel.classList.toggle("of-root", e.ln.depth === 0);
 		});
+		return true;
 	}
 
 	setSelected(id: number | null) {
@@ -1115,6 +1119,36 @@ export class MapCanvas {
 	private layoutPass(measure: boolean): LayoutResult {
 		const opts = { unit: this.unit, padding: Math.round(this.unit * 1.25) };
 		let res = layoutMap(this.rootLn!, opts);
+		// кромка — с той стороны, откуда приходит линия, а она меняет рамку карточки, с ней ширину и высоту:
+		// подпись, что при замере еле не влезала, после кромки сверху ложится в одну строку. Карточки с новой
+		// кромкой перемеряем, иначе раскладка помнит лишнюю строку и линия не доходит до карточки
+		if (measure) {
+			for (let pass = 0; pass < 2; pass++) {
+				const moved = new Set<Entry>();
+				for (const e of this.entries.values()) {
+					if (e.node.isNote || !this.markSide(e)) continue;
+					moved.add(e);
+					for (const n of e.ln.notes ?? []) {
+						const ne = this.entries.get(n.id);
+						if (ne) moved.add(ne);
+					}
+				}
+				let diff = false;
+				for (const e of moved) {
+					this.applyFixed(e);
+					const w = e.el.offsetWidth;
+					const h = e.el.offsetHeight;
+					if (Math.abs(w - e.ln.w) > 0.5 || Math.abs(h - e.ln.h) > 0.5) {
+						e.ln.w = w;
+						e.ln.h = h;
+						e.natW = w;
+						diff = true;
+					}
+				}
+				if (!diff) break;
+				res = layoutMap(this.rootLn!, opts);
+			}
+		}
 		let again = false;
 		for (const e of this.entries.values()) {
 			if (this.stretch(e) && measure) {
@@ -1431,7 +1465,8 @@ export class MapCanvas {
 				const at = F.at(b);
 				if (!c.topIn || (dir !== "right" && dir !== "left")) return { c, ...at, cu: undefined as number | undefined, top: undefined as number | undefined };
 				const cu = F.at({ x0: b.cx, x1: b.cx, y0: b.cy, y1: b.cy, cx: b.cx, cy: b.cy }).u;
-				return { c, u: at.u, v: b.y0 - topGap(u), cu, top: b.y0 };
+				// u — до ближнего края всей ветки: её ветки под карточкой выступают к родителю, линия поднимается раньше них
+				return { c, u: Math.min(at.u, F.at(subtreeRect(c)).u), v: b.y0 - topGap(u), cu, top: b.y0 };
 			})
 			.sort((a, b) => a.v - b.v);
 		type Ent = (typeof ents)[number];
@@ -1451,8 +1486,14 @@ export class MapCanvas {
 				const P = new Path(F.xy).M(0, eV);
 				if (x.top !== undefined && x.cu !== undefined) {
 					const k = Math.min(u * 0.6, Math.abs(x.top - x.v));
-					if (fork === "straight") P.L(x.cu, x.v).L(x.cu, x.top);
-					else P.C((x.cu - k) / 2, eV, (x.cu - k) / 2, x.v, x.cu - k, x.v).Q(x.cu, x.v, x.cu, x.v + k).L(x.cu, x.top);
+					// подъём — в просвете до ветки, дальше над её ветками ровно
+					const m = Math.max(1, Math.min(x.u, x.cu - k));
+					if (fork === "straight") P.L(m, x.v).L(x.cu, x.v).L(x.cu, x.top);
+					else {
+						P.C(m / 2, eV, m / 2, x.v, m, x.v);
+						if (x.cu - k - m > 0.5) P.L(x.cu - k, x.v);
+						P.Q(x.cu, x.v, x.cu, x.v + k).L(x.cu, x.top);
+					}
 					this.addPath(P, this.shaped(this.kidStroke(p, x.c), null, "round"), [x.c.id]);
 					continue;
 				}
@@ -1591,6 +1632,7 @@ export class MapCanvas {
 		const p = e.ln;
 		const tl = p.tl;
 		if (!tl) return;
+		if (tl.vert) return this.drawTimelineDown(e, kids);
 		const pb = blockRect(p);
 		const s = tl.s;
 		const ay = pb.cy + tl.ay;
@@ -1613,6 +1655,32 @@ export class MapCanvas {
 			const b = blockRect(c);
 			const k = this.entries.get(c.id)!;
 			this.addPath(new Path(xy).M(b.cx - 0.1, ay).L(b.cx + 0.1, ay), { style: `stroke:${k.branch};stroke-width:${(w * 2.4).toFixed(2)}px;stroke-linecap:round` }, [c.id], "mappa-tl-dot");
+		}
+	}
+
+	/** линия времени вниз (1.3): ось из-под карточки со стрелкой вниз; от оси к каждой ветке — прямая вбок, у оси — точка */
+	private drawTimelineDown(e: Entry, kids: LNode[]) {
+		const p = e.ln;
+		const tl = p.tl!;
+		const pb = blockRect(p);
+		const ax = pb.cx;
+		const y0 = pb.y1;
+		const y1 = pb.cy + tl.d1;
+		const xy = (x: number, y: number): [number, number] => [x, y];
+		const trunk = this.trunkStroke(e);
+		const a = this.unit * 0.32;
+		const w = parseFloat(/stroke-width:([\d.]+)/.exec(trunk.style)?.[1] ?? "2");
+		for (const c of kids) {
+			const b = blockRect(c);
+			const x = c.lane! < 0 ? b.x1 : b.x0;
+			this.addPath(new Path(xy).M(ax, b.cy).L(x + (c.lane! < 0 ? -1.5 : 1.5), b.cy), this.shaped(this.kidStroke(p, c), "butt", null), [c.id]);
+		}
+		const axis = new Path(xy).M(ax, y0).L(ax, y1).M(ax - a, y1 - a).L(ax, y1).L(ax + a, y1 - a);
+		this.addPath(axis, this.shaped(trunk, null, "round"), kids.map((c) => c.id), "mappa-trunk");
+		for (const c of kids) {
+			const b = blockRect(c);
+			const k = this.entries.get(c.id)!;
+			this.addPath(new Path(xy).M(ax, b.cy - 0.1).L(ax, b.cy + 0.1), { style: `stroke:${k.branch};stroke-width:${(w * 2.4).toFixed(2)}px;stroke-linecap:round` }, [c.id], "mappa-tl-dot");
 		}
 	}
 
@@ -1791,12 +1859,22 @@ export class MapCanvas {
 	}
 
 	/** ось линии времени у карточки: от края карточки до хвоста, на холсте; null — у неё нет линии времени */
-	axisOf(id: number): { x0: number; x1: number; y: number; s: 1 | -1 } | null {
+	axisOf(id: number): { x0: number; x1: number; y: number; y0: number; y1: number; s: 1 | -1; vert: boolean } | null {
 		const ln = this.entries.get(id)?.ln;
 		const a = ln?.tl ?? ln?.fish;
 		if (!ln || !a || ln.bx === undefined) return null;
+		// ось вниз (1.3): по высоте из-под карточки
+		if (ln.tl?.vert) {
+			const y0 = ln.by! + ln.bh! / 2;
+			return { x0: ln.bx, x1: ln.bx, y: y0, y0, y1: ln.by! + ln.tl.d1, s: 1, vert: true };
+		}
 		const y = ln.by! + a.ay;
-		return { x0: ln.bx + a.s * (ln.bw! / 2), x1: ln.bx + a.s * a.d1, y, s: a.s };
+		return { x0: ln.bx + a.s * (ln.bw! / 2), x1: ln.bx + a.s * a.d1, y, y0: y, y1: y, s: a.s, vert: false };
+	}
+
+	/** с какой стороны оси ветка: первая (над, слева) — -1, вторая (под, справа) — 1; не на оси — null */
+	laneOf(id: number): 1 | -1 | null {
+		return this.entries.get(id)?.ln.lane ?? null;
 	}
 
 	/** заголовок столбца таблицы: его ветки — строки ячейки */
@@ -1883,6 +1961,25 @@ function subtreeRight(n: LNode): number {
 	let r = blockRect(n).x1;
 	for (const c of n.children) if (!c.free && !c.pos) r = Math.max(r, subtreeRight(c));
 	return r;
+}
+
+/** вся ветка: карточка и ветки на своих местах (без свободных и поставленных рукой) */
+function subtreeRect(n: LNode): BRect {
+	const b = blockRect(n);
+	let { x0, y0, x1, y1 } = b;
+	const walk = (p: LNode) => {
+		for (const c of p.children) {
+			if (c.free || c.pos) continue;
+			const r = blockRect(c);
+			x0 = Math.min(x0, r.x0);
+			y0 = Math.min(y0, r.y0);
+			x1 = Math.max(x1, r.x1);
+			y1 = Math.max(y1, r.y1);
+			walk(c);
+		}
+	};
+	walk(n);
+	return { x0, y0, x1, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
 }
 
 function blockRect(n: LNode): BRect {

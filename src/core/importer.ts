@@ -313,6 +313,7 @@ function xmindJsonTopic(j: any, skips: Skips): Topic {
 	if (/line-through/.test(p["fo:text-decoration"] ?? "")) t.title = t.title ? `~~${t.title}~~` : t.title;
 	const kids = kidsOfStructure(j?.structureClass);
 	if (kids) t.deco.kids = kids;
+	if (kids === "timeline" && /vertical/i.test(String(j?.structureClass ?? ""))) t.deco.axis = { dir: "down" };
 	const href = typeof j?.href === "string" ? j.href : "";
 	if (href) linkOf(t, href, skips);
 	const note = j?.notes?.plain?.content ?? (j?.notes?.realHTML?.content ? String(j.notes.realHTML.content).replace(/<[^>]+>/g, "\n") : "");
@@ -441,6 +442,7 @@ function xmindXmlTopic(el: Element, styles: Map<string, RawStyle>, skips: Skips)
 	}
 	const kidsArr = kidsOfStructure(el.getAttribute("structure-class"));
 	if (kidsArr) t.deco.kids = kidsArr;
+	if (kidsArr === "timeline" && /vertical/i.test(el.getAttribute("structure-class") ?? "")) t.deco.axis = { dir: "down" };
 	const href = attr(el, "xlink:href");
 	if (href) linkOf(t, href, skips);
 	const notes = kid(el, "notes");

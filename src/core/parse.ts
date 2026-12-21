@@ -427,7 +427,13 @@ export function marksComment(item: MapNode): string {
 		else if (!free && item.side !== null && item.parent.isRoot) tokens.push(item.side < 0 ? "<" : ">");
 		if (item.dir) tokens.push(DIR_WORD[item.dir]);
 	}
-	tokens.push(...decoTokens(item.deco));
+	const deco = decoTokens(item.deco);
+	// у оси вниз стороны — слева и справа
+	if (item.deco.lane && item.parent?.deco.axis?.dir === "down") {
+		const i = deco.indexOf(`сторона:${item.deco.lane === "first" ? "над" : "под"}`);
+		if (i >= 0) deco[i] = `сторона:${item.deco.lane === "first" ? "слева" : "справа"}`;
+	}
+	tokens.push(...deco);
 	return tokens.length ? `%%@${tokens.join(" ")}%%` : "";
 }
 

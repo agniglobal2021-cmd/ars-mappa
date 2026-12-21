@@ -9,13 +9,13 @@ import { bindTap, el } from "./dom";
 import { carryIds, threadLink } from "./binding";
 import { plural } from "./board";
 import { CardInput } from "./cardInput";
-import { BOX_H, BOX_W, Dir, Kids, clampBox, effectiveStyles } from "./deco";
+import { AxisOpts, BOX_H, BOX_W, Dir, Kids, Lane, clampBox, effectiveStyles } from "./deco";
 import { EXPORTS, ExportFile, ExportKind, exportsFor, mapMarkdown, mapOpml, mapXmind, pngToPdf } from "./exportDoc";
 import { mapImage } from "./exportImage";
 import { ExportSheet } from "./exportMenu";
 import { ShowControls, View, flyView, frameView, mapShowOrder } from "./show";
 import { FormatPanel } from "./formatPanel";
-import { GestureHelp, MAP_GESTURES, NEWS_12, helpButton } from "./gestures";
+import { GestureHelp, MAP_GESTURES, NEWS_13, helpButton } from "./gestures";
 import { GraftResult, graftAt } from "./graft";
 import { plainText } from "./inline";
 import { BACK, colIndent, gapRow, gapV, gapX, gapY } from "./layout";
@@ -510,6 +510,19 @@ export class MapEditor implements MapEditorLike {
 			kidsOf: (n) => this.canvas.arrOf(n.id),
 			bothOk: (n) => n.isRoot || n.free || (this.canvas.dirOf(n.id) !== "column" && !this.canvas.isCellRow(n.id)),
 			setKids: (n, k) => this.setKids(n, k),
+			axisOf: (n) => {
+				const arr = this.canvas.arrOf(n.id);
+				if (arr !== "timeline" && arr !== "fishbone") return null;
+				const ax = this.canvas.axisOf(n.id);
+				return { kind: arr, dir: ax?.vert ? "down" : ax?.s === -1 ? "left" : "right", side: n.deco.axis?.side ?? null, step: n.deco.axis?.step ?? null };
+			},
+			setAxis: (n, patch) => this.setAxis(n, patch),
+			laneOf: (n) => {
+				const l = this.canvas.laneOf(n.id);
+				if (!l || !n.parent) return null;
+				return { lane: l < 0 ? "first" : "second", vert: !!this.canvas.axisOf(n.parent.id)?.vert };
+			},
+			setLane: (n, lane) => this.setLane(n, lane),
 			forkOf: (n) => this.canvas.forkOf(n.id),
 			detach: (n) => this.detach(n),
 			attach: (n) => this.attach(n),
@@ -559,7 +572,7 @@ export class MapEditor implements MapEditorLike {
 			this.holdCamera();
 		});
 		// в первый раз после обновления — жесты и что нового; новую карту не перебиваем: там сразу печатают
-		if (!this.opts.editRoot && this.host.helpOnce?.()) this.help.show(NEWS_12);
+		if (!this.opts.editRoot && this.host.helpOnce?.()) this.help.show(NEWS_13);
 	}
 
 	/** «?»: жесты поверх карты (печать и лист — закрыть, чтобы окно было одно) */
@@ -2654,6 +2667,11 @@ export class MapEditor implements MapEditorLike {
 		else if (kids === "both" && node.isRoot) delete node.deco.kids;
 		else node.deco.kids = kids;
 		if (node.isRoot && node.parent === null && kids === "auto") delete node.deco.kids;
+		// не ось — настройки оси и стороны веток больше ни к чему
+		if (kids !== "timeline" && kids !== "fishbone") {
+			delete node.deco.axis;
+			for (const c of node.children) delete c.deco.lane;
+		}
 		this.canvas.rebuild();
 		const nowManual = new Set<MapNode>();
 		for (const n of this.subtree(node)) if (this.canvas.arrOf(n.id) === "manual") nowManual.add(n);
@@ -2714,10 +2732,99 @@ export class MapEditor implements MapEditorLike {
 		const arr = this.canvas.arrOf(parent.id);
 		if (arr === "timeline" || arr === "fishbone") {
 			const ax = this.canvas.axisOf(parent.id);
-			return { by: "x", s: ax?.s ?? 1, hint: arr === "timeline" ? "Встанет на линию времени сюда" : "Встанет на хребет сюда" };
+			return { by: ax?.vert ? "y" : "x", s: ax?.s ?? 1, hint: arr === "timeline" ? "Встанет на линию времени сюда" : "Встанет на хребет сюда" };
 		}
 		if (arr === "table") return { by: "x", s: 1, hint: "Встанет столбцом таблицы сюда" };
 		return null;
+	}
+
+	/** ветка стоит на оси линии времени или рыбьей кости — не свободная, не рукой, не пояснение */
+	private onAxis(n: MapNode): boolean {
+		if (!n.parent || n.isNote || n.free || n.pos) return false;
+		const arr = this.canvas.arrOf(n.parent.id);
+		return arr === "timeline" || arr === "fishbone";
+	}
+
+	/** палец задержался на соседе по оси: через полсекунды отпущенная карточка станет его веткой */
+	private dwell: { id: number; ready: boolean; timer: number } | null = null;
+	private lastDrag: { x: number; y: number } | null = null;
+	private holdOver(id: number | null) {
+		if (this.dwell?.id === id) return;
+		if (this.dwell) window.clearTimeout(this.dwell.timer);
+		this.dwell = null;
+		if (!id) return;
+		const d = {
+			id,
+			ready: false,
+			timer: window.setTimeout(() => {
+				if (this.dwell !== d) return;
+				d.ready = true;
+				// палец стоит — пересчитать, что будет, если отпустить
+				if (this.gesture.kind === "drag" && this.lastDrag) this.moveDrag(this.lastDrag.x, this.lastDrag.y);
+			}, 550),
+		};
+		this.dwell = d;
+	}
+
+	/** у линии времени и рыбьей кости (1.3): с какой стороны оси точка — первой (над, слева) или второй; null — не ось */
+	private axisSide(parent: MapNode, x: number, y: number): Lane | null {
+		const arr = this.canvas.arrOf(parent.id);
+		if (arr !== "timeline" && arr !== "fishbone") return null;
+		const ax = this.canvas.axisOf(parent.id);
+		if (!ax) return null;
+		return (ax.vert ? x < ax.x0 : y < ax.y) ? "first" : "second";
+	}
+
+	/** записать стороны оси всем веткам такими, какими они видны: дальше переставляешь одну — остальные не перескакивают */
+	private freezeLanes(parent: MapNode) {
+		for (const c of parent.children) {
+			if (c.isNote || c.free || c.pos || c.deco.lane) continue;
+			const l = this.canvas.laneOf(c.id);
+			if (l) c.deco.lane = l < 0 ? "first" : "second";
+		}
+	}
+
+	/** «Структура» → ось (1.3): куда идёт, все ветки на одной стороне или по очереди, шаг. «По очереди» и «все на
+	 *  одной стороне» стирают записанные стороны веток — иначе кнопка ничего бы не меняла */
+	private setAxis(node: MapNode, patch: { dir?: AxisOpts["dir"] | null; side?: Lane | null; step?: AxisOpts["step"] | null }) {
+		if (this.editing) this.commitEdit();
+		const snapshot = this.doc.clone();
+		const a: AxisOpts = { ...(node.deco.axis ?? {}) };
+		if (patch.dir !== undefined) {
+			if (patch.dir === null) delete a.dir;
+			else a.dir = patch.dir;
+		}
+		if (patch.side !== undefined) {
+			if (patch.side === null) delete a.side;
+			else a.side = patch.side;
+			for (const c of node.children) delete c.deco.lane;
+		}
+		if (patch.step !== undefined) {
+			if (patch.step === null) delete a.step;
+			else a.step = patch.step;
+		}
+		if (Object.keys(a).length) node.deco.axis = a;
+		else delete node.deco.axis;
+		this.pushHistory(snapshot);
+		this.rebuildKeeping(node);
+		this.select(node);
+		this.ensureVisible(node);
+		this.changed();
+	}
+
+	/** ветку — на другую сторону оси (1.3); соседи остаются, где были */
+	private setLane(node: MapNode, lane: Lane) {
+		const parent = node.parent;
+		if (!parent) return;
+		if (this.editing) this.commitEdit();
+		const snapshot = this.doc.clone();
+		this.freezeLanes(parent);
+		node.deco.lane = lane;
+		this.pushHistory(snapshot);
+		this.rebuildKeeping(parent);
+		this.select(node);
+		this.ensureVisible(node);
+		this.changed();
 	}
 
 	/** поставить карточку в списке среди соседей своей группы (сторона, ряд, столбик) — там, где её отпустили */
@@ -3915,6 +4022,7 @@ export class MapEditor implements MapEditorLike {
 	private moveDrag(clientX: number, clientY: number) {
 		const g = this.gesture;
 		if (g.kind !== "drag") return;
+		this.lastDrag = { x: clientX, y: clientY };
 		const p = this.toStage(clientX, clientY);
 		g.snap = this.snapTo(g, p.x - g.grabX, p.y - g.grabY);
 		const delta = { x: p.x - g.grabX - g.startX + g.snap.x, y: p.y - g.grabY - g.startY + g.snap.y };
@@ -3942,8 +4050,9 @@ export class MapEditor implements MapEditorLike {
 				this.ty += a.dy;
 				this.applyTransform();
 				const pt = this.pointers.get(gg.id);
+				// moveDrag сам ставит следующий шаг, пока палец у края; второй — удваивал бы шаги каждый кадр, и карта вставала
 				if (pt) this.moveDrag(pt.x, pt.y);
-				this.autoPanRaf = requestAnimationFrame(step);
+				if (this.autoPan && this.autoPanRaf === null) this.autoPanRaf = requestAnimationFrame(step);
 			};
 			this.autoPanRaf = requestAnimationFrame(step);
 		}
@@ -3960,7 +4069,12 @@ export class MapEditor implements MapEditorLike {
 		const target = this.canvas.nodeAt(px, py, 2 / this.scale, skip);
 		// пояснение переезжает только к другой карточке
 		if (node.isNote) return target && target !== node.parent ? { kind: "child", target, side: 1, dir: null } : { kind: "none" };
-		if (target) {
+		// сосед на той же оси (1.3): поверх него — переставить или перенести на другую сторону оси, веткой — если подержать
+		const mate = !!target && this.onAxis(node) && target.parent === node.parent && this.onAxis(target);
+		if (mate) {
+			if (this.dwell?.id !== target!.id) this.holdOver(target!.id);
+		} else this.holdOver(null);
+		if (target && (!mate || this.dwell?.ready)) {
 			const tc = this.canvas.centerOf(target.id)!;
 			const side: 1 | -1 = target.isRoot ? (px < tc.x ? -1 : 1) : this.canvas.dirOf(target.id) === "left" ? -1 : 1;
 			if (target !== node.parent || target.isRoot || node.free) return { kind: "child", target, side, dir: null };
@@ -3981,7 +4095,7 @@ export class MapEditor implements MapEditorLike {
 				if (b) zone.push(b);
 			}
 			const ax = this.canvas.axisOf(parent.id);
-			if (ax) zone.push({ x: Math.min(ax.x0, ax.x1), y: ax.y - 1, w: Math.abs(ax.x1 - ax.x0), h: 2 });
+			if (ax) zone.push({ x: Math.min(ax.x0, ax.x1) - 1, y: Math.min(ax.y0, ax.y1) - 1, w: Math.abs(ax.x1 - ax.x0) + 2, h: Math.abs(ax.y1 - ax.y0) + 2 });
 			const m = 3 * u;
 			if (zone.some((b) => cx > b.x - m && cx < b.x + b.w + m && cy > b.y - m && cy < b.y + b.h + m)) return { kind: "column", parent, side: 1, x: cx, y: cy };
 		}
@@ -4120,7 +4234,12 @@ export class MapEditor implements MapEditorLike {
 		} else if (drop.kind === "loose") {
 			this.dropHint = "Свободный блок — останется здесь";
 		} else if (drop.kind === "column") {
-			this.dropHint = this.seqOf(drop.parent)?.hint ?? "Встанет между соседями — здесь";
+			const side = this.axisSide(drop.parent, drop.x, drop.y);
+			const ax = this.canvas.axisOf(drop.parent.id);
+			this.dropHint =
+				side === null
+					? this.seqOf(drop.parent)?.hint ?? "Встанет между соседями — здесь"
+					: `Встанет ${ax?.vert ? (side === "first" ? "слева от оси" : "справа от оси") : side === "first" ? "над осью" : "под осью"} — сюда${this.dwell ? ". Подержи — станет веткой соседа" : ""}`;
 			if (g.kind === "drag") this.showSlot(g.node, drop.parent, drop.x, drop.y);
 		} else if (live && g.kind === "drag" && !g.node.isNote) {
 			// тянут в пустое место древа по порядку: там карточка сама не остаётся
@@ -4142,6 +4261,22 @@ export class MapEditor implements MapEditorLike {
 		const s = this.dropLine.style;
 		const u = this.canvas.unit;
 		const k = seq?.s ?? 1;
+		// на оси (1.3): черта — с той стороны оси, куда встанет карточка, от оси до её края
+		const ax = this.canvas.axisOf(parent.id);
+		const side = this.axisSide(parent, x, y);
+		if (ax && side) {
+			const st = this.dropLine.style;
+			const sign = side === "first" ? -1 : 1;
+			st.display = "block";
+			if (ax.vert) {
+				const len = nb.w + u;
+				Object.assign(st, { left: `${sign < 0 ? ax.x0 - len : ax.x0}px`, top: `${y - 1.5}px`, width: `${len}px`, height: "3px" });
+			} else {
+				const len = nb.h + u * 1.5;
+				Object.assign(st, { left: `${x - 1.5}px`, top: `${sign < 0 ? ax.y - len : ax.y}px`, width: "3px", height: `${len}px` });
+			}
+			return;
+		}
 		const mid = (b: Rect) => (byX ? b.x + b.w / 2 : b.y + b.h / 2) * k;
 		const ordered = [...blocks].sort((a, b) => mid(a) - mid(b));
 		const after = ordered.find((b) => mid(b) > at * k);
@@ -4197,6 +4332,8 @@ export class MapEditor implements MapEditorLike {
 			if (!this.doc.canMove(node, t) && node.parent !== t) return this.cancelDrag();
 			if (t.isRoot || node.parent?.isRoot) this.freezeRootSides();
 			if (this.canvas.arrOf(t.id) === "manual") this.pinKids(t);
+			// сторона оси — у прежнего родителя; у нового своя
+			if (node.parent !== t) delete node.deco.lane;
 			if (node.parent !== t) this.doc.move(node, t, t.children.length);
 			node.pos = null;
 			node.free = false;
@@ -4211,9 +4348,12 @@ export class MapEditor implements MapEditorLike {
 			}
 		} else if (drop.kind === "column") {
 			const parent = drop.parent;
-			if (parent.isRoot) this.freezeRootSides();
+			// на оси (1.3): сторона — та, куда отпустили; соседи остаются со своих сторон, никто не перескакивает
+			const lane = this.axisSide(parent, drop.x, drop.y);
+			if (lane) this.freezeLanes(parent);
+			if (parent.isRoot && !lane) this.freezeRootSides();
 			node.pos = null;
-			if (parent.isRoot) {
+			if (parent.isRoot && !lane) {
 				const d = this.canvas.dirOf(node.id);
 				if (d === "right" || d === "left" || !d) {
 					node.side = drop.side;
@@ -4221,6 +4361,7 @@ export class MapEditor implements MapEditorLike {
 				}
 			}
 			this.placeAmong(parent, node, drop.x, drop.y);
+			if (lane) node.deco.lane = lane;
 		} else if (drop.kind === "loose") {
 			const rc = this.canvas.centerOf(this.doc.root.id)!;
 			node.pos = { x: Math.round(drop.x - rc.x), y: Math.round(drop.y - rc.y) };
@@ -4337,6 +4478,8 @@ export class MapEditor implements MapEditorLike {
 	}
 
 	private cleanupDrag() {
+		this.holdOver(null);
+		this.lastDrag = null;
 		this.setDrop({ kind: "none" });
 		this.showGuides(null);
 		this.autoPan = null;

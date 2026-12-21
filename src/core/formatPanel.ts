@@ -8,8 +8,10 @@ import {
 	Dir,
 	FORKS,
 	Fork,
+	AxisOpts,
 	ICON_NAMES,
 	Kids,
+	Lane,
 	Look,
 	LOOK_KEYS,
 	PATTERNS,
@@ -57,6 +59,12 @@ export interface FormatHost {
 	bothOk(node: MapNode): boolean;
 	/** как будут стоять ветки карточки: по порядку, в обе стороны, линией времени, рукой */
 	setKids(node: MapNode, kids: Kids): void;
+	/** ось линии времени или рыбьей кости у карточки (1.3): куда идёт, все на одной стороне, шаг; null — у неё нет оси */
+	axisOf(node: MapNode): { kind: "timeline" | "fishbone"; dir: "right" | "left" | "down"; side: Lane | null; step: AxisOpts["step"] | null } | null;
+	setAxis(node: MapNode, patch: { dir?: AxisOpts["dir"] | null; side?: Lane | null; step?: AxisOpts["step"] | null }): void;
+	/** ветка на оси: с какой стороны; vert — ось вниз (стороны — слева и справа); null — не на оси */
+	laneOf(node: MapNode): { lane: Lane; vert: boolean } | null;
+	setLane(node: MapNode, lane: Lane): void;
 	/** «Отвязать»: карточка с веткой — свободным блоком на том же месте */
 	detach(node: MapNode): void;
 	/** свободный блок — снова ветка центра */
@@ -336,6 +344,36 @@ export class FormatPanel {
 					if (off) b.title = "В обе стороны нельзя у ветки «столбиком» и у строки таблицы";
 				}
 				this.sep();
+				// ось линии времени и рыбьей кости (1.3): куда идёт, все на одной стороне или по очереди, шаг
+				const ax = this.host.axisOf(node);
+				if (ax) {
+					this.caption("Ось");
+					const dirs: { id: "right" | "left" | "down"; name: string }[] = [
+						{ id: "right", name: "Ось →" },
+						{ id: "left", name: "Ось ←" },
+						...(ax.kind === "timeline" ? [{ id: "down" as const, name: "Ось ↓" }] : []),
+					];
+					for (const d0 of dirs) this.opt(d0.name, ax.dir === d0.id, () => this.host.setAxis(node, { dir: d0.id }), false, `axis-${d0.id}`);
+					this.sep();
+					this.caption("На оси");
+					const v = ax.dir === "down";
+					this.opt("По очереди", !ax.side, () => this.host.setAxis(node, { side: null }), false, "axis-alt");
+					this.opt(v ? "Все слева" : "Все сверху", ax.side === "first", () => this.host.setAxis(node, { side: "first" }), false, "axis-first");
+					this.opt(v ? "Все справа" : "Все снизу", ax.side === "second", () => this.host.setAxis(node, { side: "second" }), false, "axis-second");
+					this.sep();
+					this.caption("Шаг");
+					this.opt("Плотнее", ax.step === "tight", () => this.host.setAxis(node, { step: ax.step === "tight" ? null : "tight" }), false, "axis-tight");
+					this.opt("Просторнее", ax.step === "loose", () => this.host.setAxis(node, { step: ax.step === "loose" ? null : "loose" }), false, "axis-loose");
+					this.sep();
+				}
+				// ветка на оси (1.3): с какой стороны
+				const ln = node.isRoot ? null : this.host.laneOf(node);
+				if (ln) {
+					this.caption("Сторона оси");
+					this.opt(ln.vert ? "Слева" : "Сверху", ln.lane === "first", () => this.host.setLane(node, "first"), false, "lane-first");
+					this.opt(ln.vert ? "Справа" : "Снизу", ln.lane === "second", () => this.host.setLane(node, "second"), false, "lane-second");
+					this.sep();
+				}
 				// куда растёт сама ветка — у всего древа под карточкой; назад, к родителю, нельзя
 				if (!node.isRoot) {
 					this.caption("Сама ветка");

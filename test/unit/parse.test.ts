@@ -335,3 +335,39 @@ describe("как стоят ветки: пометка «ветки:» (1.1)", (
 		expect(serializeDoc(doc)).toEqual(["- Центр", "\t- А %%@ветки:спиралью%%"]);
 	});
 });
+
+describe("ось линии времени и сторона ветки: «ось:» и «сторона:» (1.3)", () => {
+	it("читаются и пишутся обратно", () => {
+		const lines = [
+			"- Православие",
+			"\t- Соборы %%@ветки:время ось:влево,под,просторно%%",
+			"\t\t- I Собор %%@сторона:над%%",
+			"\t\t- II Собор",
+			"\t- Причины %%@ветки:рыба ось:плотно%%",
+			"\t\t- люди %%@сторона:под%%",
+		];
+		const doc = parseList(lines, { title: "Т" });
+		const tl = doc.root.children[0];
+		expect(tl.deco.axis).toEqual({ dir: "left", side: "second", step: "loose" });
+		expect(tl.children[0].deco.lane).toBe("first");
+		expect(tl.children[1].deco.lane).toBeUndefined();
+		expect(doc.root.children[1].deco.axis).toEqual({ step: "tight" });
+		expect(doc.root.children[1].children[0].deco.lane).toBe("second");
+		expect(serializeDoc(doc)).toEqual(lines);
+	});
+	it("у оси вниз стороны пишутся словами «слева» и «справа»", () => {
+		const lines = ["- Путь", "\t- Годы %%@ветки:время ось:вниз,справа%%", "\t\t- детство %%@сторона:слева%%", "\t\t- школа"];
+		const doc = parseList(lines, { title: "Т" });
+		expect(doc.root.children[0].deco.axis).toEqual({ dir: "down", side: "second" });
+		expect(doc.root.children[0].children[0].deco.lane).toBe("first");
+		expect(serializeDoc(doc)).toEqual(lines);
+		// «над» у оси вниз — то же, что «слева»
+		const d2 = parseList(["- Путь", "\t- Годы %%@ветки:время ось:вниз%%", "\t\t- детство %%@сторона:над%%"], { title: "Т" });
+		expect(serializeDoc(d2)).toEqual(["- Путь", "\t- Годы %%@ветки:время ось:вниз%%", "\t\t- детство %%@сторона:слева%%"]);
+	});
+	it("незнакомое значение — сохраняется как есть", () => {
+		const doc = parseList(["- Центр", "\t- А %%@ветки:время ось:кругом%%"], { title: "Т" });
+		expect(doc.root.children[0].deco.axis).toBeUndefined();
+		expect(serializeDoc(doc)).toEqual(["- Центр", "\t- А %%@ветки:время ось:кругом%%"]);
+	});
+});

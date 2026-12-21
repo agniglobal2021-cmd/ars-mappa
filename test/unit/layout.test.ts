@@ -318,6 +318,98 @@ describe("как стоят ветки (1.1)", () => {
 		clear(root);
 	});
 
+	it("сторона оси (1.3): записанная у ветки — её; остальные чередуются от соседа; «все снизу» у оси", () => {
+		const k = [10, 11, 12, 13].map((id) => n(id, 2));
+		k[1].laneOwn = "first";
+		const A = n(2, 1, k, { kids: "timeline" });
+		const root = n(1, 0, [A]);
+		layoutMap(root, { unit: 16, padding: 20 });
+		// 10 — первая, над осью; 11 — записана над; 12 — напротив 11; 13 — напротив 12
+		expect(k.map((c) => c.lane)).toEqual([-1, -1, 1, -1]);
+		const ay = A.by! + A.tl!.ay;
+		expect(k[1].y + k[1].h).toBeLessThan(ay);
+		// две подряд над осью — не налезают, идут дальше по оси
+		expect(k[1].x).toBeGreaterThan(k[0].x + k[0].w);
+		clear(root);
+		const k2 = [20, 21, 22].map((id) => n(id, 2));
+		k2[2].laneOwn = "first";
+		const B = n(3, 1, k2, { kids: "timeline", axisOpt: { side: "second" } });
+		const r2 = n(1, 0, [B]);
+		layoutMap(r2, { unit: 16, padding: 20 });
+		expect(k2.map((c) => c.lane)).toEqual([1, 1, -1]);
+		expect(k2.slice(0, 2).every((c) => c.y > B.by! + B.tl!.ay)).toBe(true);
+		expect(k2[1].x).toBeGreaterThan(k2[0].x + k2[0].w);
+	});
+
+	it("шаг оси (1.3): плотнее — короче, просторнее — длиннее; ось влево — ветки по порядку влево", () => {
+		const len = (step?: "tight" | "loose") => {
+			const k = [10, 11, 12, 13].map((id) => n(id, 2));
+			const A = n(2, 1, k, { kids: "timeline", axisOpt: step ? { step } : null });
+			layoutMap(n(1, 0, [A]), { unit: 16, padding: 20 });
+			return k[3].cx - k[0].cx;
+		};
+		expect(len("tight")).toBeLessThan(len());
+		expect(len("loose")).toBeGreaterThan(len());
+		const k = [10, 11, 12].map((id) => n(id, 2));
+		const L = n(2, 1, k, { kids: "timeline", axisOpt: { dir: "left" } });
+		layoutMap(n(1, 0, [L]), { unit: 16, padding: 20 });
+		expect(L.tl!.s).toBe(-1);
+		expect(k[0].cx).toBeLessThan(L.cx);
+		expect(k[1].cx).toBeLessThan(k[0].cx);
+		expect(k[2].cx).toBeLessThan(k[1].cx);
+	});
+
+	it("ось вниз (1.3): ветки слева и справа от оси сверху вниз; у ветки сбоку линия входит сверху", () => {
+		const k = [10, 11, 12, 13].map((id) => n(id, 2, [n(id * 10, 3)]));
+		const V = n(2, 1, k, { kids: "timeline", axisOpt: { dir: "down" } });
+		const root = n(1, 0, [V]);
+		layoutMap(root, { unit: 16, padding: 20 });
+		expect(V.tl!.vert).toBe(true);
+		expect(k.map((c) => c.lane)).toEqual([-1, 1, -1, 1]);
+		// по очереди слева и справа от оси, каждая — ниже предыдущей и ниже карточки
+		for (const c of k) {
+			if (c.lane! < 0) expect(c.x + c.w).toBeLessThan(V.bx!);
+			else expect(c.x).toBeGreaterThan(V.bx!);
+			expect(c.y).toBeGreaterThan(V.by! + V.bh! / 2);
+		}
+		for (let i = 1; i < k.length; i++) expect(k[i].cy).toBeGreaterThan(k[i - 1].cy);
+		expect(k.map((c) => c.inDir)).toEqual(["left", "right", "left", "right"]);
+		// их ветки растут от оси в свою сторону
+		expect(k[0].children[0].cx).toBeLessThan(k[0].cx);
+		expect(k[1].children[0].cx).toBeGreaterThan(k[1].cx);
+		// ветки слева — со стороны, откуда пришла линия: она входит сверху
+		expect(V.topIn).toBe(true);
+		expect(V.inDir).toBe("down");
+		// ось — до хвоста за последней веткой
+		expect(V.by! + V.tl!.d1).toBeGreaterThan(k[3].cy);
+		clear(root);
+		// все справа — линия входит сбоку, как обычно
+		const k2 = [20, 21].map((id) => n(id, 2));
+		const W = n(3, 1, k2, { kids: "timeline", axisOpt: { dir: "down", side: "second" } });
+		layoutMap(n(1, 0, [W]), { unit: 16, padding: 20 });
+		expect(k2.every((c) => c.lane === 1 && c.x > W.bx!)).toBe(true);
+		expect(W.topIn).toBe(false);
+		expect(k2[1].y).toBeGreaterThan(k2[0].y + k2[0].h);
+	});
+
+	it("рыбья кость (1.3): в пару — только соседи с разных сторон; все под хребтом — рёбра друг за другом", () => {
+		const k = [10, 11, 12, 13].map((id) => n(id, 2));
+		k[0].laneOwn = "first";
+		k[1].laneOwn = "first";
+		const F = n(2, 1, k, { kids: "fishbone" });
+		layoutMap(n(1, 0, [F]), { unit: 16, padding: 20 });
+		expect(k.map((c) => c.lane)).toEqual([-1, -1, 1, -1]);
+		expect(k[1].rib!).toBeGreaterThan(k[0].rib!);
+		expect(k[2].rib).toBe(k[1].rib);
+		expect(k[3].rib!).toBeGreaterThan(k[2].rib!);
+		const k2 = [20, 21, 22].map((id) => n(id, 2));
+		const G = n(3, 1, k2, { kids: "fishbone", axisOpt: { side: "second" } });
+		layoutMap(n(1, 0, [G]), { unit: 16, padding: 20 });
+		expect(k2.every((c) => c.lane === 1)).toBe(true);
+		expect(k2[1].rib!).toBeGreaterThan(k2[0].rib!);
+		expect(k2[1].x).toBeGreaterThan(k2[0].x);
+	});
+
 	it("таблица: заголовки — столбцами под карточкой, их ветки — строками ниже строки заголовков, сетка вокруг (1.2)", () => {
 		const h1 = n(10, 2, [n(100, 3), n(101, 3), n(102, 3)]);
 		const h2 = n(11, 2, [n(110, 3)], { h: 50 });

@@ -14,7 +14,7 @@
 // 1.2: рыбья кость (хребет из карточки, рёбра наискосок парами — над ним и под ним, ветки на концах рёбер),
 // таблица (ветки — столбцами под карточкой, их ветки — строками в ячейках, сетка вокруг).
 
-import type { Dir, Kids } from "./deco";
+import type { AxisOpts, Dir, Kids, Lane } from "./deco";
 export type { Dir, Kids };
 
 /** куда нельзя повернуть ветку: назад, туда, откуда пришла линия */
@@ -39,6 +39,10 @@ export interface LNode {
 	own?: Dir | null;
 	/** записанное у карточки, как стоят её ветки (1.1) */
 	kids?: Kids | null;
+	/** ось её линии времени или рыбьей кости: куда идёт, все на одной стороне, шаг (1.3) */
+	axisOpt?: AxisOpts | null;
+	/** с какой стороны оси эта ветка — записанное у неё (1.3) */
+	laneOwn?: Lane | null;
 	/** свободный блок: без линии к центру */
 	free?: boolean;
 	/** пока карточку тянут: насколько она (с веткой) сдвинута от своего места */
@@ -65,8 +69,8 @@ export interface LNode {
 	 *  не задано — как dir. У карточки на линии времени — сверху или снизу, у поставленной рукой — с ближней стороны */
 	inDir?: Dir;
 	/** линия времени у этой карточки: s — куда идёт ось, ay — высота оси от середины блока, d1 — длина оси от середины блока */
-	tl?: { s: 1 | -1; ay: number; d1: number } | null;
-	/** карточка на линии времени или рыбьей кости: над осью (-1) или под ней (1) */
+	tl?: { s: 1 | -1; ay: number; d1: number; vert?: boolean } | null;
+	/** карточка на линии времени или рыбьей кости: над осью (-1) или под ней (1); у оси вниз — слева (-1) или справа (1) */
 	lane?: 1 | -1;
 	/** рыбья кость у этой карточки: хребет — как ось линии времени; у веток — где их ребро на хребте (от середины блока) */
 	fish?: { s: 1 | -1; ay: number; d1: number } | null;
@@ -140,6 +144,16 @@ export const tbGap = (u: number) => 1.4 * u;
 export const tbMinCol = (u: number) => 4 * u;
 /** «в обе стороны» у ветки сбоку: на сколько над карточкой проходит линия к ней */
 export const topGap = (u: number) => 0.9 * u;
+
+/** шаг оси (1.3): плотнее, обычно, просторнее — во сколько раз отступы */
+export const stepOf = (a: AxisOpts | null | undefined) => (a?.step === "tight" ? 0.6 : a?.step === "loose" ? 1.6 : 1);
+/** куда идёт ось линии времени и рыбьей кости: записанное у карточки, а без него — вдоль её ветки */
+export function axisDirOf(n: { axisOpt?: AxisOpts | null; dir?: Dir; depth: number; arr?: Kids }): "right" | "left" | "down" {
+	const d = n.axisOpt?.dir;
+	if (d === "down" && n.arr === "timeline") return "down";
+	if (d === "left" || d === "right") return d;
+	return n.dir === "left" && n.depth > 0 ? "left" : "right";
+}
 
 /** как стоят ветки карточки на деле: записанное у неё, а «рукой» и «по порядку» — от родителя, пока не задали своё.
  *  «В обе стороны» — у центра, у свободного блока и у карточки, к которой линия приходит сверху или снизу:
@@ -221,7 +235,6 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 			c.cell = false;
 			c.bare = false;
 		}
-		const along: Dir = n.dir === "left" && n.depth > 0 ? "left" : "right";
 		if (n.cell) {
 			// заголовок столбца: его ветки — строки ячейки; их ветки растут вправо, пока не задали своё
 			for (const c of n.children) {
@@ -229,11 +242,27 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 				if (!c.pos && !c.free) c.bare = true;
 			}
 		} else if (n.arr === "timeline" || n.arr === "fishbone") {
-			// ветки на оси растут вдоль неё, пока им не задали своё; по очереди над осью и под ней
-			let k = 0;
+			// сторона оси (1.3): записанная у ветки; иначе — у оси «все сверху» или «все снизу»; иначе — по очереди,
+			// напротив предыдущей. Ветки растут вдоль оси (у оси вниз — от неё в свою сторону), пока не задали своё
+			const ad = axisDirOf(n);
+			const vert = ad === "down";
+			const runs: Dir = ad === "left" ? "left" : "right";
+			const all = n.axisOpt?.side;
+			let prev: 1 | -1 = 1;
 			for (const c of n.children) {
-				c.dir = c.free ? c.own ?? "right" : c.own ?? along;
-				if (!c.pos && !c.free) c.lane = k++ % 2 === 0 ? -1 : 1;
+				if (c.free || c.pos) {
+					c.dir = c.own ?? (c.free ? "right" : runs);
+					continue;
+				}
+				const lane: 1 | -1 = c.laneOwn ? (c.laneOwn === "first" ? -1 : 1) : all ? (all === "first" ? -1 : 1) : ((-prev) as 1 | -1);
+				c.lane = lane;
+				prev = lane;
+				c.dir = c.own ?? (vert ? (lane < 0 ? "left" : "right") : runs);
+			}
+			// ось вниз у ветки сбоку: ветки со стороны, откуда пришла линия, — под карточкой, линия к ней входит сверху
+			if (vert && n.depth > 0 && !n.free && !n.pos && n.lane === undefined && !n.bare && (n.dir === "right" || n.dir === "left")) {
+				const back = n.dir === "right" ? -1 : 1;
+				n.topIn = n.children.some((c) => c.lane === back);
 			}
 		} else if (n.arr === "table") {
 			for (const c of n.children) {
@@ -323,17 +352,20 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 
 		// рыбья кость: хребет из края карточки, рёбра наискосок парами — над ним и под ним; ветка — на конце ребра
 		if (fish.length) {
-			const s: 1 | -1 = n.dir === "left" && n.depth > 0 ? -1 : 1;
+			const s: 1 | -1 = axisDirOf(n) === "left" ? -1 : 1;
+			const k = stepOf(n.axisOpt);
 			const ay = -bh / 2 + n.h / 2;
-			const gap = gapRow(n.depth + 1, u);
-			const start = bw / 2 + tlFirst(u) * 0.8;
+			const gap = gapRow(n.depth + 1, u) * k;
+			const start = bw / 2 + tlFirst(u) * 0.8 * k;
 			const cur = { [-1]: start, [1]: start } as Record<number, number>;
 			let last = -Infinity;
 			let reach = start;
 			const gb = empty();
-			for (let i = 0; i < fish.length; i += 2) {
-				const pair = fish.slice(i, i + 2);
-				const d = Math.max(start, cur[-1], cur[1], last + tlStep(u));
+			// пара — две ветки подряд по разные стороны хребта; две подряд с одной стороны — каждая на своём ребре
+			for (let i = 0; i < fish.length; ) {
+				const pair = fish[i + 1] && fish[i + 1].lane !== fish[i].lane ? fish.slice(i, i + 2) : fish.slice(i, i + 1);
+				i += pair.length;
+				const d = Math.max(start, cur[-1], cur[1], last + tlStep(u) * k);
 				for (const c of pair) {
 					const b = boxes.get(c)!;
 					const lane = c.lane ?? -1;
@@ -387,12 +419,36 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 			placed.push({ x0, y0, x1: x, y1: bottom });
 		}
 
-		// линия времени: ось из края карточки, ветки по очереди над ней и под ней, каждая — не раньше предыдущей
-		if (line.length) {
-			const s: 1 | -1 = n.dir === "left" && n.depth > 0 ? -1 : 1;
+		// линия времени: ось из края карточки, ветки над ней и под ней, каждая — не раньше предыдущей
+		if (line.length && axisDirOf(n) === "down") {
+			// ось вниз из-под карточки (1.3): ветки слева и справа от неё, каждая — не выше предыдущей
+			const k = stepOf(n.axisOpt);
+			const gap = gapY(n.depth + 1, u) * k;
+			const start = bh / 2 + tlFirst(u) * k;
+			const cur = { [-1]: start, [1]: start } as Record<number, number>;
+			let last = -Infinity;
+			const gb = empty();
+			for (const c of line) {
+				const b = boxes.get(c)!;
+				const lane = c.lane ?? -1;
+				const d = Math.max(start, cur[lane] - b.y0, last + tlStep(u) * 0.6 * k);
+				const x = lane < 0 ? -tlGap(u) * Math.sqrt(k) - b.x1 : tlGap(u) * Math.sqrt(k) - b.x0;
+				rel.set(c, { x, y: d });
+				grow(gb, moved(b, x, d));
+				cur[lane] = d + b.y1 + gap;
+				last = d;
+			}
+			const d1 = last + tlTail(u) * k;
+			n.tl = { s: 1, ay: 0, d1, vert: true };
+			grow(gb, { x0: -2, y0: bh / 2, x1: 2, y1: d1 + u });
+			placed.push(gb);
+		} else if (line.length) {
+			const s: 1 | -1 = axisDirOf(n) === "left" ? -1 : 1;
+			const k = stepOf(n.axisOpt);
 			const ay = -bh / 2 + n.h / 2;
-			const gap = gapRow(n.depth + 1, u);
-			const cur = { [-1]: bw / 2 + tlFirst(u), [1]: bw / 2 + tlFirst(u) } as Record<number, number>;
+			const gap = gapRow(n.depth + 1, u) * k;
+			const start = bw / 2 + tlFirst(u) * k;
+			const cur = { [-1]: start, [1]: start } as Record<number, number>;
 			let last = -Infinity;
 			const gb = empty();
 			for (const c of line) {
@@ -400,15 +456,15 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 				const lane = c.lane ?? -1;
 				const near = s > 0 ? -b.x0 : b.x1;
 				const far = s > 0 ? b.x1 : -b.x0;
-				const d = Math.max(bw / 2 + tlFirst(u), cur[lane] + near, last + tlStep(u));
+				const d = Math.max(start, cur[lane] + near, last + tlStep(u) * k);
 				const x = s * d;
-				const y = lane < 0 ? ay - tlGap(u) - b.y1 : ay + tlGap(u) - b.y0;
+				const y = lane < 0 ? ay - tlGap(u) * Math.sqrt(k) - b.y1 : ay + tlGap(u) * Math.sqrt(k) - b.y0;
 				rel.set(c, { x, y });
 				grow(gb, moved(b, x, y));
 				cur[lane] = d + far + gap;
 				last = d;
 			}
-			const d1 = last + tlTail(u);
+			const d1 = last + tlTail(u) * k;
 			n.tl = { s, ay, d1 };
 			grow(gb, { x0: Math.min(s * (bw / 2), s * d1), y0: ay - 2, x1: Math.max(s * (bw / 2), s * d1), y1: ay + 2 });
 			placed.push(gb);
@@ -607,7 +663,8 @@ export function layoutMap(root: LNode, opts: LayoutOptions): LayoutResult {
 	};
 	const setIn = (n: LNode) => {
 		for (const c of n.children) {
-			if (c.lane !== undefined) c.inDir = c.lane < 0 ? "up" : "down";
+			if (c.lane !== undefined && n.tl?.vert) c.inDir = c.lane < 0 ? "left" : "right";
+			else if (c.lane !== undefined) c.inDir = c.lane < 0 ? "up" : "down";
 			else if (c.pos && !c.free) c.inDir = facing(n, c);
 			else if (c.cell || c.topIn) c.inDir = "down";
 			else c.inDir = c.dir;

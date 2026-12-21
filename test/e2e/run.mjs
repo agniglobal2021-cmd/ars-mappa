@@ -726,12 +726,13 @@ for (const [device, theme] of [
 	const first = await nodeBox(page, "I век");
 	await slide(page, cdp, xi, { x: first.x - first.w * 0.6 - 10 * sc, y: first.y + 6 });
 	const hint = await page.evaluate(() => document.querySelector(".mappa-hint").textContent);
-	check(hint.startsWith("Встанет на линию времени"), `подсказка: встанет на линию времени (${hint})`);
+	check(hint.startsWith("Встанет над осью"), `подсказка: встанет над осью (${hint})`);
 	await touch(cdp, "touchEnd", []);
 	await page.waitForTimeout(100);
 	s = await state(page);
 	const order = s.serialized.filter((l) => /^\t\t- [IVX]+ век/.test(l)).map((l) => l.trim().slice(2));
-	eq(order, ["XI век", "I век", "II век", "IV век"], "«XI век» встал первым на оси");
+	// 1.3: встал с той стороны оси, куда отпустили (над ней), соседи — со своих сторон
+	eq(order, ["XI век %%@сторона:над%%", "I век %%@сторона:над%%", "II век %%@сторона:под%%", "IV век %%@сторона:над%%"], "«XI век» встал первым на оси, над ней; соседи не перескочили");
 
 	// «В обе стороны» у «Люди» (ветка вниз — линия приходит сверху)
 	await pick(page, "Люди");
@@ -838,6 +839,224 @@ for (const [device, theme] of [
 	});
 	check(enters, "линия входит в «Разум» сверху посередине");
 	await page.screenshot({ path: path.join(out, `5d-sideboth-${device}-${theme}.png`) });
+	eq(errors, [], "без ошибок в консоли");
+	await ctx.close();
+}
+
+// ── 5ж. линия времени: сторона оси у каждой ветки, ось вниз, шаг; карточка не отрывается от оси (1.3) ──
+for (const [device, theme] of [
+	["ipad", "light"],
+	["iphone", "dark"],
+]) {
+	console.log(`5ж. 1.3: сторона оси, ось вниз, шаг; карточка не отрывается (${device}, ${theme === "light" ? "светлая" : "тёмная"})`);
+	const { page, ctx, cdp, errors } = await open(device, theme);
+	const CC = ["I Вселенский Собор (325 г.)", "II Вселенский Собор (385 г.)", "III Вселенский Собор (431 г.)", "IV Вселенский Собор (451 г.)", "V Вселенский Собор (553 г.)", "VI Вселенский Собор (680-681 г.)"];
+	const SOB = ["- Православие", "\t- Вселенские Соборы %%@ветки:время%%", ...CC.map((t) => `\t\t- ${t}`)].join("\n");
+	await page.evaluate((l) => window.mountEditor(l, { tab: true }), SOB);
+	await page.waitForSelector(".mappa-editor .mappa-node");
+	await page.waitForTimeout(150);
+	await showAll(page);
+	/** у каждой карточки высота в раскладке — как у неё на экране, и линия от оси доходит до её края */
+	const attached = () =>
+		page.evaluate(() => {
+			const ed = window.editorApi;
+			const bad = [];
+			for (const n of ed.canvas.visibleNodes()) {
+				const r = ed.canvas.rectOf(n.id);
+				const el = ed.canvas.elementOf(n.id);
+				if (r && el && Math.abs(r.h - el.offsetHeight) > 0.5) bad.push(`${n.text}: ${r.h} ≠ ${el.offsetHeight}`);
+			}
+			const tl = ed.doc.root.children[0];
+			const ax = ed.canvas.axisOf(tl.id);
+			const ds = [...document.querySelectorAll(".mappa-editor .mappa-links path")].map((p) => [...(p.getAttribute("d") ?? "").matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map((m) => [+m[1], +m[2]]));
+			for (const c of tl.children) {
+				const b = ed.canvas.blockOf(c.id);
+				const lane = ed.canvas.laneOf(c.id);
+				if (!b || !lane || !ax) continue;
+				// точка касания: у оси вдоль — край карточки к оси посередине
+				const pt = ax.vert ? [lane < 0 ? b.x + b.w : b.x, b.y + b.h / 2] : [b.x + b.w / 2, lane < 0 ? b.y + b.h : b.y];
+				const near = ds.some((pts) => pts.some(([x, y]) => Math.abs(x - pt[0]) < 1.6 && Math.abs(y - pt[1]) < 1.6));
+				if (!near) bad.push(`линия не доходит до «${c.text}»`);
+			}
+			return bad;
+		});
+	eq(await attached(), [], "все карточки на своих местах, линии от оси доходят до каждой");
+
+	// переставить на оси, как на iPad: VI — между III и IV, потом V — между II и III
+	await tapButton(page, "Готово").catch(() => {});
+	const dragTo = async (t, between) => {
+		const a = await nodeBox(page, t);
+		const [l, r] = await Promise.all(between.map((x) => nodeBox(page, x)));
+		await slide(page, cdp, a, { x: (l.x + l.w / 2 + r.x - r.w / 2) / 2, y: a.y });
+		await page.waitForTimeout(60);
+		await touch(cdp, "touchEnd", []);
+		await page.waitForTimeout(160);
+	};
+	await dragTo(CC[5], [CC[2], CC[3]]);
+	await dragTo(CC[4], [CC[1], CC[2]]);
+	let s = await state(page);
+	const order = () => s.serialized.filter((l) => l.startsWith("\t\t- ")).map((l) => l.trim().slice(2).replace(/ %%.*$/, ""));
+	eq(order().map((t) => t.split(" ")[0]), ["I", "II", "V", "III", "VI", "IV"], "переставились по оси");
+	eq(await attached(), [], "после перестановок ни одна карточка не оторвалась от оси (баг с iPad)");
+	const lanes = () => page.evaluate(() => { const ed = window.editorApi; return ed.doc.root.children[0].children.map((c) => ed.canvas.laneOf(c.id)); });
+	// переставленные остались со своих сторон: VI — под осью, V — над; соседи не перескочили
+	eq(await lanes(), [-1, 1, -1, -1, 1, 1], "каждая — с той стороны оси, где её отпустили, соседи не перескочили");
+
+	// карточку — с другой стороны оси: тянем «I» прямо вниз, палец — на соседе под осью; отпускаем сразу
+	const i1 = await nodeBox(page, CC[0]);
+	const ii = await nodeBox(page, CC[1]);
+	await slide(page, cdp, i1, { x: i1.x, y: ii.y });
+	await page.waitForTimeout(120);
+	let hint = await page.evaluate(() => document.querySelector(".mappa-hint").textContent);
+	check(hint.startsWith("Встанет под осью"), `подсказка: встанет под осью (${hint})`);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(160);
+	s = await state(page);
+	eq(await lanes(), [1, 1, -1, -1, 1, 1], "«I» — под осью, остальные не перескочили");
+	eq(lineOf(s, CC[0]), `\t\t- ${CC[0]} %%@сторона:под%%`, "сторона записана у «I»");
+	eq(lineOf(s, "V Вселенский"), "\t\t- V Вселенский Собор (553 г.) %%@сторона:над%%", "у соседей стороны записаны, какими были");
+	eq(await attached(), [], "и теперь всё на местах");
+
+	// палец задержался на соседе — станет его веткой; отмена возвращает
+	const vi = await nodeBox(page, CC[5]);
+	const iii = await nodeBox(page, CC[2]);
+	await slide(page, cdp, vi, iii);
+	await page.waitForTimeout(800);
+	hint = await page.evaluate(() => document.querySelector(".mappa-hint").textContent);
+	check(hint.startsWith("Станет веткой «III"), `подержал на «III» — станет её веткой (${hint})`);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(160);
+	s = await state(page);
+	const iIII = s.serialized.findIndex((l) => l.includes("III Вселенский"));
+	eq(s.serialized[iIII + 1], `\t\t\t- ${CC[5]}`, "«VI» — ветка «III», без стороны оси");
+	await tapButton(page, "Отменить");
+	await page.waitForTimeout(160);
+	s = await state(page);
+	eq(order().length, 6, "отмена: снова шесть на оси");
+
+	// палец у края экрана: карта едет, пока держишь, и не встаёт (раньше шаги удваивались каждый кадр)
+	const closeUp = async (t) => {
+		const e0 = await emptyPoint(page, { x: 0, y: 0 });
+		await page.touchscreen.tap(e0.x, e0.y);
+		await page.waitForTimeout(420);
+		await page.evaluate((t) => {
+			const e = window.editorApi;
+			e.scale = Math.max(e.scale, 0.8);
+			e.centerOn(e.doc.root.children[0].children.find((c) => c.text === t));
+		}, t);
+		await page.waitForTimeout(80);
+	};
+	await closeUp(CC[3]);
+	const t0 = await stageTransform(page);
+	const vw = await page.evaluate(() => document.querySelector(".mappa-viewport").getBoundingClientRect());
+	const last = await nodeBox(page, CC[3]);
+	await slide(page, cdp, last, { x: vw.right - 12, y: last.y });
+	await page.waitForTimeout(700);
+	const alive = await Promise.race([page.evaluate(() => 1), new Promise((r) => setTimeout(() => r(0), 3000))]);
+	eq(alive, 1, "палец у края держат — карта не встаёт");
+	check((await stageTransform(page)) !== t0, "и едет за пальцем");
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(160);
+	const kept = s.serialized.join("\n");
+	s = await state(page);
+	if (s.serialized.join("\n") !== kept) {
+		await tapButton(page, "Отменить");
+		await page.waitForTimeout(120);
+		s = await state(page);
+	}
+	eq(order().map((t) => t.split(" ")[0]), ["I", "II", "V", "III", "VI", "IV"], "порядок прежний");
+	await showAll(page);
+
+	// «Структура»: ось, все снизу, ось вниз, шаг
+	await pick(page, "Вселенские Соборы");
+	await tapButton(page, "Стиль");
+	await page.waitForTimeout(250);
+	await fmtCat(page, "Структура");
+	const caps = await page.evaluate(() => [...document.querySelectorAll(".mappa-fmt-caption")].map((c) => c.textContent.trim()));
+	check(["Ось", "На оси", "Шаг"].every((c) => caps.includes(c)), `в «Структура» — «Ось», «На оси», «Шаг» (${caps.join(", ")})`);
+	await tapFmt(page, "Все снизу");
+	await page.waitForTimeout(140);
+	s = await state(page);
+	eq(lineOf(s, "Вселенские"), "\t- Вселенские Соборы %%@ветки:время ось:под%%", "«Все снизу» записано у оси");
+	check(!s.serialized.some((l) => l.includes("сторона:")), "стороны веток стёрты — все под осью");
+	eq(await lanes(), [1, 1, 1, 1, 1, 1], "все под осью");
+	eq(await attached(), [], "все снизу — на местах");
+	const span = async () => {
+		const [a, b] = await Promise.all([geo(page, CC[0]), geo(page, CC[5])]);
+		return Math.hypot(b.rect.x - a.rect.x, b.rect.y - a.rect.y);
+	};
+	const s0 = await span();
+	await tapFmt(page, "Плотнее");
+	await page.waitForTimeout(140);
+	const s1 = await span();
+	check(s1 < s0 - 1, `«Плотнее» — ось короче (${s0.toFixed(0)} → ${s1.toFixed(0)})`);
+	await tapFmt(page, "Плотнее");
+	await page.waitForTimeout(140);
+	s = await state(page);
+	eq(lineOf(s, "Вселенские"), "\t- Вселенские Соборы %%@ветки:время ось:под%%", "второе касание «Плотнее» — снова обычно");
+
+	await tapFmt(page, "Ось ↓");
+	await page.waitForTimeout(140);
+	await tapFmt(page, "По очереди");
+	await page.waitForTimeout(140);
+	s = await state(page);
+	eq(lineOf(s, "Вселенские"), "\t- Вселенские Соборы %%@ветки:время ось:вниз%%", "ось вниз, по очереди");
+	const optNames = await page.evaluate(() => [...document.querySelectorAll(".mappa-fmt-opt")].map((b) => b.textContent.trim()));
+	check(optNames.includes("Все слева") && optNames.includes("Все справа"), "у оси вниз — «Все слева» и «Все справа»");
+	await showAll(page);
+	const vg = await page.evaluate(() => {
+		const ed = window.editorApi;
+		const tl = ed.doc.root.children[0];
+		const ax = ed.canvas.axisOf(tl.id);
+		const kids = tl.children.map((c) => ({ lane: ed.canvas.laneOf(c.id), b: ed.canvas.blockOf(c.id), side: ed.canvas.elementOf(c.id).dataset.side }));
+		// линия к «Вселенские Соборы» не задевает её ветки
+		const link = [...document.querySelectorAll(".mappa-editor .mappa-links path")].find((p) => (p.dataset.ids ?? "").split(",").includes(String(tl.id)));
+		let hits = 0;
+		if (link) {
+			const L = link.getTotalLength();
+			for (let i = 0; i <= 200; i++) {
+				const q = link.getPointAtLength((L * i) / 200);
+				if (kids.some((k) => q.x > k.b.x + 1 && q.x < k.b.x + k.b.w - 1 && q.y > k.b.y + 1 && q.y < k.b.y + k.b.h - 1)) hits++;
+			}
+		}
+		return { ax, kids, hits, side: ed.canvas.elementOf(tl.id).dataset.side, hasLink: !!link };
+	});
+	check(vg.ax?.vert === true, "ось идёт вниз");
+	check(vg.kids.every((k, i) => (k.lane < 0 ? k.b.x + k.b.w < vg.ax.x0 : k.b.x > vg.ax.x0) && (i === 0 || k.b.y + k.b.h / 2 > vg.kids[i - 1].b.y + vg.kids[i - 1].b.h / 2)), "ветки слева и справа от оси, сверху вниз");
+	eq(vg.kids.map((k) => k.side), ["left", "right", "left", "right", "left", "right"], "кромка — со стороны оси");
+	check(vg.hasLink && vg.hits === 0, `линия к «Вселенские Соборы» обходит её ветки сверху (${vg.hits})`);
+	eq(vg.side, "down", "и входит в карточку сверху");
+	eq(await attached(), [], "ось вниз — всё на местах");
+	await page.screenshot({ path: path.join(out, `5zh-vertical-${device}-${theme}.png`) });
+
+	// ветка — на другую сторону в «Структура»
+	await pick(page, CC[1]);
+	// панель «Оформить» осталась открытой — выбор другой карточки её не закрывает
+	if (!(await page.evaluate(() => !!document.querySelector(".mappa-fmt-cat")?.getClientRects().length))) await tapButton(page, "Стиль");
+	await page.waitForTimeout(250);
+	await fmtCat(page, "Структура");
+	await tapFmt(page, "Слева");
+	await page.waitForTimeout(140);
+	eq(await lanes(), [-1, -1, -1, 1, -1, 1], "«II» — слева от оси, остальные на своих сторонах");
+	s = await state(page);
+	eq(lineOf(s, CC[1]), `\t\t- ${CC[1]} %%@сторона:слева%%`, "у оси вниз сторона пишется словом «слева»");
+
+	// перетащить на ту сторону оси вниз: «IV» — влево, на свою высоту
+	await tapButton(page, "Стиль");
+	await page.waitForTimeout(250);
+	await closeUp(CC[3]);
+	const four = await nodeBox(page, CC[3]);
+	// палец — левее оси: от правой ветки до оси — короткая линия
+	await slide(page, cdp, four, { x: four.x - four.w / 2 - 34, y: four.y });
+	await page.waitForTimeout(120);
+	hint = await page.evaluate(() => document.querySelector(".mappa-hint").textContent);
+	check(hint.startsWith("Встанет слева от оси"), `подсказка: встанет слева от оси (${hint})`);
+	await touch(cdp, "touchEnd", []);
+	await page.waitForTimeout(160);
+	// по порядку на оси: I, II, V, III, VI, IV
+	eq(await lanes(), [-1, -1, -1, 1, -1, -1], "«IV» — слева, «III» остался справа");
+	eq(await attached(), [], "и всё на местах");
+	await page.screenshot({ path: path.join(out, `5zh-lanes-${device}-${theme}.png`) });
 	eq(errors, [], "без ошибок в консоли");
 	await ctx.close();
 }
@@ -1611,6 +1830,8 @@ async function tapFmt(page, label) {
 }
 async function fmtCat(page, name) {
 	await tapFmt(page, (await page.evaluate(() => document.querySelector(".mappa-fmt-cat").textContent.trim())));
+	// список разделов открывается не всегда к следующему кадру — ждём его
+	await page.waitForFunction((l) => [...document.querySelectorAll(".mappa-fmt-opt")].some((x) => x.textContent.trim() === l), name, { timeout: 1500 }).catch(() => {});
 	await tapFmt(page, name);
 }
 /** выбрать карточку: сначала снять выбор касанием пустого места — на iPhone «+» выбранной карточки
@@ -5056,7 +5277,7 @@ for (const [device, theme] of [
 	await page.waitForTimeout(80);
 	h = await helpState();
 	check(!h.open, "касание мимо окна жестов закрывает его");
-	eq(await page.evaluate(() => window.plugin.settings.helpSeen), "1.2", "что жесты показаны — запомнено в настройках");
+	eq(await page.evaluate(() => window.plugin.settings.helpSeen), "1.3", "что жесты показаны — запомнено в настройках");
 	check(h.btn, "в углу карты — «?»");
 	// «?» — снова, уже без «Нового»
 	await tapButton(page, "Жесты");

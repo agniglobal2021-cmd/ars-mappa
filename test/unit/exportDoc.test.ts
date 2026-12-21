@@ -208,6 +208,18 @@ describe("структуры веток в XMind (1.1)", () => {
 	});
 });
 
+describe("линия времени вниз в XMind (1.3)", () => {
+	let k = 0;
+	const newId = () => `v${++k}`;
+	it("вертикальной линией времени и обратно", () => {
+		const doc = parseList(["- Путь", "\t- Годы %%@ветки:время ось:вниз%%", "\t\t- детство", "\t\t- школа"]);
+		const sheet = mapXmindContent(doc, { newId })[0] as { rootTopic: { children: { attached: { structureClass?: string }[] } } };
+		expect(sheet.rootTopic.children.attached[0].structureClass).toBe("org.xmind.ui.timeline.vertical");
+		const r = back("Путь.xmind", mapXmind(doc, { newId }));
+		expect(serializeDoc(r.maps[0].doc)).toEqual(["- Путь", "\t- Годы %%@ветки:время ось:вниз%%", "\t\t- детство", "\t\t- школа"]);
+	});
+});
+
 describe("рыбья кость и таблица в XMind (1.2)", () => {
 	let k = 0;
 	const newId = () => `f${++k}`;

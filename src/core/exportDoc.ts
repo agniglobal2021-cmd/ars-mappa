@@ -247,7 +247,7 @@ function xmindStyle(look: Look, newId: () => string): XTopic["style"] | undefine
 function xmindStructure(n: MapNode): string | undefined {
 	switch (n.deco.kids) {
 		case "timeline":
-			return "org.xmind.ui.timeline.horizontal";
+			return n.deco.axis?.dir === "down" ? "org.xmind.ui.timeline.vertical" : "org.xmind.ui.timeline.horizontal";
 		case "fishbone":
 			return n.dir === "left" ? "org.xmind.ui.fishbone.rightHeaded" : "org.xmind.ui.fishbone.leftHeaded";
 		case "table":
