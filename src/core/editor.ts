@@ -2097,6 +2097,10 @@ export class MapEditor implements MapEditorLike {
 		else if (this.canvas.sourceOf(sel.id)) hint = sourceHint(this.canvas.sourceOf(sel.id)!);
 		else hint = "«+» — новая мысль от этой. Тяни карточку — поедет с веткой";
 		this.hintEl.textContent = hint;
+		// фокус — это выбор: ветка выбранной карточки и путь к центру ярче, остальное тише.
+		// Пока тянешь карточку или печатаешь — нет: нужно видеть всю карту, куда её положить и что вокруг
+		const calm = this.gesture.kind === "drag" || !!this.editing || this.multi.size > 0;
+		this.canvas.setFocus(sel && !sel.isRoot && !calm ? sel.id : null);
 		this.renderWhy(sel);
 		this.placeHandles();
 		this.placeSelbar();
@@ -2530,8 +2534,6 @@ export class MapEditor implements MapEditorLike {
 		this.selected = node;
 		this.queueCamera();
 		this.canvas.setSelected(node ? node.id : null);
-		// фокус — это выбор: ветка выбранной карточки и путь к центру яркие, остальное бледнее
-		this.canvas.setFocus(node && !node.isRoot ? node.id : null);
 		this.updateChrome();
 		this.queueThreads();
 	}
@@ -2987,32 +2989,17 @@ export class MapEditor implements MapEditorLike {
 		return null;
 	}
 
-	/** ветка стоит на оси линии времени или рыбьей кости — не свободная, не рукой, не пояснение */
-	private onAxis(n: MapNode): boolean {
-		if (!n.parent || n.isNote || n.free || n.pos) return false;
-		const arr = this.canvas.arrOf(n.parent.id);
-		return arr === "timeline" || arr === "fishbone";
-	}
-
-	/** палец задержался на соседе по оси: через полсекунды отпущенная карточка станет его веткой */
-	private dwell: { id: number; ready: boolean; timer: number } | null = null;
-	private lastDrag: { x: number; y: number } | null = null;
-	private holdOver(id: number | null) {
-		if (this.dwell?.id === id) return;
-		if (this.dwell) window.clearTimeout(this.dwell.timer);
-		this.dwell = null;
-		if (!id) return;
-		const d = {
-			id,
-			ready: false,
-			timer: window.setTimeout(() => {
-				if (this.dwell !== d) return;
-				d.ready = true;
-				// палец стоит — пересчитать, что будет, если отпустить
-				if (this.gesture.kind === "drag" && this.lastDrag) this.moveDrag(this.lastDrag.x, this.lastDrag.y);
-			}, 550),
-		};
-		this.dwell = d;
+	/** палец у края соседа по оси (по четверти с каждого конца вдоль оси): карточка встанет рядом, а не станет его веткой */
+	private besideMate(node: MapNode, target: MapNode, px: number, py: number): boolean {
+		const parent = node.parent;
+		if (!parent || target.parent !== parent || node.isNote || node.free || node.pos || target.free || target.pos) return false;
+		const arr = this.canvas.arrOf(parent.id);
+		if (arr !== "timeline" && arr !== "fishbone") return false;
+		const r = this.canvas.rectOf(target.id);
+		if (!r) return false;
+		const vert = !!this.canvas.axisOf(parent.id)?.vert;
+		const t = vert ? (py - r.y) / r.h : (px - r.x) / r.w;
+		return t < 0.25 || t > 0.75;
 	}
 
 	/** у линии времени и рыбьей кости (1.3): с какой стороны оси точка — первой (над, слева) или второй; null — не ось */
@@ -3021,7 +3008,14 @@ export class MapEditor implements MapEditorLike {
 		if (arr !== "timeline" && arr !== "fishbone") return null;
 		const ax = this.canvas.axisOf(parent.id);
 		if (!ax) return null;
-		return (ax.vert ? x < ax.x0 : y < ax.y) ? "first" : "second";
+		// тянешь по самой оси — только переставляешь: карточка своей ветки остаётся со своей стороны (1.4.1)
+		const g = this.gesture;
+		const off = ax.vert ? x - ax.x0 : y - ax.y;
+		if (g.kind === "drag" && g.node.parent === parent && Math.abs(off) < this.canvas.unit * 0.75) {
+			const own = this.canvas.laneOf(g.node.id);
+			if (own) return own < 0 ? "first" : "second";
+		}
+		return off < 0 ? "first" : "second";
 	}
 
 	/** записать стороны оси всем веткам такими, какими они видны: дальше переставляешь одну — остальные не перескакивают */
@@ -4344,7 +4338,6 @@ export class MapEditor implements MapEditorLike {
 	private moveDrag(clientX: number, clientY: number) {
 		const g = this.gesture;
 		if (g.kind !== "drag") return;
-		this.lastDrag = { x: clientX, y: clientY };
 		const p = this.toStage(clientX, clientY);
 		g.snap = this.snapTo(g, p.x - g.grabX, p.y - g.grabY);
 		const delta = { x: p.x - g.grabX - g.startX + g.snap.x, y: p.y - g.grabY - g.startY + g.snap.y };
@@ -4391,12 +4384,9 @@ export class MapEditor implements MapEditorLike {
 		const target = this.canvas.nodeAt(px, py, 2 / this.scale, skip);
 		// пояснение переезжает только к другой карточке
 		if (node.isNote) return target && target !== node.parent ? { kind: "child", target, side: 1, dir: null } : { kind: "none" };
-		// сосед на той же оси (1.3): поверх него — переставить или перенести на другую сторону оси, веткой — если подержать
-		const mate = !!target && this.onAxis(node) && target.parent === node.parent && this.onAxis(target);
-		if (mate) {
-			if (this.dwell?.id !== target!.id) this.holdOver(target!.id);
-		} else this.holdOver(null);
-		if (target && (!mate || this.dwell?.ready)) {
+		// на карточку — её веткой. Сосед по оси (линия времени, рыбья кость): в середину — веткой,
+		// к краю вдоль оси — встанет рядом с ним; на другую сторону оси — в пустое место за осью
+		if (target && !this.besideMate(node, target, px, py)) {
 			const tc = this.canvas.centerOf(target.id)!;
 			const side: 1 | -1 = target.isRoot ? (px < tc.x ? -1 : 1) : this.canvas.dirOf(target.id) === "left" ? -1 : 1;
 			if (target !== node.parent || target.isRoot || node.free) return { kind: "child", target, side, dir: null };
@@ -4561,7 +4551,7 @@ export class MapEditor implements MapEditorLike {
 			this.dropHint =
 				side === null
 					? this.seqOf(drop.parent)?.hint ?? "Встанет между соседями — здесь"
-					: `Встанет ${ax?.vert ? (side === "first" ? "слева от оси" : "справа от оси") : side === "first" ? "над осью" : "под осью"} — сюда${this.dwell ? ". Подержи — станет веткой соседа" : ""}`;
+					: `Встанет ${ax?.vert ? (side === "first" ? "слева от оси" : "справа от оси") : side === "first" ? "над осью" : "под осью"} — сюда`;
 			if (g.kind === "drag") this.showSlot(g.node, drop.parent, drop.x, drop.y);
 		} else if (live && g.kind === "drag" && !g.node.isNote) {
 			// тянут в пустое место древа по порядку: там карточка сама не остаётся
@@ -4642,6 +4632,7 @@ export class MapEditor implements MapEditorLike {
 		if (drop.kind === "none") {
 			this.canvas.setDrag(node.id, null);
 			this.applyTransform();
+			this.updateChrome();
 			return;
 		}
 		const snapshot = this.doc.clone();
@@ -4800,8 +4791,6 @@ export class MapEditor implements MapEditorLike {
 	}
 
 	private cleanupDrag() {
-		this.holdOver(null);
-		this.lastDrag = null;
 		this.setDrop({ kind: "none" });
 		this.showGuides(null);
 		this.autoPan = null;

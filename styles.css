@@ -1577,9 +1577,10 @@ body.ars-no-grain .mappa-grain { display: none; }
 .mappa-stage .mappa-node,
 .mappa-links path,
 .mappa-area { transition: opacity .2s ease; }
-.mappa-stage .mappa-node.is-dim { opacity: .42; }
-.mappa-links path.is-dim { opacity: .3; }
-.mappa-area.is-dim { opacity: .5; }
+/* фокус у выбранной — тихо: остальное чуть тише, но читается (1.4.1) */
+.mappa-stage .mappa-node.is-dim { opacity: .62; }
+.mappa-links path.is-dim { opacity: .45; }
+.mappa-area.is-dim { opacity: .65; }
 @media (prefers-reduced-motion: reduce) {
 	.mappa-stage .mappa-node,
 	.mappa-links path,
@@ -3409,7 +3410,7 @@ body {
 .mappa-node.is-away:is(.is-l1, .is-deep) { background-color: color-mix(in srgb, var(--mappa-card-deep) 72%, var(--mappa-page)); box-shadow: none; }
 .mappa-node.is-away :is(.mappa-check, .mappa-door, a) { pointer-events: none; }
 .mappa-node.is-away-picked { opacity: 1; outline: 2px solid var(--mappa-accent); outline-offset: 2px; }
-.mappa-stage.is-focus .mappa-node.is-away.is-dim { opacity: .34; }
+.mappa-stage.is-focus .mappa-node.is-away.is-dim { opacity: .5; }
 /* ярлычок в первой ветке другого места, строкой над текстом: откуда они. Внутри карточки — место под него
    раскладка видит, и он не ложится на соседа сверху */
 .mappa-node.is-away-first { padding-top: 1.45em !important; }

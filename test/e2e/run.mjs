@@ -884,10 +884,19 @@ for (const [device, theme] of [
 
 	// переставить на оси, как на iPad: VI — между III и IV, потом V — между II и III
 	await tapButton(page, "Готово").catch(() => {});
+	// переставить — тянуть по самой оси: карточка остаётся со своей стороны, встаёт между соседями
+	// (на карточку соседа — стала бы его веткой, 1.4.1)
+	const onAxisY = () =>
+		page.evaluate(() => {
+			const ed = window.editorApi;
+			const ax = ed.canvas.axisOf(ed.doc.root.children[0].id);
+			const vr = document.querySelector(".mappa-viewport").getBoundingClientRect();
+			return vr.top + ed.ty + ax.y * ed.scale;
+		});
 	const dragTo = async (t, between) => {
 		const a = await nodeBox(page, t);
 		const [l, r] = await Promise.all(between.map((x) => nodeBox(page, x)));
-		await slide(page, cdp, a, { x: (l.x + l.w / 2 + r.x - r.w / 2) / 2, y: a.y });
+		await slide(page, cdp, a, { x: (l.x + r.x) / 2, y: await onAxisY() });
 		await page.waitForTimeout(60);
 		await touch(cdp, "touchEnd", []);
 		await page.waitForTimeout(160);
@@ -902,10 +911,11 @@ for (const [device, theme] of [
 	// переставленные остались со своих сторон: VI — под осью, V — над; соседи не перескочили
 	eq(await lanes(), [-1, 1, -1, -1, 1, 1], "каждая — с той стороны оси, где её отпустили, соседи не перескочили");
 
-	// карточку — с другой стороны оси: тянем «I» прямо вниз, палец — на соседе под осью; отпускаем сразу
+	// карточку — с другой стороны оси: тянем «I» вниз, в пустое место сразу под осью
 	const i1 = await nodeBox(page, CC[0]);
-	const ii = await nodeBox(page, CC[1]);
-	await slide(page, cdp, i1, { x: i1.x, y: ii.y });
+	const axisY = await onAxisY();
+	const u = await page.evaluate(() => window.editorApi.canvas.unit * window.editorApi.scale);
+	await slide(page, cdp, i1, { x: i1.x - i1.w / 2 + 6, y: axisY + Math.max(u * 0.9, (axisY - (i1.y + i1.h / 2)) * 0.6) });
 	await page.waitForTimeout(120);
 	let hint = await page.evaluate(() => document.querySelector(".mappa-hint").textContent);
 	check(hint.startsWith("Встанет под осью"), `подсказка: встанет под осью (${hint})`);
@@ -917,13 +927,14 @@ for (const [device, theme] of [
 	eq(lineOf(s, "V Вселенский"), "\t\t- V Вселенский Собор (553 г.) %%@сторона:над%%", "у соседей стороны записаны, какими были");
 	eq(await attached(), [], "и теперь всё на местах");
 
-	// палец задержался на соседе — станет его веткой; отмена возвращает
+	// на соседа по оси — сразу его веткой, как на любую карточку (1.4.1); отмена возвращает
 	const vi = await nodeBox(page, CC[5]);
 	const iii = await nodeBox(page, CC[2]);
 	await slide(page, cdp, vi, iii);
-	await page.waitForTimeout(800);
+	await page.waitForTimeout(120);
 	hint = await page.evaluate(() => document.querySelector(".mappa-hint").textContent);
-	check(hint.startsWith("Станет веткой «III"), `подержал на «III» — станет её веткой (${hint})`);
+	check(hint.startsWith("Станет веткой «III"), `на «III» — станет её веткой (${hint})`);
+	eq(await page.evaluate(() => document.querySelectorAll(".mappa-node.is-dim").length), 0, "пока тянешь — карта не бледнеет: видно, куда положить");
 	await touch(cdp, "touchEnd", []);
 	await page.waitForTimeout(160);
 	s = await state(page);
@@ -1046,8 +1057,14 @@ for (const [device, theme] of [
 	await page.waitForTimeout(250);
 	await closeUp(CC[3]);
 	const four = await nodeBox(page, CC[3]);
-	// палец — левее оси: от правой ветки до оси — короткая линия
-	await slide(page, cdp, four, { x: four.x - four.w / 2 - 34, y: four.y });
+	// палец — левее оси, дальше, чем на самой оси (там карточка только переставлялась бы)
+	const axisX = await page.evaluate(() => {
+		const ed = window.editorApi;
+		const ax = ed.canvas.axisOf(ed.doc.root.children[0].id);
+		const vr = document.querySelector(".mappa-viewport").getBoundingClientRect();
+		return { x: vr.left + ed.tx + ax.x0 * ed.scale, u: ed.canvas.unit * ed.scale };
+	});
+	await slide(page, cdp, four, { x: axisX.x - axisX.u * 1.3, y: four.y });
 	await page.waitForTimeout(120);
 	hint = await page.evaluate(() => document.querySelector(".mappa-hint").textContent);
 	check(hint.startsWith("Встанет слева от оси"), `подсказка: встанет слева от оси (${hint})`);
@@ -2453,7 +2470,7 @@ for (const [device, theme] of [
 		});
 	let f = await dim();
 	eq(f.bright, ["Путь воина", "Тело", "держать дистанцию", "длинный меч", "сабля", "фехтование"], "выбор: яркие выбранная ветка и путь к центру");
-	check(f.dimLines > 0 && Math.abs(Number(f.opacity) - 0.42) < 0.03, `остальное бледнее, но читается (${JSON.stringify(f)})`);
+	check(f.dimLines > 0 && Math.abs(Number(f.opacity) - 0.62) < 0.03, `остальное чуть тише, но читается (1.4.1: 0,62) (${JSON.stringify(f)})`);
 	await page.screenshot({ path: path.join(out, `16-focus-${device}-${theme}.png`) });
 	// касание бледной карточки — фокус на ней
 	await pick(page, "Дух");
