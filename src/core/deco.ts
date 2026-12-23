@@ -24,6 +24,7 @@
 //   область:охра«Подпись»  — цветной фон под веткой с подписью
 //   ширина:360 высота:240  — размер, заданный уголком (в точках карты); без них размер сам
 //   окно:свёрнуто          — окно заметки свёрнуто до шапки (0.7.2)
+//   отовсюду               — у мысли видны и ветки из других её мест: подлинника и двойников (1.4)
 // Схема (0.7.0, см. schema.ts):
 //   тип:Сефира             — тип узла: с ним приходят поля (блок %%типы)
 //   связь:путь, связь      — пункт — связь (ссылка на узел) этого типа или без типа (блок %%связи)
@@ -177,6 +178,8 @@ export interface Deco extends Look {
 	axis?: AxisOpts;
 	/** ветка на оси: с какой стороны — первой (над, слева) или второй (под, справа) — `сторона:над` (1.3) */
 	lane?: Lane;
+	/** у мысли, что стоит в нескольких местах (подлинник и двойники): видны и ветки из других мест — `отовсюду` (1.4) */
+	everywhere?: boolean;
 	// ── схема (0.7.0) ──
 	/** тип узла схемы: `тип:Сефира` */
 	ntype?: string;
@@ -283,6 +286,7 @@ function readToken(tok: string, d: Deco): boolean {
 	if (lower === "курсив") return (d.italic = true);
 	if (lower === "пояснение") return !!(d.note = "open");
 	if (lower === "область") return !!(d.area = d.area ?? {});
+	if (lower === "отовсюду") return (d.everywhere = true);
 	if (lower === "связь") {
 		d.rel = "";
 		return true;
@@ -532,6 +536,7 @@ export function decoTokens(d: Deco): string[] {
 		if (w.length) out.push(`ось:${w.join(",")}`);
 	}
 	if (d.lane) out.push(`сторона:${d.lane === "first" ? "над" : "под"}`);
+	if (d.everywhere) out.push("отовсюду");
 	out.push(...schemaTokens(d));
 	if (d.unknown) out.push(...d.unknown);
 	return out;

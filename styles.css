@@ -3401,3 +3401,81 @@ body {
 	outline: 2px dashed var(--mappa-accent);
 	outline-offset: 2px;
 }
+
+/* ───────────── одна мысль — много мест (1.4) ───────────── */
+
+/* ветки другого места: те же карточки, но пунктиром и чуть тише — они не отсюда, правятся там */
+.mappa-node.is-away { border-style: dashed !important; opacity: .84; }
+.mappa-node.is-away:is(.is-l1, .is-deep) { background-color: color-mix(in srgb, var(--mappa-card-deep) 72%, var(--mappa-page)); box-shadow: none; }
+.mappa-node.is-away :is(.mappa-check, .mappa-door, a) { pointer-events: none; }
+.mappa-node.is-away-picked { opacity: 1; outline: 2px solid var(--mappa-accent); outline-offset: 2px; }
+.mappa-stage.is-focus .mappa-node.is-away.is-dim { opacity: .34; }
+/* ярлычок в первой ветке другого места, строкой над текстом: откуда они. Внутри карточки — место под него
+   раскладка видит, и он не ложится на соседа сверху */
+.mappa-node.is-away-first { padding-top: 1.45em !important; }
+.mappa-away-tag {
+	position: absolute;
+	left: .65em;
+	right: .65em;
+	top: .3em;
+	font-family: var(--font-interface);
+	font-size: 10px;
+	font-weight: 600;
+	font-style: normal;
+	line-height: 1.2;
+	letter-spacing: .02em;
+	color: var(--mappa-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	pointer-events: none;
+}
+.mappa-node.is-away[data-side="left"] > .mappa-away-tag { text-align: right; }
+/* значок мест: два круга и число — эта мысль стоит ещё где-то; касание — «Где ещё» */
+.mappa-places {
+	flex: none;
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	height: 17px;
+	padding: 0 5px 0 4px;
+	box-sizing: border-box;
+	font-family: var(--font-interface);
+	font-size: 11px;
+	font-weight: 700;
+	line-height: 1;
+	font-style: normal;
+	font-variant-numeric: tabular-nums;
+	color: var(--mappa-branch, var(--mappa-ink));
+	background-color: var(--mappa-page);
+	border: 1px solid color-mix(in srgb, var(--mappa-branch, var(--mappa-ink)) 60%, transparent);
+	border-radius: 9px;
+	cursor: pointer;
+}
+.mappa-places::before { content: ""; position: absolute; inset: -9px -8px; }
+.mappa-places-icon { fill: none; }
+.mappa-figure .mappa-places, .mappa-thumb .mappa-places { pointer-events: none; }
+/* лист «Где ещё»: место — путь и роль */
+.mappa-btn.mappa-place-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; height: auto; min-height: 44px; padding-top: 6px; padding-bottom: 6px; white-space: normal; }
+.mappa-place-label { font-weight: 600; line-height: 1.25; }
+.mappa-place-sub { font-size: .8em; color: var(--mappa-muted); }
+.mappa-place-row.is-here { opacity: .6; }
+.mappa-place-row.is-original .mappa-place-sub { color: var(--mappa-branch, var(--mappa-accent)); }
+.mappa-btn.mappa-places-everywhere.is-on { box-shadow: inset 0 0 0 2px var(--mappa-accent); }
+.mappa-places-around:empty { display: none; }
+/* «Такая мысль уже есть»: сделать двойником или «✕» — над подсказкой */
+.mappa-offer {
+	position: absolute;
+	left: 50%;
+	bottom: 40px;
+	transform: translateX(-50%);
+	display: flex;
+	gap: 6px;
+	max-width: calc(100% - 24px);
+	z-index: 4;
+}
+.mappa-offer .mappa-offer-yes { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mappa-offer .mappa-offer-no { flex: none; min-width: 44px; }
+.mappa-editor.has-sheet .mappa-offer { display: none; }
+.mappa-editor.is-typing .mappa-offer { bottom: 8px; }

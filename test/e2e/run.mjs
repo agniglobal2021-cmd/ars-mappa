@@ -5156,8 +5156,8 @@ for (const [device, theme] of [
 	await page.waitForTimeout(150);
 	eq(
 		await page.evaluate(() => ({ title: document.querySelector(".mappa-sheet-title")?.textContent, label: document.querySelector(".mappa-sheet-label")?.textContent, items: [...document.querySelectorAll(".mappa-sheet-attach .mappa-btn")].map((b) => b.textContent) })),
-		{ title: "Связать · Тело", label: "С «Звёзды»", items: ["Двойником", "Нитью"] },
-		"«Связать…»: выбрали мысль — «Двойником» или «Нитью»",
+		{ title: "Связать · Тело", label: "С «Звёзды»", items: ["Двойником", "Нитью", "Это она же"] },
+		"«Связать…»: выбрали мысль — «Двойником», «Нитью» или «Это она же» (1.4)",
 	);
 	await page.screenshot({ path: path.join(out, `30-link-${device}-${theme}.png`) });
 	await tapText(page, ".mappa-sheet .mappa-btn", "Нитью");
@@ -5277,7 +5277,7 @@ for (const [device, theme] of [
 	await page.waitForTimeout(80);
 	h = await helpState();
 	check(!h.open, "касание мимо окна жестов закрывает его");
-	eq(await page.evaluate(() => window.plugin.settings.helpSeen), "1.3", "что жесты показаны — запомнено в настройках");
+	eq(await page.evaluate(() => window.plugin.settings.helpSeen), "1.4", "что жесты показаны — запомнено в настройках");
 	check(h.btn, "в углу карты — «?»");
 	// «?» — снова, уже без «Нового»
 	await tapButton(page, "Жесты");

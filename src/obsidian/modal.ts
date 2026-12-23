@@ -117,6 +117,20 @@ export class VaultStore implements SessionStore<MapTarget> {
 		return this.plugin.pickNodeLink(from.file, node, doc);
 	}
 
+	// ── одна мысль — много мест (1.4) ──
+
+	places(from: MapTarget, doc: MapDoc) {
+		return this.plugin.placer.places(from, doc);
+	}
+
+	around(from: MapTarget, node: MapNode, doc: MapDoc) {
+		return this.plugin.placer.around(from, node, doc);
+	}
+
+	sameThought(from: MapTarget, text: string, node: MapNode, doc: MapDoc) {
+		return this.plugin.placer.sameThought(from, text, node, doc);
+	}
+
 	lastParent(ref: MapTarget): MapTarget | null {
 		return ref.file ? this.plugin.lastParent(ref.file, ref.index) : null;
 	}

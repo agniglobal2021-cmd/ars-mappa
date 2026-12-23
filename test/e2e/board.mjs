@@ -561,7 +561,7 @@ if (run("B3") && (!combo || combo === "ipad-light")) {
 	await page.goto(appUrl);
 	await page.evaluate(() => (document.body.className = "theme-light is-mobile is-tablet"));
 	// 0.8 подсказку уже видели, доску — ещё нет
-	await page.evaluate((v) => window.boot(v, { helpSeen: "1.3" }), { ...VAULT, [BOARD]: "%% доска %%\n- Как я учусь %%@0,0%%\n- ![[Путь воина]] %%@420,0%%\n" });
+	await page.evaluate((v) => window.boot(v, { helpSeen: "1.4" }), { ...VAULT, [BOARD]: "%% доска %%\n- Как я учусь %%@0,0%%\n- ![[Путь воина]] %%@420,0%%\n" });
 	await page.evaluate(async (p) => window.plugin.openMapTab(window.app.vault.getAbstractFileByPath(p)), BOARD);
 	await page.waitForSelector(".mappa-map-view .mappa-sch-editor.is-board", { timeout: 3000 });
 	await page.waitForTimeout(400);

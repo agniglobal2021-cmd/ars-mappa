@@ -30,6 +30,8 @@ export class MapIndex extends Events {
 	private entranceCache: Map<string, { map: IndexedMap; at: number[] }[]> | null = null;
 	/** id узла → где он (обычно одно место; два — id скопировали вместе со строкой) */
 	private idCache: Map<string, NodeHit[]> | null = null;
+	/** id подлинника → его двойники во всех картах (1.4) */
+	private echoCache: Map<string, { map: IndexedMap; path: number[]; chain: string[] }[]> | null = null;
 	private resolveReady!: () => void;
 	readonly ready: Promise<void>;
 	/** указатель уже прочитал всё хранилище */
@@ -117,6 +119,7 @@ export class MapIndex extends Events {
 	private changed() {
 		this.entranceCache = null;
 		this.idCache = null;
+		this.echoCache = null;
 		if (this.changeTimer !== null) window.clearTimeout(this.changeTimer);
 		this.changeTimer = window.setTimeout(() => {
 			this.changeTimer = null;
@@ -205,6 +208,27 @@ export class MapIndex extends Events {
 		const hits = this.ids().get(bid);
 		if (!hits?.length) return null;
 		return (preferPath && hits.find((h) => h.map.path === preferPath)) || hits[0];
+	}
+
+	/** все узлы с этим id (обычно один) */
+	nodesWithId(bid: string): NodeHit[] {
+		return this.ids().get(bid) ?? [];
+	}
+
+	/** двойники мысли с этим id во всех картах (1.4) */
+	echoesOf(bid: string): { map: IndexedMap; path: number[]; chain: string[] }[] {
+		if (!this.echoCache) {
+			const cache = new Map<string, { map: IndexedMap; path: number[]; chain: string[] }[]>();
+			for (const m of this.all()) {
+				for (const e of m.echoes ?? []) {
+					const list = cache.get(e.id) ?? [];
+					list.push({ map: m, path: e.path, chain: e.chain });
+					cache.set(e.id, list);
+				}
+			}
+			this.echoCache = cache;
+		}
+		return this.echoCache.get(bid) ?? [];
 	}
 
 	/** id уже занят где-то в хранилище */

@@ -7,6 +7,7 @@ import { glyph } from "./icons";
 import { InlineContext, renderInline, wikilinksOf } from "./inline";
 import { BACK, LNode, LayoutResult, colIndent, layoutMap, topGap } from "./layout";
 import { DocKind, MapDoc, MapNode, kindName } from "./model";
+import { AwayGroup, awayCount } from "./places";
 import { SOURCE_STYLE, SourceInfo, SourceLink, fallbackInfo, fillSourceEl, soleSource } from "./source";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -37,6 +38,12 @@ export interface CanvasOptions extends InlineContext {
 	echoOf?: (target: string, id: string) => string | null;
 	/** источник (0.12): что за ссылкой мысли — книга, место в книге, сайт; null — не источник */
 	sourceOf?: (link: SourceLink) => SourceInfo | null;
+	/** карточки строятся заново: сейчас (до первой карточки) — узнать, где ещё стоят мысли карты (1.4) */
+	beforeBuild?: () => void;
+	/** ветки других мест этой мысли: под двойником — ветки подлинника, с пометкой `отовсюду` — отовсюду (1.4) */
+	awayOf?: (node: MapNode) => AwayGroup[] | null;
+	/** во скольких местах стоит мысль (с этим); меньше двух — значка нет (1.4) */
+	placesOf?: (node: MapNode) => number;
 	/** карточки построены заново (для слоя нитей) */
 	onBuilt?: () => void;
 	/** карточки встали на места */
@@ -114,6 +121,24 @@ export function doorIcon(d: Document, size = 11): SVGSVGElement {
 		const p = d.createElementNS(SVG_NS, "path");
 		p.setAttribute("d", dd);
 		svg.appendChild(p);
+	}
+	return svg;
+}
+
+/** значок мест (1.4): два пересекающихся круга — одна мысль стоит в нескольких местах */
+export function placesIcon(d: Document, size = 12): SVGSVGElement {
+	const svg = d.createElementNS(SVG_NS, "svg") as SVGSVGElement;
+	svg.setAttribute("viewBox", "0 0 16 12");
+	svg.setAttribute("width", String(size));
+	svg.setAttribute("height", String(Math.round((size * 12) / 16)));
+	svg.setAttribute("aria-hidden", "true");
+	svg.classList.add("mappa-door-icon", "mappa-places-icon");
+	for (const cx of [5.5, 10.5]) {
+		const c = d.createElementNS(SVG_NS, "circle");
+		c.setAttribute("cx", String(cx));
+		c.setAttribute("cy", "6");
+		c.setAttribute("r", "4.25");
+		svg.appendChild(c);
 	}
 	return svg;
 }
@@ -289,6 +314,11 @@ interface Entry {
 	src?: string;
 	/** мысль-источник (0.12): что за её ссылкой; null — обычная мысль, undefined — ещё не смотрели */
 	source?: SourceInfo | null;
+	/** под этой карточкой — ветки других мест той же мысли (1.4) */
+	away?: AwayGroup[];
+	/** эта карточка — копия ветки другого места (1.4): только смотреть, касание — туда.
+	 *  host — карточка открытой карты, под которой висит; first — первая в своей группе (у неё ярлычок «откуда») */
+	from?: { group: AwayGroup; host: number; first: boolean };
 }
 
 /** источник мысли (0.12): что за ссылкой, если весь текст — ссылка на книгу, место в книге или сайт */
@@ -520,16 +550,23 @@ export class MapCanvas {
 	}
 
 	/** карточка одной мысли: элемент, запись раскладки; next — что наследуют её ветки */
-	private makeEntry(node: MapNode, inherited: Inherited, over?: Partial<LNode>, peek?: { fade: number }): { entry: Entry; next: Inherited } {
+	private makeEntry(
+		node: MapNode,
+		inherited: Inherited,
+		over?: Partial<LNode>,
+		peek?: { fade: number },
+		more?: { away?: AwayGroup[] | null; from?: Entry["from"] },
+	): { entry: Entry; next: Inherited } {
 		const el = this.stage.ownerDocument.createElement("div");
 		this.stage.appendChild(el);
-		const look = this.lookOf(node, !!peek);
+		const look = more?.from ? resolveLook(node.deco, more.from.group.styles) : this.lookOf(node, !!peek);
 		// цвет и узор линии — у ветки и всего, что на ней, пока глубже не задали свои.
 		// Цвет карточки первого уровня красит и её ветку: красная карточка на охристой ветке пестрит
 		const own = look.lineColor && look.lineColor !== "branch" ? toneVar(look.lineColor) : "";
 		const firstTone = node.depth === 1 && look.color && !node.isNote ? toneVar(look.color) : "";
 		const branch = own || firstTone || inherited.branch || branchColor(node);
-		const line = { pattern: look.linePattern ?? inherited.line.pattern, width: look.lineWidth ?? inherited.line.width };
+		// к веткам другого места — пунктир: они не отсюда
+		const line = more?.from ? { pattern: "dash" as const, width: inherited.line.width } : { pattern: look.linePattern ?? inherited.line.pattern, width: look.lineWidth ?? inherited.line.width };
 		const fork = look.fork ?? inherited.fork;
 		const ln: LNode = {
 			id: node.id,
@@ -553,6 +590,8 @@ export class MapCanvas {
 			...over,
 		};
 		const entry: Entry = { node, el, ln, branch: node.isRoot ? "var(--mappa-ink)" : branch, line, fork, peek };
+		if (more?.away?.length) entry.away = more.away;
+		if (more?.from) entry.from = more.from;
 		this.entries.set(node.id, entry);
 		if (this.multiIds.has(node.id)) el.classList.add("is-multi");
 		this.fill(el, node);
@@ -563,13 +602,29 @@ export class MapCanvas {
 	/** построить карточки по документу и разложить */
 	private build(doc: MapDoc, peekReq: { doorId: number; doc: MapDoc } | null): boolean {
 		this.styles = effectiveStyles(doc.styles);
+		this.opts.beforeBuild?.();
 		const make = (node: MapNode, inherited: Inherited): LNode => {
-			const { entry, next } = this.makeEntry(node, inherited);
+			const away = node.isNote ? null : this.opts.awayOf?.(node) ?? null;
+			const { entry, next } = this.makeEntry(node, inherited, undefined, undefined, { away });
 			const ln = entry.ln;
 			// пояснения висят под карточкой; свёрнутые — значком «i»
 			const notes = node.children.filter((c) => c.isNote && c.deco.note !== "folded");
 			if (notes.length) ln.notes = notes.map((c) => make(c, next));
-			if (!node.collapsed) ln.children = node.children.filter((c) => !c.isNote).map((c) => make(c, next));
+			if (!node.collapsed) {
+				ln.children = node.children.filter((c) => !c.isNote).map((c) => make(c, next));
+				// ветки других мест этой мысли — после своих (1.4)
+				for (const g of entry.away ?? []) g.nodes.forEach((r, i) => ln.children.push(makeAway(r, next, g, node.id, i === 0, ln.depth + 1)));
+			}
+			return ln;
+		};
+		// копия ветки другого места: своя раскладка ниже, место на том холсте ничего не значит
+		const makeAway = (node: MapNode, inherited: Inherited, group: AwayGroup, host: number, first: boolean, depth: number): LNode => {
+			const over: Partial<LNode> = { depth, free: false, flag: null, ...(first ? { pos: null } : {}) };
+			const { entry, next } = this.makeEntry(node, inherited, over, undefined, { from: { group, host, first } });
+			const ln = entry.ln;
+			const notes = node.children.filter((c) => c.isNote && c.deco.note !== "folded");
+			if (notes.length) ln.notes = notes.map((c) => makeAway(c, next, group, host, false, depth + 1));
+			if (!node.collapsed) ln.children = node.children.filter((c) => !c.isNote).map((c) => makeAway(c, next, group, host, false, depth + 1));
 			return ln;
 		};
 		this.rootLn = make(doc.root, { branch: "", line: {}, fork: "curve" });
@@ -714,6 +769,7 @@ export class MapCanvas {
 	/** как выглядит мысль: стиль и своё оформление. Источник без своего стиля — в стиле «Источник» (0.12) */
 	lookOf(node: MapNode, peek = !!this.entries.get(node.id)?.peek): Look {
 		const e = this.entries.get(node.id);
+		if (e?.from) return resolveLook(node.deco, e.from.group.styles);
 		const source = e && e.node === node && e.source !== undefined ? e.source : sourceOfNode(node, this.opts.sourceOf);
 		const deco = source && !node.deco.style ? { ...node.deco, style: SOURCE_STYLE } : node.deco;
 		// у приоткрытого древа свои стили — те, что в его заметке
@@ -721,11 +777,17 @@ export class MapCanvas {
 	}
 
 	private fill(el: HTMLElement, node: MapNode) {
-		const depth = node.depth;
+		const entry = this.entries.get(node.id);
+		// копия ветки другого места — по глубине здесь, а не там
+		const depth = entry?.from ? entry.ln.depth : node.depth;
 		el.className = "mappa-node " + (depth === 0 ? "is-root" : depth === 1 ? "is-l1" : "is-deep");
 		el.dataset.id = String(node.id);
 		el.dataset.depth = String(depth);
-		const entry = this.entries.get(node.id);
+		const awayN = awayCount(entry?.away);
+		if (entry?.from) {
+			el.classList.add("is-away");
+			if (entry.from.first) el.classList.add("is-away-first");
+		}
 		// источник (0.12): что за ссылкой мысли — до вида, вид от него зависит
 		const source = sourceOfNode(node, this.opts.sourceOf);
 		if (entry) entry.source = source;
@@ -736,8 +798,9 @@ export class MapCanvas {
 		if (depth === 0 && this.doc?.virtual) el.classList.add("is-virtual");
 		if (node.task !== null) el.classList.add("is-task");
 		if (node.task !== null && node.task !== " ") el.classList.add("is-done");
-		if (node.children.length) el.classList.add("has-children");
-		if (node.collapsed && node.children.length) el.classList.add("is-collapsed");
+		if (node.children.length || awayN) el.classList.add("has-children");
+		if (node.collapsed && (node.children.length || awayN)) el.classList.add("is-collapsed");
+		if (awayN) el.classList.add("has-away");
 		if (node.pos) el.classList.add("is-placed");
 		if (node.id === this.selectedId) el.classList.add("is-selected");
 		while (el.firstChild) el.removeChild(el.firstChild);
@@ -831,6 +894,29 @@ export class MapCanvas {
 			b.title = label;
 			el.appendChild(b);
 		}
+		// где ещё стоит эта мысль (1.4): значок с числом мест — касание открывает лист «Где ещё»
+		const places = !entry?.from && depth > 0 && !node.isNote ? this.opts.placesOf?.(node) ?? 0 : 0;
+		if (places > 1) {
+			const b = d.createElement("span");
+			b.className = "mappa-places";
+			b.appendChild(placesIcon(d));
+			b.appendChild(d.createTextNode(String(places)));
+			const label = `Эта мысль стоит в ${places} местах — где ещё`;
+			b.setAttribute("aria-label", label);
+			b.title = label;
+			el.appendChild(b);
+			el.classList.add("has-places");
+		}
+		// ярлычок в первой ветке другого места: откуда они. Карточка не уже ярлычка (до 16em) — откуда, видно целиком
+		el.style.removeProperty("min-width");
+		if (entry?.from?.first) {
+			const tag = d.createElement("span");
+			tag.className = "mappa-away-tag";
+			tag.textContent = entry.from.group.tag;
+			tag.title = `Ветка из другого места: ${entry.from.group.tag}`;
+			el.appendChild(tag);
+			el.style.minWidth = `${Math.min(16, entry.from.group.tag.length * 0.46 + 1.4).toFixed(1)}em`;
+		}
 		delete el.dataset.door;
 		const door = depth > 0 && !node.isNote ? doorOfNode(node.text, this.opts.doorOf) : null;
 		if (door) {
@@ -846,10 +932,11 @@ export class MapCanvas {
 			el.appendChild(b);
 		}
 		const branches = node.children.filter((c) => !c.isNote);
-		if (depth > 0 && branches.length && (this.opts.interactive || node.collapsed)) {
+		// у копий чужих веток свёртки нет: сворачивается всё вместе — у карточки, под которой они висят
+		if (depth > 0 && !entry?.from && (branches.length || awayN) && (this.opts.interactive || node.collapsed)) {
 			const f = d.createElement("span");
 			f.className = "mappa-fold";
-			f.textContent = node.collapsed ? `+${node.countDescendants()}` : "−";
+			f.textContent = node.collapsed ? `+${node.countDescendants() + awayN}` : "−";
 			f.setAttribute("aria-label", node.collapsed ? "Развернуть ветку" : "Свернуть ветку");
 			el.appendChild(f);
 		}
@@ -1809,6 +1896,8 @@ export class MapCanvas {
 				n.children.forEach(walk);
 			};
 			walk(f);
+			// ветки других мест — вместе с карточкой, под которой висят
+			for (const e of this.entries.values()) if (e.from && set.has(e.from.host)) set.add(e.node.id);
 			keep = set;
 		}
 		this.stage.classList.toggle("is-focus", !!keep);
@@ -1919,7 +2008,7 @@ export class MapCanvas {
 		let best: MapNode | null = null;
 		let bestDist = Infinity;
 		for (const e of this.entries.values()) {
-			if (e.peek || skip?.(e.node)) continue;
+			if (e.peek || e.from || skip?.(e.node)) continue;
 			const { x: nx, y: ny, w, h } = e.ln;
 			if (x < nx - slop || x > nx + w + slop || y < ny - slop || y > ny + h + slop) continue;
 			const dx = Math.max(nx - x, 0, x - (nx + w));
@@ -1940,8 +2029,14 @@ export class MapCanvas {
 		void fonts.ready.then(cb);
 	}
 
+	/** копия ветки другого места (1.4): её группа и сама копия; null — карточка не такая */
+	awayAt(id: number): { group: AwayGroup; node: MapNode; host: number } | null {
+		const e = this.entries.get(id);
+		return e?.from ? { group: e.from.group, node: e.node, host: e.from.host } : null;
+	}
+
 	visibleNodes(): MapNode[] {
-		return [...this.entries.values()].filter((e) => !e.peek).map((e) => e.node);
+		return [...this.entries.values()].filter((e) => !e.peek && !e.from).map((e) => e.node);
 	}
 }
 

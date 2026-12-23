@@ -8,8 +8,10 @@ import { ExportFile } from "./exportDoc";
 import { GraftResult } from "./graft";
 import { plainText } from "./inline";
 import { MapDoc, MapNode, isPlaced } from "./model";
+import { AroundRow, Place, PlaceOf, SameThought } from "./places";
 import { serializeDoc } from "./parse";
 import { DoorInfo, EmbedInfo } from "./render";
+import { StyleDef } from "./deco";
 import { SchemaEditor } from "./schemaEditor";
 import { SourceInfo, SourceLink } from "./source";
 import { ThreadMode } from "./threads";
@@ -61,6 +63,13 @@ export interface SessionStore<R> {
 	threadMode?(): ThreadMode;
 	setThreadMode?(mode: ThreadMode): void;
 	pickNodeLink?(from: R, node: MapNode, doc: MapDoc): Promise<{ linktext: string; id: string; label: string } | null>;
+	// ── одна мысль — много мест (1.4) ──
+	/** мысли открытой карты, что стоят в нескольких местах, — все их места; styles — свои стили карт этих мест */
+	places?(from: R, doc: MapDoc): Map<MapNode, (PlaceOf<R> & { styles: StyleDef[] })[]>;
+	/** нити мысли туда и сюда, заметки со ссылкой на неё; go — куда перейти (карта и узел или заметка) */
+	around?(from: R, node: MapNode, doc: MapDoc): Promise<(Omit<AroundRow, "go"> & { ref?: R; path?: number[]; href?: string })[]>;
+	/** «Такая мысль уже есть»: такая же мысль в другом месте */
+	sameThought?(from: R, text: string, node: MapNode, doc: MapDoc): SameThought | null;
 	/** «Выше» помнит, откуда пришли в это древо в прошлый раз (0.6.4) */
 	lastParent?(ref: R): R | null;
 	rememberParent?(ref: R, parent: R): void;
@@ -366,6 +375,30 @@ export class MapSession<R> {
 			threadMode: store.threadMode ? () => store.threadMode!() : undefined,
 			setThreadMode: store.setThreadMode ? (m) => store.setThreadMode!(m) : undefined,
 			pickNodeLink: store.pickNodeLink ? (node, d) => store.pickNodeLink!(ref, node, d) : undefined,
+			placesOf: store.places
+				? (d) => {
+						const out = new Map<MapNode, Place[]>();
+						for (const [n, list] of store.places!(ref, d)) {
+							out.set(
+								n,
+								list.map((p) => ({ ...p, go: p.same ? undefined : (path: number[] | null) => void this.jump(p.ref, path ?? p.path) })),
+							);
+						}
+						return out;
+					}
+				: undefined,
+			aroundOf: store.around
+				? async (node, d) =>
+						(await store.around!(ref, node, d)).map((r) => ({
+							label: r.label,
+							kind: r.kind,
+							go: () => {
+								if (r.href) return this.host.onOpenLink(r.href, true, ref);
+								if (r.ref && r.path) void this.jump(r.ref, r.path);
+							},
+						}))
+				: undefined,
+			sameThought: store.sameThought ? (text, node, d) => store.sameThought!(ref, text, node, d) : undefined,
 			canUp: () => this.canUp(),
 			onUp: () => void this.up(),
 			onHome: this.host.onHome

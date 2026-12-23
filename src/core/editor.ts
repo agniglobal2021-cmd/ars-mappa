@@ -15,12 +15,13 @@ import { mapImage } from "./exportImage";
 import { ExportSheet } from "./exportMenu";
 import { ShowControls, View, flyView, frameView, mapShowOrder } from "./show";
 import { FormatPanel } from "./formatPanel";
-import { GestureHelp, MAP_GESTURES, NEWS_13, helpButton } from "./gestures";
+import { GestureHelp, MAP_GESTURES, NEWS_14, helpButton } from "./gestures";
 import { GraftResult, graftAt } from "./graft";
 import { plainText } from "./inline";
 import { BACK, colIndent, gapRow, gapV, gapX, gapY } from "./layout";
 import { MapDoc, MapNode, editText, sameExtra, splitNote } from "./model";
 import { PeekView, Pt } from "./peek";
+import { AroundRow, AwayGroup, Place, SameThought, awayGroup, isTwin, placesSignature, shownPlaces, thoughtKey, whereOf, worthMatching } from "./places";
 import { DoorInfo, EmbedInfo, MapCanvas, Rect, doorIcon, soleEmbed } from "./render";
 import { BarItem, Box, SelBar } from "./selbar";
 import { SourceInfo, SourceLink, soleSource, sourceHint, sourceOpenLabel } from "./source";
@@ -112,6 +113,13 @@ export interface EditorHost {
 	setThreadMode?(mode: ThreadMode): void;
 	/** «Связать…»: выбрать мысль любой карты; текст ссылки на неё отсюда, id и подпись */
 	pickNodeLink?(node: MapNode, doc: MapDoc): Promise<{ linktext: string; id: string; label: string } | null>;
+	// ── одна мысль — много мест (1.4) ──
+	/** мысли этой карты, что стоят в нескольких местах (подлинник и двойники, здесь и в других картах), — все их места */
+	placesOf?(doc: MapDoc): Map<MapNode, Place[]>;
+	/** лист «Где ещё»: нити мысли туда и сюда, заметки со ссылкой на неё */
+	aroundOf?(node: MapNode, doc: MapDoc): Promise<AroundRow[]>;
+	/** «Такая мысль уже есть»: мысль с тем же текстом в другом месте (не двойник и не эта) */
+	sameThought?(text: string, node: MapNode, doc: MapDoc): SameThought | null;
 	// ── «Влить» (0.6.2): древо за дверью становится частью этой карты ──
 	/** почему древо за дверью влить нельзя (одной фразой); null — можно */
 	mergeCheck?(target: string, node: MapNode, doc: MapDoc): string | null;
@@ -272,7 +280,7 @@ const HISTORY_LIMIT = 100;
 /** помощники кнопок — в dom.ts; отсюда их по-прежнему берут схема и другие */
 export { bindTap, el };
 
-type SheetMode = "menu" | "merge" | "note" | "link";
+type SheetMode = "menu" | "merge" | "note" | "link" | "places";
 
 export class MapEditor implements MapEditorLike {
 	readonly el: HTMLElement;
@@ -401,6 +409,9 @@ export class MapEditor implements MapEditorLike {
 			fillWindow: host.fillWindow ? (b, t) => host.fillWindow!(b, t) : undefined,
 			echoOf: host.echoOf ? (t, id) => host.echoOf!(t, id) : undefined,
 			sourceOf: host.sourceOf ? (l) => host.sourceOf!(l) : undefined,
+			beforeBuild: host.placesOf ? () => this.computePlaces() : undefined,
+			awayOf: host.placesOf ? (n) => this.awayOf(n) : undefined,
+			placesOf: host.placesOf ? (n) => this.placeMap?.get(n)?.length ?? 0 : undefined,
 			onBuilt: () => {
 				this.threadsDirty = true;
 				this.queueThreads();
@@ -572,7 +583,7 @@ export class MapEditor implements MapEditorLike {
 			this.holdCamera();
 		});
 		// в первый раз после обновления — жесты и что нового; новую карту не перебиваем: там сразу печатают
-		if (!this.opts.editRoot && this.host.helpOnce?.()) this.help.show(NEWS_13);
+		if (!this.opts.editRoot && this.host.helpOnce?.()) this.help.show(NEWS_14);
 	}
 
 	/** «?»: жесты поверх карты (печать и лист — закрыть, чтобы окно было одно) */
@@ -1166,7 +1177,7 @@ export class MapEditor implements MapEditorLike {
 	openSheet(mode: SheetMode, node: MapNode | null = this.selected) {
 		if (!node || !this.doc.find(node.id)) return;
 		// прикрепить, связать, влить — только у узлов, к которым можно привязывать; «⋯» есть у всех
-		if (mode !== "menu" && !this.canBind(node)) return;
+		if (mode !== "menu" && mode !== "places" && !this.canBind(node)) return;
 		if (this.editing) this.commitEdit();
 		if (this.format?.visible) this.toggleFormat();
 		this.sheetFor = { node, mode };
@@ -1207,7 +1218,8 @@ export class MapEditor implements MapEditorLike {
 			bindTap(back, () => this.openSheet("menu", node));
 			head.appendChild(back);
 		}
-		const titles: Record<SheetMode, string> = { menu: label, merge: `Влить древо · ${label}`, note: `Новая заметка · ${label}`, link: `Связать · ${label}` };
+		const shown = this.canvas.elementOf(node.id)?.querySelector(":scope > .mappa-text")?.textContent?.trim() || label;
+		const titles: Record<SheetMode, string> = { menu: label, merge: `Влить древо · ${label}`, note: `Новая заметка · ${label}`, link: `Связать · ${label}`, places: `Где ещё · ${shown}` };
 		head.appendChild(el(d, "div", "mappa-sheet-title", titles[st.mode]));
 		const close = el(d, "button", "mappa-btn mappa-sheet-close", "✕");
 		close.type = "button";
@@ -1220,6 +1232,7 @@ export class MapEditor implements MapEditorLike {
 		if (st.mode === "merge") return this.renderMergePane(box, node);
 		if (st.mode === "note") return this.renderNotePane(box, node);
 		if (st.mode === "link") return this.renderLinkPane(box, node);
+		if (st.mode === "places") return this.renderPlacesPane(box, node);
 	}
 
 	/** «⋯» (и долгое касание): всё, что можно сделать с узлом, — крупными кнопками; «Удалить» — последней */
@@ -1278,6 +1291,8 @@ export class MapEditor implements MapEditorLike {
 			merge.disabled = !!why;
 			if (why) box.appendChild(el(d, "div", "mappa-sheet-note is-warn", why));
 		}
+		const places = this.placeMap?.get(node)?.length ?? 0;
+		if (places > 1) item(`Где ещё · ${places}`, "Где ещё стоит эта мысль: подлинник и двойники, нити, заметки со ссылкой", () => this.openSheet("places", node), "mappa-sheet-places");
 		if (bindable) {
 			this.renderAttachRow(box, node);
 			if (this.host.pickNodeLink) item("Связать…", "С мыслью любой карты — двойником или нитью", () => void this.pickLink(node), "mappa-sheet-link");
@@ -1325,22 +1340,30 @@ export class MapEditor implements MapEditorLike {
 		};
 		add("Двойником", "Та же мысль и здесь: новая карточка-двойник под этим узлом", () => this.linkAs(node, "echo"));
 		add("Нитью", "Нить от этой мысли к той: дуга на карте, звёздочка на карточке", () => this.linkAs(node, "thread"));
+		// эта карточка и есть та мысль (1.4): становится её двойником, свои ветки остаются
+		if (!node.isRoot && !isTwin(node)) add("Это она же", "Эта карточка — та же мысль: станет её двойником, свои ветки останутся", () => this.linkAs(node, "same"));
 		box.appendChild(row);
 		box.appendChild(
-			el(d, "div", "mappa-sheet-note", "Двойник — та же мысль в этом древе, в двойной рамке; касание ведёт к подлиннику. Нить — связь без новой карточки: дуга, а в другое древо — плашка у края."),
+			el(
+				d,
+				"div",
+				"mappa-sheet-note",
+				"Двойник — та же мысль в этом древе, в двойной рамке: под ним видны её ветки, касание ведёт к подлиннику. Нить — связь без новой карточки: дуга, а в другое древо — плашка у края. «Это она же» — эта карточка становится двойником той мысли.",
+			),
 		);
 	}
 
-	private linkAs(node: MapNode, kind: "echo" | "thread") {
+	private linkAs(node: MapNode, kind: "echo" | "thread" | "same") {
 		const got = this.linkDraft;
 		if (!got || !this.doc.find(node.id)) return;
 		this.linkDraft = null;
 		const snapshot = this.doc.clone();
 		let show: MapNode = node;
-		if (kind === "echo") {
-			const n = this.doc.addChild(node);
+		if (kind === "echo" || kind === "same") {
+			const n = kind === "echo" ? this.doc.addChild(node) : node;
 			const label = got.label.replace(/[|[\]]/g, " ").replace(/\s+/g, " ").trim() || "…";
 			n.text = `[[${got.linktext}#^${got.id}|${label}]]`;
+			// своё оформление мысли — у подлинника; у двойника остаётся место и вид ветки
 			show = n;
 		} else {
 			const link = threadLink(got.linktext, got.id);
@@ -1357,7 +1380,230 @@ export class MapEditor implements MapEditorLike {
 		this.changed();
 		this.select(show);
 		this.ensureVisible(show);
-		this.flash(kind === "echo" ? `Двойник: «${got.label}»` : `Нить к «${got.label}»`);
+		this.flash(kind === "echo" ? `Двойник: «${got.label}»` : kind === "same" ? `Та же мысль, что «${got.label}»: теперь двойник` : `Нить к «${got.label}»`);
+	}
+
+	// ── одна мысль — много мест (1.4) ──
+
+	/** места мыслей этой карты — на время одной сборки карточек */
+	private placeMap: Map<MapNode, Place[]> | null = null;
+	private placesSig = "";
+	/** двойники, которые уже видели: новый двойник без своих веток встаёт свёрнутым, дальше — как оставили */
+	private seenTwins = new Set<number>();
+
+	private computePlaces() {
+		let map: Map<MapNode, Place[]> | null = null;
+		try {
+			map = this.host.placesOf?.(this.doc) ?? null;
+		} catch (err) {
+			console.error("Mappa: где ещё стоят мысли", err);
+		}
+		this.placeMap = map;
+		this.placesSig = placesSignature(map);
+		if (!map) return;
+		for (const [n, list] of map) {
+			if (!isTwin(n) || this.seenTwins.has(n.id)) continue;
+			this.seenTwins.add(n.id);
+			// ветки подлинника — по касанию «+N»: карта не разрастается сама
+			if (!n.deco.everywhere && !n.children.some((c) => !c.isNote) && shownPlaces(n, list).length) n.collapsed = true;
+		}
+	}
+
+	/** ветки других мест мысли под этой карточкой */
+	private awayOf(node: MapNode): AwayGroup[] | null {
+		const list = this.placeMap?.get(node);
+		if (!list) return null;
+		const shown = shownPlaces(node, list);
+		if (!shown.length) return null;
+		const mine = effectiveStyles(this.doc.styles);
+		return shown.map((p) => awayGroup(p, p.same ? mine : p.styles, (path) => this.goPlace(p, path)));
+	}
+
+	/** к месту мысли или узлу его ветки: в этой карте — выбрать, в другой — туда */
+	private goPlace(p: Place, path: number[] | null) {
+		if (this.flying) return;
+		if (!p.same) {
+			this.flush();
+			p.go?.(path);
+			return;
+		}
+		const n = this.doc.byPath(path ?? p.path);
+		if (!n) return;
+		// свёрнутое выше — развернуть, чтобы было видно
+		let changed = false;
+		for (let a = n.parent; a; a = a.parent) {
+			if (a.collapsed) {
+				a.collapsed = false;
+				changed = true;
+			}
+		}
+		if (changed) this.rebuildKeeping(n);
+		this.awayPick = null;
+		this.select(n);
+		this.ensureVisible(n);
+	}
+
+	/** выбранная копия ветки другого места: ещё касание — туда */
+	private awayPick: number | null = null;
+
+	/** касание ветки другого места: первое — выбрать (видно, откуда она), второе — перейти туда */
+	private tapAway(id: number) {
+		const e = this.canvas.awayAt(id);
+		if (!e) return;
+		if (this.awayPick === id) {
+			const path = e.group.pathOf(e.node);
+			this.awayPick = null;
+			this.markAway();
+			return e.group.go(path);
+		}
+		if (this.editing) this.stopEditing();
+		this.select(null);
+		this.awayPick = id;
+		this.markAway();
+		this.flash(`Ветка из «${e.group.tag.replace(/^› /, "")}»: ещё касание — туда, править её можно там`, 4000);
+	}
+
+	/** отметить выбранную копию ветки другого места */
+	private markAway() {
+		this.canvas.stage.querySelectorAll(".mappa-node.is-away-picked").forEach((x) => x.classList.remove("is-away-picked"));
+		if (this.awayPick !== null) this.canvas.elementOf(this.awayPick)?.classList.add("is-away-picked");
+	}
+
+	/** лист «Где ещё»: все места мысли, ветки отовсюду, нити и заметки со ссылкой */
+	private renderPlacesPane(box: HTMLElement, node: MapNode) {
+		const d = box.ownerDocument;
+		const list = this.placeMap?.get(node) ?? [];
+		const row = (label: string, sub: string, fn: (() => void) | null, cls = "") => {
+			const b = el(d, "button", `mappa-btn mappa-sheet-item mappa-place-row ${cls}`.trim());
+			b.type = "button";
+			b.appendChild(el(d, "span", "mappa-place-label", label));
+			if (sub) b.appendChild(el(d, "span", "mappa-place-sub", sub));
+			if (fn) bindTap(b, fn);
+			else b.disabled = true;
+			box.appendChild(b);
+			return b;
+		};
+		box.appendChild(el(d, "div", "mappa-sheet-label", list.length ? `Эта мысль стоит в ${list.length} местах` : "Эта мысль — только здесь"));
+		for (const p of list) {
+			const role = p.role === "original" ? "подлинник" : "двойник";
+			const sub = p.here ? `${role} · здесь` : p.same ? `${role} · в этой карте` : role;
+			row(whereOf(p), sub, p.here ? null : () => {
+				this.closeSheet();
+				this.goPlace(p, null);
+			}, p.here ? "is-here" : p.role === "original" ? "is-original" : "");
+		}
+		// ветки других мест: у двойника ветки подлинника видны всегда (по «+N»), «отовсюду» — ещё и ветки других двойников
+		const others = list.filter((p) => !p.here).length;
+		if (others) {
+			const on = !!node.deco.everywhere;
+			const b = el(d, "button", `mappa-btn mappa-sheet-item mappa-places-everywhere${on ? " is-on" : ""}`, on ? "Ветки отовсюду: видны" : "Показать ветки отовсюду");
+			b.type = "button";
+			b.title = on ? "Убрать отсюда ветки других мест" : "Под этой карточкой — и ветки из всех других мест этой мысли, с ярлычком, откуда они";
+			bindTap(b, () => this.setEverywhere(node, !on));
+			box.appendChild(b);
+		}
+		const around = el(d, "div", "mappa-places-around");
+		box.appendChild(around);
+		box.appendChild(
+			el(
+				d,
+				"div",
+				"mappa-sheet-note",
+				"Подлинник — где мысль живёт; двойники — она же в других местах, в двойной рамке. Ветки других мест видны пунктиром, касание ведёт туда — правятся они там.",
+			),
+		);
+		if (!this.host.aroundOf) return;
+		const ask = this.sheetFor;
+		void this.host
+			.aroundOf(node, this.doc)
+			.then((rows) => {
+				if (this.sheetFor !== ask || this.destroyed || !rows.length) return;
+				around.appendChild(el(d, "div", "mappa-sheet-label", "Связи"));
+				const kinds: Record<AroundRow["kind"], string> = { out: "нить туда", in: "нить сюда", both: "нить туда и сюда", note: "заметка со ссылкой" };
+				for (const r of rows) {
+					const b = el(d, "button", "mappa-btn mappa-sheet-item mappa-place-row");
+					b.type = "button";
+					b.appendChild(el(d, "span", "mappa-place-label", r.label));
+					b.appendChild(el(d, "span", "mappa-place-sub", kinds[r.kind]));
+					bindTap(b, () => {
+						this.closeSheet();
+						this.flush();
+						r.go();
+					});
+					around.appendChild(b);
+				}
+			})
+			.catch((err) => console.error("Mappa: связи мысли", err));
+	}
+
+	/** «Ветки отовсюду»: пометка `отовсюду` у мысли */
+	private setEverywhere(node: MapNode, on: boolean) {
+		if (!!node.deco.everywhere === on) return;
+		const snapshot = this.doc.clone();
+		if (on) {
+			node.deco.everywhere = true;
+			node.collapsed = false;
+		} else delete node.deco.everywhere;
+		this.pushHistory(snapshot);
+		this.rebuildKeeping(node);
+		this.changed();
+		this.select(node);
+		this.renderSheet();
+	}
+
+	// ── «Такая мысль уже есть» (1.4) ──
+
+	/** предложение сделать только что написанную мысль двойником такой же в другом месте */
+	private offer: { node: MapNode; same: SameThought; key: string } | null = null;
+	/** от чего уже отказались: на ту же мысль второй раз не предлагать */
+	private offerNo = new Set<string>();
+
+	/** мысль дописали: если такая же есть в другом месте — предложить сделать двойником */
+	private checkSame(node: MapNode) {
+		if (!this.host.sameThought || node.isRoot || node.isNote || isTwin(node) || !worthMatching(node.text)) return;
+		const key = thoughtKey(plainText(node.text));
+		if (this.offerNo.has(key)) return;
+		let same: SameThought | null = null;
+		try {
+			same = this.host.sameThought(node.text, node, this.doc);
+		} catch (err) {
+			console.error("Mappa: такая мысль уже есть", err);
+		}
+		if (!same) return;
+		this.offer = { node, same, key };
+		window.clearTimeout(this.offerTimer);
+		// предложение не висит вечно: не нужно — само уйдёт
+		this.offerTimer = window.setTimeout(() => {
+			if (this.offer?.node !== node) return;
+			this.offer = null;
+			if (!this.destroyed) this.updateChrome();
+		}, 12000);
+		this.updateChrome();
+	}
+
+	private offerTimer = 0;
+
+	private dropOffer(no = false) {
+		if (!this.offer) return;
+		if (no) this.offerNo.add(this.offer.key);
+		this.offer = null;
+		window.clearTimeout(this.offerTimer);
+		this.updateChrome();
+	}
+
+	/** «Сделать двойником»: та же мысль уже есть — эта карточка становится её двойником, свои ветки остаются */
+	private async acceptOffer() {
+		const o = this.offer;
+		if (!o) return;
+		this.offer = null;
+		window.clearTimeout(this.offerTimer);
+		// та мысль — в этой же карте: id ей ставим здесь, в той же записи
+		const bid = o.same.local && this.doc.find(o.same.local.id) ? this.ensureBid(o.same.local) : undefined;
+		if (o.same.local && !bid) return;
+		const got = await o.same.link(bid ?? undefined);
+		if (this.destroyed || !got || !this.doc.find(o.node.id)) return;
+		this.linkDraft = got;
+		this.linkAs(o.node, "same");
 	}
 
 	private async copyLink(node: MapNode) {
@@ -2384,12 +2630,15 @@ export class MapEditor implements MapEditorLike {
 			}
 			const extraChanged = extra !== null && !sameExtra(extra, node.extra);
 			if (value !== node.text || extraChanged || this.editIsNew) {
+				const textChanged = value !== node.text;
 				if (snapshot) this.pushHistory(snapshot);
 				node.text = value;
 				if (extra !== null) node.extra = extra;
 				this.canvas.refreshNode(node);
 				this.relayoutKeeping(node);
 				this.changed();
+				// такая мысль уже есть в другом месте (1.4) — предложить двойника
+				if (textChanged) this.checkSame(node);
 			} else {
 				this.canvas.refreshNode(node);
 				this.relayoutKeeping(node);
@@ -3125,7 +3374,8 @@ export class MapEditor implements MapEditorLike {
 	}
 
 	private toggleFold(node: MapNode) {
-		if (!node.children.length) return;
+		// сворачивается и то, что видно из других мест мысли (1.4)
+		if (!node.children.length && !this.awayOf(node)?.length) return;
 		this.commitEdit();
 		node.collapsed = !node.collapsed;
 		if (node.collapsed && this.selected && node.isAncestorOf(this.selected)) this.select(node);
@@ -3351,9 +3601,50 @@ export class MapEditor implements MapEditorLike {
 	private whyEl: HTMLButtonElement | null = null;
 	private whyGo: (() => void) | null = null;
 
-	/** связь выбранной мысли с узлом другого древа — кнопка над подсказкой */
+	private offerEl: HTMLElement | null = null;
+
+	/** «Такая мысль уже есть» (1.4): кнопка «сделать двойником» и «✕» над подсказкой */
+	private renderOffer() {
+		const o = this.offer && this.doc.find(this.offer.node.id) && this.gesture.kind !== "drag" ? this.offer : null;
+		if (!o) {
+			this.offerEl?.remove();
+			this.offerEl = null;
+			return;
+		}
+		const d = this.el.ownerDocument;
+		if (!this.offerEl) {
+			const box = el(d, "div", "mappa-offer");
+			box.addEventListener("pointerdown", (e) => e.stopPropagation());
+			const yes = el(d, "button", "mappa-btn mappa-offer-yes");
+			yes.type = "button";
+			bindTap(yes, () => void this.acceptOffer());
+			const no = el(d, "button", "mappa-btn mappa-offer-no", "✕");
+			no.type = "button";
+			no.setAttribute("aria-label", "Не надо — это другая мысль");
+			no.title = "Не надо — это другая мысль";
+			bindTap(no, () => this.dropOffer(true));
+			box.append(yes, no);
+			this.viewport.appendChild(box);
+			this.offerEl = box;
+		}
+		const yes = this.offerEl.querySelector(".mappa-offer-yes") as HTMLElement;
+		const text = `«${o.same.label}» уже есть: ${o.same.where} — сделать двойником`;
+		if (yes.textContent !== text) yes.textContent = text;
+		yes.title = "Эта карточка станет двойником той мысли: одна мысль в двух местах, свои ветки останутся";
+	}
+
+	/** связь выбранной мысли с узлом другого древа — кнопка над подсказкой; выбранная ветка другого места — туда */
 	private renderWhy(sel: MapNode | null) {
-		const link = sel && !this.editing && this.gesture.kind !== "drag" ? (this.host.linkOf?.(sel) ?? null) : null;
+		this.renderOffer();
+		const away = this.awayPick !== null ? this.canvas.awayAt(this.awayPick) : null;
+		const link =
+			this.offer || this.editing || this.gesture.kind === "drag"
+				? null
+				: away
+					? { label: `туда: ${away.group.tag.replace(/^› /, "")}`, go: () => away.group.go(away.group.pathOf(away.node)) }
+					: sel
+						? (this.host.linkOf?.(sel) ?? null)
+						: null;
 		if (!link) {
 			this.whyEl?.remove();
 			this.whyEl = null;
@@ -3372,6 +3663,10 @@ export class MapEditor implements MapEditorLike {
 		this.whyGo = () => {
 			if (this.flying) return;
 			this.flush();
+			if (away) {
+				this.awayPick = null;
+				this.markAway();
+			}
 			link.go();
 		};
 	}
@@ -3429,6 +3724,16 @@ export class MapEditor implements MapEditorLike {
 	/** в хранилище поменялись нити или подлинники двойников — пересчитать */
 	refreshThreads() {
 		if (this.destroyed) return;
+		// мысли в нескольких местах (1.4): где-то появился двойник, поменялись ветки подлинника — перестроить
+		if (this.host.placesOf) {
+			let next = "";
+			try {
+				next = placesSignature(this.host.placesOf(this.doc));
+			} catch {
+				next = this.placesSig;
+			}
+			if (next !== this.placesSig) return this.refreshDoors();
+		}
 		let echo = false;
 		for (const n of this.doc.walk()) {
 			if (this.canvas.elementOf(n.id)?.dataset.echo) {
@@ -3878,6 +4183,23 @@ export class MapEditor implements MapEditorLike {
 		// касание после выбора рамкой — выбор рамкой снят
 		if (this.multi.size) this.setMulti(new Set());
 		const now = Date.now();
+		// ветка другого места этой мысли (1.4): только смотреть, второе касание — туда
+		const away = target?.closest?.(".mappa-node.is-away") as HTMLElement | null;
+		if (away && this.canvas.awayAt(Number(away.dataset.id))) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			if (this.live) this.stopLive();
+			return this.tapAway(Number(away.dataset.id));
+		}
+		if (this.awayPick !== null) {
+			this.awayPick = null;
+			this.markAway();
+		}
+		// значок мест — лист «Где ещё»
+		if (node && !this.editing && target?.closest?.(".mappa-places")) {
+			this.lastTap = { t: 0, x: 0, y: 0 };
+			this.select(node);
+			return this.openSheet("places", node);
+		}
 		// окна заметок (0.7.2): кнопки шапки, пункт чек-листа, касание мимо окна с правкой
 		const winEmb = node && !node.isNote && !node.isRoot && this.canvas.kindOf(node.id) === "window" ? soleEmbed(node.text) : null;
 		if (winEmb && target?.closest?.(".mappa-win-fold")) {
@@ -4576,7 +4898,7 @@ export class MapEditor implements MapEditorLike {
 		if (mod && sel && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
 			e.preventDefault();
 			if (e.shiftKey) this.moveAmongSiblings(sel, e.key === "ArrowUp" ? -1 : 1);
-			else if ((e.key === "ArrowUp") !== sel.collapsed && sel.children.length) this.toggleFold(sel);
+			else if ((e.key === "ArrowUp") !== sel.collapsed && (sel.children.length || this.awayOf(sel)?.length)) this.toggleFold(sel);
 			return;
 		}
 		if (e.key === "Tab" && e.shiftKey) {

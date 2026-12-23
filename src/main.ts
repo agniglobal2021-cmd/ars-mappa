@@ -55,6 +55,7 @@ import { askTwin } from "./obsidian/twin";
 import type { IndexedMap } from "./core/catalog";
 import { Shelf } from "./obsidian/shelf";
 import { Merger } from "./obsidian/merge";
+import { Placer } from "./obsidian/places";
 import { MapModal, MapModalOptions, freePath } from "./obsidian/modal";
 import { registerReading } from "./obsidian/reading";
 import { ImportReport } from "./obsidian/importReport";
@@ -173,6 +174,8 @@ export default class MappaPlugin extends Plugin {
 	readonly binder = new Binder(this);
 	/** «Влить» (0.6.2): древо за дверью становится частью карты */
 	readonly merger = new Merger(this);
+	/** одна мысль — много мест (1.4): где ещё стоит мысль, «Где ещё», «Такая мысль уже есть» */
+	readonly placer = new Placer(this);
 	/** рукописные листы (0.11): какие SVG — листы, запись со слиянием, лист во весь экран */
 	readonly sheets = new Sheets(this);
 	/** источники (0.12): книги Читальни, места в книгах, сайты */
